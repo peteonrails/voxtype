@@ -98,10 +98,10 @@ fn parakeet_v3_onnx_gets_ultra_first_then_the_same_checkpoint_in_gguf() {
         let format = &status.offers[1];
         assert!(!format.recommended);
         assert_eq!(format.kind, "format");
-        assert_eq!(format.title, "Your model format has been updated");
+        assert_eq!(format.title, "Migrate to 2.0 GGUF model");
         assert_eq!(
             format.detail,
-            format!("Redownload {model} in the new format for better performance.")
+            format!("Migrate {model} (ONNX) to 2.0 native GGUF (parakeet-tdt-0.6b-v3-Q8_0.gguf).")
         );
         assert_eq!(format.download_bytes, 739_508_576);
         assert_eq!(status.current.format, "onnx");
@@ -127,19 +127,23 @@ fn parakeet_v3_gguf_gets_only_ultra() {
 }
 
 #[test]
-fn parakeet_v2_gets_only_ultra_until_a_v2_gguf_exists() {
+fn parakeet_v2_gets_ultra_and_v3_gguf_fallback() {
     for model in ["parakeet-tdt-0.6b-v2", "parakeet-tdt-0.6b-v2-int8"] {
         let status = status("parakeet", model);
         assert_eq!(
             offer_ids(&status),
-            vec![(OFFER_ULTRA, "parakeet-ultra-Q8_0.gguf")]
+            vec![
+                (OFFER_ULTRA, "parakeet-ultra-Q8_0.gguf"),
+                (OFFER_FORMAT, "parakeet-tdt-0.6b-v3-Q8_0.gguf"),
+            ]
         );
         assert!(status.offers[0].detail.contains("English"));
+        assert!(status.removal_notice.is_some());
     }
 }
 
 #[test]
-fn streaming_configs_get_no_offer() {
+fn onnx_streaming_configs_get_migration_offers() {
     let dir = tempfile::tempdir().unwrap();
     let state = UpgradeState::default();
     let unified = status_with(
@@ -150,9 +154,18 @@ fn streaming_configs_get_no_offer() {
         dir.path(),
         &state,
     );
-    assert!(unified.offers.is_empty());
-    let unified_batch = status("parakeet", "parakeet-unified-en-0.6b");
-    assert!(unified_batch.offers.is_empty());
+    assert_eq!(
+        offer_ids(&unified),
+        vec![
+            (OFFER_ULTRA, "parakeet-ultra-Q8_0.gguf"),
+            (
+                "nemotron-streaming",
+                "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf"
+            ),
+        ]
+    );
+    assert!(unified.removal_notice.is_some());
+
     let v3_streaming = status_with(
         "parakeet",
         "parakeet-tdt-0.6b-v3",
@@ -161,9 +174,13 @@ fn streaming_configs_get_no_offer() {
         dir.path(),
         &state,
     );
-    assert!(v3_streaming.offers.is_empty());
-    // Still ONNX, so the 2.0 removal applies.
-    assert!(unified.removal_notice.is_some());
+    assert_eq!(
+        offer_ids(&v3_streaming),
+        vec![
+            (OFFER_ULTRA, "parakeet-ultra-Q8_0.gguf"),
+            (OFFER_FORMAT, "parakeet-tdt-0.6b-v3-Q8_0.gguf"),
+        ]
+    );
 }
 
 #[test]
@@ -196,9 +213,29 @@ fn cohere_onnx_gets_the_matching_gguf_quantization() {
         ),
     ] {
         let status = status("cohere", model);
-        assert_eq!(offer_ids(&status), vec![(OFFER_FORMAT, target)], "{model}");
+        if model == "cohere-transcribe-fp16" {
+            assert_eq!(
+                offer_ids(&status),
+                vec![
+                    (OFFER_FORMAT, target),
+                    ("cohere-2.0", "cohere-transcribe-2.0-Q8_0.gguf"),
+                ],
+                "{model}"
+            );
+            assert!(status.offers[0].recommended);
+        } else {
+            assert_eq!(
+                offer_ids(&status),
+                vec![
+                    (OFFER_FORMAT, target),
+                    ("cohere-q8", "cohere-transcribe-03-2026-Q8_0.gguf"),
+                    ("cohere-2.0", "cohere-transcribe-2.0-Q8_0.gguf"),
+                ],
+                "{model}"
+            );
+            assert!(status.offers[0].recommended);
+        }
         assert_eq!(status.offers[0].engine, "cohere");
-        assert!(!status.offers[0].recommended);
     }
     assert!(status("cohere", "cohere-transcribe-03-2026-Q4_K_M.gguf")
         .offers
@@ -206,32 +243,102 @@ fn cohere_onnx_gets_the_matching_gguf_quantization() {
 }
 
 #[test]
-fn families_without_a_gguf_get_no_offer_but_the_removal_notice() {
-    for (engine, model) in [
-        ("moonshine", "base"),
-        ("sensevoice", "small"),
-        ("paraformer", "paraformer-zh"),
-        ("dolphin", "dolphin-base"),
-        ("omnilingual", "omnilingual-300m"),
+fn retired_onnx_families_get_gguf_offers_and_removal_notice() {
+    for (engine, model, expected_offers) in [
+        (
+            "moonshine",
+            "tiny",
+            vec![(OFFER_FORMAT, "moonshine-tiny-Q8_0.gguf")],
+        ),
+        (
+            "moonshine",
+            "base",
+            vec![(OFFER_FORMAT, "moonshine-base-Q8_0.gguf")],
+        ),
+        (
+            "moonshine",
+            "base-ja",
+            vec![(OFFER_FORMAT, "moonshine-base-ja-Q8_0.gguf")],
+        ),
+        (
+            "moonshine",
+            "base-zh",
+            vec![
+                (OFFER_FORMAT, "qwen3-asr-0.6b-Q4_K_M.gguf"),
+                ("paraformer-zh", "paraformer-zh-Q8_0.gguf"),
+            ],
+        ),
+        (
+            "moonshine",
+            "tiny-ko",
+            vec![(OFFER_FORMAT, "SenseVoiceSmall-Q8_0.gguf")],
+        ),
+        (
+            "moonshine",
+            "tiny-ar",
+            vec![
+                (OFFER_FORMAT, "qwen3-asr-0.6b-Q4_K_M.gguf"),
+                ("cohere-nano", "cohere-transcribe-2.0-nano-Q8_0.gguf"),
+            ],
+        ),
+        (
+            "sensevoice",
+            "small",
+            vec![(OFFER_FORMAT, "SenseVoiceSmall-Q8_0.gguf")],
+        ),
+        (
+            "paraformer",
+            "paraformer-zh",
+            vec![(OFFER_FORMAT, "paraformer-zh-Q8_0.gguf")],
+        ),
+        (
+            "paraformer",
+            "paraformer-en",
+            vec![(OFFER_FORMAT, "paraformer-en-Q8_0.gguf")],
+        ),
+        (
+            "dolphin",
+            "dolphin-base",
+            vec![(OFFER_FORMAT, "dolphin-base-Q8_0.gguf")],
+        ),
+        (
+            "omnilingual",
+            "omnilingual-300m",
+            vec![(OFFER_FORMAT, "omnilingual-300m-Q8_0.gguf")],
+        ),
+        (
+            "omnilingual",
+            "omnilingual-large",
+            vec![(OFFER_FORMAT, "omnilingual-300m-Q8_0.gguf")],
+        ),
     ] {
         let status = status(engine, model);
-        assert!(status.offers.is_empty(), "{engine}");
-        assert_eq!(status.current.format, "onnx");
+        assert_eq!(offer_ids(&status), expected_offers, "{engine}/{model}");
+        assert_eq!(status.offers[0].engine, "gguf", "{engine}/{model}");
+        assert_eq!(status.current.format, "onnx", "{engine}");
         assert!(status.removal_notice.is_some(), "{engine}");
     }
 }
 
 #[test]
-fn non_onnx_engines_get_nothing() {
+fn supported_non_onnx_engines_get_nothing_while_openvino_offers_whisper() {
     for (engine, model, format) in [
         ("whisper", "base.en", "ggml"),
+        ("whisper", "large-v3-turbo", "ggml"),
         ("gguf", "Qwen3-ASR-0.6B-Q8_0.gguf", "gguf"),
-        ("openvino", "base.en-int8", "openvino"),
         ("soniox", "stt-rt-v3", "remote"),
     ] {
         let status = status(engine, model);
         assert_eq!(status.current.format, format);
-        assert!(!status.has_anything(), "{engine}");
+        assert!(!status.has_anything(), "{engine}/{model}");
+    }
+
+    let openvino = status("openvino", "base.en-int8");
+    assert_eq!(openvino.current.format, "openvino");
+    if !cfg!(feature = "openvino-whisper") {
+        assert_eq!(offer_ids(&openvino), vec![(OFFER_FORMAT, "base.en")]);
+        assert_eq!(openvino.offers[0].engine, "whisper");
+        assert!(openvino.removal_notice.is_some());
     }
 }
 
@@ -339,7 +446,7 @@ fn an_installed_format_target_reads_as_a_switch() {
     assert_eq!(format.download_bytes, 0);
     assert_eq!(
         format.detail,
-        "Switch parakeet-tdt-0.6b-v3 to the new format for better performance."
+        "Switch parakeet-tdt-0.6b-v3 (ONNX) to 2.0 native GGUF (parakeet-tdt-0.6b-v3-Q8_0.gguf)."
     );
 }
 
@@ -373,7 +480,7 @@ fn removal_notice_is_only_for_onnx_and_names_the_pin_command() {
     assert_eq!(notice.pin_command, PIN);
     assert_eq!(
         notice.message,
-        format!("Support for parakeet-tdt-0.6b-v3 (ONNX) will be removed in voxtype 2.0. To keep using it, pin voxtype to this version: {PIN}")
+        format!("Support for parakeet-tdt-0.6b-v3 (ONNX) was removed in voxtype 2.0 - local dictation with this model will not run until you migrate to a 2.0 GGUF/Whisper model, or downgrade to 1.4.x ({PIN}).")
     );
     assert!(!notice.message.contains('\u{2014}'));
     assert!(status("parakeet", "parakeet-tdt-0.6b-v3-Q8_0.gguf")
@@ -992,7 +1099,7 @@ fn cleanup_removes_every_legacy_onnx_model_and_keeps_gguf() {
 /// Only engines that list both ONNX and GGUF checkpoints treat ONNX as legacy;
 /// ONNX-only engines keep their whole list.
 #[test]
-fn legacy_models_are_onnx_checkpoints_of_engines_with_gguf() {
+fn legacy_models_are_retired_onnx_and_1x_whisper_quants() {
     assert!(crate::model_upgrade::is_legacy_model(
         "parakeet",
         "parakeet-tdt-0.6b-v3"
@@ -1001,16 +1108,18 @@ fn legacy_models_are_onnx_checkpoints_of_engines_with_gguf() {
         "cohere",
         "cohere-transcribe-q4f16"
     ));
+    assert!(crate::model_upgrade::is_legacy_model("moonshine", "base"));
+    assert!(crate::model_upgrade::is_legacy_model("sensevoice", "small"));
     assert!(!crate::model_upgrade::is_legacy_model(
         "parakeet",
         "parakeet-ultra-Q8_0.gguf"
     ));
-    assert!(!crate::model_upgrade::is_legacy_model("moonshine", "base"));
-    assert!(!crate::model_upgrade::is_legacy_model(
-        "sensevoice",
-        "small"
-    ));
     assert!(!crate::model_upgrade::is_legacy_model("whisper", "base.en"));
+    // Quantized 1.x Whisper models (q4_0..q6_k, bf16) are natively loadable in voxasr.
+    assert!(!crate::model_upgrade::is_legacy_model(
+        "whisper",
+        "base.en-q4_0"
+    ));
     assert!(!crate::model_upgrade::is_legacy_model(
         "gguf",
         "Qwen3-ASR-0.6B-Q8_0.gguf"
@@ -1071,7 +1180,7 @@ fn status_json_matches_the_frontend_contract() {
         text.contains(r#""removal_notice":{"version":"2.0","message":"#),
         "{text}"
     );
-    assert!(text.ends_with(r#"},"cleanup":null}"#), "{text}");
+    assert!(text.contains(r#""cleanup":null"#), "{text}");
     let json = serde_json::to_value(&status).unwrap();
     assert_eq!(json["schema"], 1);
     assert_eq!(
@@ -1108,4 +1217,373 @@ fn a_damaged_state_file_reads_as_empty() {
         UpgradeState::load(&dir.path().join("missing.json")),
         UpgradeState::default()
     );
+}
+
+#[test]
+fn whisper_extra_ggml_quantizations_are_natively_supported() {
+    // voxasr natively loads F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, and
+    // Q2_K..Q6_K Whisper checkpoints, so 1.x quantized Whisper models work out
+    // of the box without forcing migration.
+    for model in [
+        "tiny.en",
+        "base.en-q4_0",
+        "base.en-q5_1",
+        "small-q4_1",
+        "medium.en-q5_0",
+        "large-v3-q6_k",
+        "large-v3-turbo-q4_0",
+        "base.en-q8_0",
+        "large-v3-turbo",
+    ] {
+        let status = status("whisper", model);
+        assert_eq!(status.current.format, "ggml", "{model}");
+        assert!(!status.has_anything(), "{model}");
+    }
+}
+
+#[test]
+fn whisper_unsupported_ftype_in_ggml_header_is_detected() {
+    let dir = tempfile::tempdir().unwrap();
+    // Write a custom filename with unsupported GGML header ftype = 6 (legacy Q4_2).
+    let bin = dir.path().join("ggml-custom.bin");
+    let mut header = Vec::new();
+    header.extend_from_slice(b"lmgg");
+    for _ in 0..10 {
+        header.extend_from_slice(&1i32.to_le_bytes());
+    }
+    header.extend_from_slice(&6i32.to_le_bytes()); // ftype = 6 (unsupported)
+    std::fs::write(&bin, &header).unwrap();
+
+    let status = status_with(
+        "whisper",
+        &bin.display().to_string(),
+        false,
+        ALL,
+        dir.path(),
+        &UpgradeState::default(),
+    );
+    assert_eq!(status.current.format, "ggml-deprecated");
+    assert!(!status.offers.is_empty());
+    assert!(status.removal_notice.is_some());
+
+    // Supported extra quants (Q4_0=2, Q5_0=8, Q8_0=7, BF16=24) are accepted natively.
+    for ftype in [2i32, 7, 8, 24] {
+        let ok_dir = tempfile::tempdir().unwrap();
+        let ok_bin = ok_dir.path().join("ggml-custom-ok.bin");
+        let mut ok_header = Vec::new();
+        ok_header.extend_from_slice(b"lmgg");
+        for _ in 0..10 {
+            ok_header.extend_from_slice(&1i32.to_le_bytes());
+        }
+        ok_header.extend_from_slice(&ftype.to_le_bytes());
+        std::fs::write(&ok_bin, &ok_header).unwrap();
+        let ok_status = status_with(
+            "whisper",
+            &ok_bin.display().to_string(),
+            false,
+            ALL,
+            ok_dir.path(),
+            &UpgradeState::default(),
+        );
+        assert_eq!(ok_status.current.format, "ggml", "ftype={ftype}");
+        assert!(!ok_status.has_anything(), "ftype={ftype}");
+    }
+}
+
+#[test]
+fn scan_models_dir_finds_onnx_utility_and_deprecated_ggml_artifacts() {
+    let dir = tempfile::tempdir().unwrap();
+    let parakeet = dir.path().join("parakeet-tdt-0.6b-v3");
+    std::fs::create_dir_all(&parakeet).unwrap();
+    std::fs::write(parakeet.join("encoder-model.onnx"), b"onnx").unwrap();
+    std::fs::write(dir.path().join("gtcrn_simple.onnx"), b"util").unwrap();
+    std::fs::write(dir.path().join("ecapa_tdnn.onnx"), b"spk").unwrap();
+    std::fs::write(
+        dir.path()
+            .join("xlm-roberta-punctuation-fullstop-truecase.gguf"),
+        b"old",
+    )
+    .unwrap();
+    // Write a genuinely unsupported ggml ftype=6 file on disk.
+    let mut unsupported = b"lmgg".to_vec();
+    unsupported.extend_from_slice(&[0u8; 40]);
+    unsupported.extend_from_slice(&6i32.to_le_bytes());
+    std::fs::write(dir.path().join("ggml-base.en-legacy.bin"), &unsupported).unwrap();
+    // Supported Q4_0 Whisper .bin is NOT flagged as legacy!
+    let mut q4_0 = b"lmgg".to_vec();
+    q4_0.extend_from_slice(&[0u8; 40]);
+    q4_0.extend_from_slice(&2i32.to_le_bytes());
+    std::fs::write(dir.path().join("ggml-base.en-q4_0.bin"), &q4_0).unwrap();
+    fake_gguf(dir.path(), "parakeet-ultra-Q8_0.gguf");
+
+    let artifacts = scan_models_dir_legacy(dir.path());
+    let names: Vec<&str> = artifacts.iter().map(|a| a.name.as_str()).collect();
+    assert!(names.contains(&"parakeet-tdt-0.6b-v3"), "{names:?}");
+    assert!(names.contains(&"gtcrn_simple.onnx"), "{names:?}");
+    assert!(names.contains(&"ecapa_tdnn.onnx"), "{names:?}");
+    assert!(
+        names.contains(&"xlm-roberta-punctuation-fullstop-truecase.gguf"),
+        "{names:?}"
+    );
+    assert!(names.contains(&"ggml-base.en-legacy.bin"), "{names:?}");
+    assert!(!names.contains(&"ggml-base.en-q4_0.bin"), "{names:?}");
+    assert!(!names.contains(&"parakeet-ultra-Q8_0.gguf"), "{names:?}");
+}
+
+#[test]
+fn status_for_config_inspects_profiles_and_preserves_cloud_source_on_migrate() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(dir.path());
+    let raw = r#"
+engine = "whisper"
+
+[whisper]
+model = "base.en"
+
+[dictation]
+source = "cloud"
+local_engine = "parakeet"
+cloud_engine = "soniox"
+
+[parakeet]
+model = "parakeet-tdt-0.6b-v3"
+model_type = "tdt"
+
+[profiles.ja]
+engine = "moonshine"
+model = "base-ja"
+"#;
+    std::fs::write(&paths.config, raw).unwrap();
+    let cfg: Config = toml::from_str(raw).unwrap();
+    let state = UpgradeState::load(&paths.state);
+    let status = status_for_config_in(&cfg, &paths.models_dir, &state, || PIN.into());
+    // [dictation] local_engine was inspected when source = "cloud".
+    assert_eq!(status.current.engine, "parakeet");
+    assert_eq!(status.current.model, "parakeet-tdt-0.6b-v3");
+    // [profiles.ja] gets a profile offer.
+    assert_eq!(status.profile_offers.len(), 1);
+    assert_eq!(status.profile_offers[0].profile, "ja");
+    assert_eq!(
+        status.profile_offers[0].offers[0].model,
+        "moonshine-base-ja-Q8_0.gguf"
+    );
+
+    // Accept profile migration for "ja" without changing dictation.source.
+    let mut env = FakeEnv::default();
+    let outcome =
+        migrate::accept_for_profile(&mut env, &paths, &status, OFFER_FORMAT, Some("ja")).unwrap();
+    assert_eq!(outcome.engine, "gguf");
+    assert_eq!(outcome.model, "moonshine-base-ja-Q8_0.gguf");
+}
+
+#[test]
+fn cloud_mode_local_migration_still_enforces_first_success_before_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(dir.path());
+    let mut unsupported_old = b"lmgg".to_vec();
+    unsupported_old.extend_from_slice(&[0u8; 40]);
+    unsupported_old.extend_from_slice(&6i32.to_le_bytes()); // ftype = 6 (unsupported)
+    std::fs::write(
+        paths.models_dir.join("ggml-base.en-q5_0.bin"),
+        &unsupported_old,
+    )
+    .unwrap();
+    std::fs::write(
+        paths.models_dir.join("ggml-base.en.bin"),
+        b"lmgg\x00\x01\x02\x03",
+    )
+    .unwrap();
+
+    // After accepting `format-gguf` for `[dictation] local_engine = "whisper"` while
+    // `source = "cloud"`, `[whisper] model` is `"base.en"` and `accepted` is pending
+    // `first_success = false`.
+    let raw = r#"
+engine = "soniox"
+
+[dictation]
+source = "cloud"
+local_engine = "whisper"
+cloud_engine = "soniox"
+
+[whisper]
+model = "base.en"
+
+[soniox]
+api_key = "test-key"
+"#;
+    std::fs::write(&paths.config, raw).unwrap();
+    UpgradeState {
+        declined: Vec::new(),
+        accepted: Some(Accepted {
+            id: OFFER_FORMAT.into(),
+            engine: "whisper".into(),
+            model: "base.en".into(),
+            previous_engine: "whisper".into(),
+            previous_model: "base.en-q5_0".into(),
+            version: "2.0.0".into(),
+            first_success: false,
+            cleaned: false,
+        }),
+    }
+    .save(&paths.state)
+    .unwrap();
+
+    let cfg: Config = toml::from_str(raw).unwrap();
+    let state = UpgradeState::load(&paths.state);
+    let before = status_for_config_in(&cfg, &paths.models_dir, &state, || PIN.into());
+    assert!(before.cleanup.is_none());
+    assert!(migrate::cleanup(&paths, &before).is_err());
+    assert!(paths.models_dir.join("ggml-base.en-q5_0.bin").exists());
+
+    assert!(record_first_success(&paths.state, "base.en").unwrap());
+    let after_state = UpgradeState::load(&paths.state);
+    let after = status_for_config_in(&cfg, &paths.models_dir, &after_state, || PIN.into());
+    assert!(after.cleanup.is_some());
+    migrate::cleanup(&paths, &after).unwrap();
+    assert!(!paths.models_dir.join("ggml-base.en-q5_0.bin").exists());
+}
+
+#[test]
+fn standard_whisper_filename_with_deprecated_ftype_reports_nonzero_download_and_cleans_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(dir.path());
+    let cfg: crate::config::Config =
+        toml::from_str("engine = \"whisper\"\n\n[whisper]\nmodel = \"base.en\"\n").unwrap();
+    std::fs::write(
+        &paths.config,
+        "engine = \"whisper\"\n\n[whisper]\nmodel = \"base.en\"\n",
+    )
+    .unwrap();
+
+    // Put a valid-looking header with unsupported ftype = 6 (legacy Q4_2) in ggml-base.en.bin.
+    let old_bin = paths.models_dir.join("ggml-base.en.bin");
+    let mut old_bytes = b"lmgg".to_vec();
+    old_bytes.extend_from_slice(&[0u8; 40]);
+    old_bytes.extend_from_slice(&6i32.to_le_bytes());
+    std::fs::write(&old_bin, &old_bytes).unwrap();
+
+    let status = status_for_config_in(&cfg, &paths.models_dir, &UpgradeState::default(), || {
+        PIN.into()
+    });
+    assert_eq!(status.current.format, "ggml-deprecated");
+    let whisper_offer = status.offer("format-gguf").expect("format-gguf offer");
+    assert_eq!(whisper_offer.engine, "whisper");
+    assert_eq!(whisper_offer.model, "base.en");
+    assert!(
+        whisper_offer.download_bytes > 0,
+        "deprecated ftype on disk must NOT report download_bytes == 0"
+    );
+
+    // Verify SystemEnv::verify rejects the deprecated ftype file instead of treating it as ready.
+    let sys_env = migrate::SystemEnv {
+        config: cfg.clone(),
+        models_dir: paths.models_dir.clone(),
+        ready_timeout: std::time::Duration::from_secs(1),
+    };
+    let mut sys_env = sys_env;
+    assert!(sys_env.verify("base.en").is_err());
+
+    // Simulate SystemEnv backup + fresh 2.0 download + accept flow.
+    struct BackupEnv {
+        models_dir: PathBuf,
+    }
+    impl MigrateEnv for BackupEnv {
+        fn download(&mut self, _model: &str) -> anyhow::Result<()> {
+            std::fs::rename(
+                self.models_dir.join("ggml-base.en.bin"),
+                self.models_dir.join("ggml-base.en.bin.1x-deprecated"),
+            )?;
+            let mut fresh = b"lmgg".to_vec();
+            fresh.extend_from_slice(&[0u8; 44]); // ftype = 0 (F32)
+            std::fs::write(self.models_dir.join("ggml-base.en.bin"), fresh)?;
+            Ok(())
+        }
+        fn verify(&mut self, _model: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn daemon_running(&mut self) -> bool {
+            false
+        }
+        fn ensure_idle(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn activate(&mut self, config: &Path, engine: &str, model: &str) -> Result<(), String> {
+            std::fs::write(
+                config,
+                format!("engine = \"{engine}\"\n\n[{engine}]\nmodel = \"{model}\"\n"),
+            )
+            .map_err(|e| e.to_string())
+        }
+        fn validate_saved(&mut self, _config: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn restart(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let mut env = BackupEnv {
+        models_dir: paths.models_dir.clone(),
+    };
+    let outcome = migrate::accept(&mut env, &paths, &status, "format-gguf").unwrap();
+    assert!(outcome.downloaded);
+    assert!(paths.models_dir.join("ggml-base.en.bin").exists());
+    assert!(paths
+        .models_dir
+        .join("ggml-base.en.bin.1x-deprecated")
+        .exists());
+
+    // Cleanup is blocked before first_success.
+    let mid_state = UpgradeState::load(&paths.state);
+    let mid = status_for_config_in(&cfg, &paths.models_dir, &mid_state, || PIN.into());
+    assert!(mid.cleanup.is_none());
+
+    // After first_success, cleanup removes only `.1x-deprecated` and preserves the fresh `.bin`.
+    assert!(record_first_success(&paths.state, "base.en").unwrap());
+    let after_state = UpgradeState::load(&paths.state);
+    let after = status_for_config_in(&cfg, &paths.models_dir, &after_state, || PIN.into());
+    let cleanup = after.cleanup.as_ref().expect("backup cleanup offered");
+    assert!(cleanup
+        .models
+        .contains(&"ggml-base.en.bin.1x-deprecated".to_string()));
+    migrate::cleanup(&paths, &after).unwrap();
+    assert!(!paths
+        .models_dir
+        .join("ggml-base.en.bin.1x-deprecated")
+        .exists());
+    assert!(paths.models_dir.join("ggml-base.en.bin").exists());
+}
+
+#[test]
+fn accept_for_profile_finds_offer_in_full_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(dir.path());
+    let mut unsupported_profile = b"lmgg".to_vec();
+    unsupported_profile.extend_from_slice(&[0u8; 40]);
+    unsupported_profile.extend_from_slice(&6i32.to_le_bytes());
+    std::fs::write(
+        paths.models_dir.join("ggml-base.en-q5_0.bin"),
+        &unsupported_profile,
+    )
+    .unwrap();
+    std::fs::write(
+        &paths.config,
+        "engine = \"whisper\"\n\n[whisper]\nmodel = \"base.en\"\n\n[profiles.work]\nengine = \"whisper\"\nmodel = \"base.en-q5_0\"\n",
+    )
+    .unwrap();
+    let cfg: crate::config::Config =
+        toml::from_str(&std::fs::read_to_string(&paths.config).unwrap()).unwrap();
+    let status = status_for_config_in(&cfg, &paths.models_dir, &UpgradeState::default(), || {
+        PIN.into()
+    });
+    let found = migrate::find_offer_for_profile(&status, "format-gguf", Some("work")).unwrap();
+    assert_eq!(found.engine, "whisper");
+    assert_eq!(found.model, "base.en");
+
+    let mut env = FakeEnv::default();
+    let outcome =
+        migrate::accept_for_profile(&mut env, &paths, &status, "format-gguf", Some("work"))
+            .unwrap();
+    assert_eq!(outcome.engine, "whisper");
+    assert_eq!(outcome.model, "base.en");
 }

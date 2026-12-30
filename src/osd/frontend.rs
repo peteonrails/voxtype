@@ -80,11 +80,27 @@ pub trait OsdProbe {
 /// directory is searched too. Without it those installs fell back to `$PATH`,
 /// which has no `voxtype-osd-quickshell`, or found a stale dev build first.
 pub fn binary_candidates(exe: &Path, name: &str) -> Vec<PathBuf> {
-    exe.ancestors()
+    let mut candidates: Vec<PathBuf> = exe
+        .ancestors()
         .skip(1)
         .take(2)
         .map(|dir| dir.join(name))
-        .collect()
+        .collect();
+    if let Some(prefix) = crate::setup::exe_prefix_from(exe) {
+        let parent_name = exe.parent().and_then(Path::file_name);
+        if parent_name == Some(std::ffi::OsStr::new("bin")) {
+            let lib = prefix.join("lib/voxtype").join(name);
+            if !candidates.contains(&lib) {
+                candidates.push(lib);
+            }
+        } else if parent_name == Some(std::ffi::OsStr::new("voxtype")) {
+            let bin = prefix.join("bin").join(name);
+            if !candidates.contains(&bin) {
+                candidates.push(bin);
+            }
+        }
+    }
+    candidates
 }
 
 /// The first packaged copy of `name` next to (or one level above) the
@@ -629,6 +645,47 @@ mod tests {
         let candidates =
             binary_candidates(Path::new("/usr/lib/voxtype/voxtype-avx2"), "voxtype-osd");
         assert_eq!(candidates[0], PathBuf::from("/usr/lib/voxtype/voxtype-osd"));
+        assert!(candidates.contains(&PathBuf::from("/usr/bin/voxtype-osd")));
+    }
+
+    #[test]
+    fn binary_candidates_resolve_appimage_prefix_from_bin_and_lib() {
+        let bin_exe = Path::new("/tmp/.mount_vox/usr/bin/voxtype");
+        for helper in [
+            "voxtype-osd",
+            "voxtype-osd-gtk4",
+            "voxtype-osd-quickshell",
+            "voxtype-osd-native",
+            "voxtype-audio-bridge",
+            "voxtype-meetings-gtk4",
+        ] {
+            let candidates = binary_candidates(bin_exe, helper);
+            assert_eq!(
+                candidates[0],
+                PathBuf::from("/tmp/.mount_vox/usr/bin").join(helper)
+            );
+            assert!(
+                candidates.contains(&PathBuf::from("/tmp/.mount_vox/usr/lib/voxtype").join(helper)),
+                "missing lib/voxtype candidate for {helper}: {candidates:?}"
+            );
+        }
+
+        let lib_exe = Path::new("/tmp/.mount_vox/usr/lib/voxtype/voxtype-meetings-gtk4");
+        let vox_candidates = binary_candidates(lib_exe, "voxtype");
+        assert_eq!(
+            vox_candidates[0],
+            PathBuf::from("/tmp/.mount_vox/usr/lib/voxtype/voxtype")
+        );
+        assert!(vox_candidates.contains(&PathBuf::from("/tmp/.mount_vox/usr/bin/voxtype")));
+
+        let bridge_candidates = binary_candidates(lib_exe, "voxtype-audio-bridge");
+        assert_eq!(
+            bridge_candidates[0],
+            PathBuf::from("/tmp/.mount_vox/usr/lib/voxtype/voxtype-audio-bridge")
+        );
+        assert!(bridge_candidates.contains(&PathBuf::from(
+            "/tmp/.mount_vox/usr/bin/voxtype-audio-bridge"
+        )));
     }
 
     use super::*;

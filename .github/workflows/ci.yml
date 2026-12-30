@@ -66,19 +66,9 @@ jobs:
       - name: cargo clippy -- -D warnings
         run: cargo clippy --all-targets --no-deps -- -D warnings
 
-      # The worker is its own workspace crate, so the step above never
-      # lints it.
-      - name: cargo clippy (GGUF worker)
-        run: cargo clippy -p voxtype-gguf-worker --all-targets --no-deps -- -D warnings
-
-  # Release binaries ship the ONNX engines and the native OSD, which the
-  # default feature set never compiles, so lints there went unseen. Separate
-  # job so it runs alongside the default clippy instead of after it. ort
-  # downloads its CPU prebuilt (~90 MB extracted) from pyke's CDN; no CUDA
-  # toolkit is needed, and the *-cuda features only flip ort/cuda, so the
-  # CPU set covers every engine's code paths except the CUDA probe.
-  # osd-gtk4 is left out: Ubuntu 24.04 doesn't package gtk4-layer-shell, and
-  # Dockerfile.onnx builds it from source, which is too slow for a lint job.
+  # Optional features (osd-native, no-default-features) that the default
+  # feature set does not compile. osd-gtk4 is left out: Ubuntu 24.04 doesn't
+  # package gtk4-layer-shell.
   clippy-features:
     name: clippy-features
     runs-on: ubuntu-latest
@@ -101,14 +91,8 @@ jobs:
             libgtk-3-dev libglib2.0-dev libx11-dev libxi-dev libxtst-dev \
             libwayland-dev libxkbcommon-dev
 
-      - name: cargo clippy (ONNX engines)
-        run: >
-          cargo clippy --all-targets --no-deps
-          --features parakeet,moonshine,sensevoice,paraformer,dolphin,omnilingual,cohere,ml-diarization
-          -- -D warnings
-
-      - name: cargo clippy (native-engine)
-        run: cargo clippy --all-targets --no-deps --features native-engine,gguf,cohere-gguf,parakeet-gguf -- -D warnings
+      - name: cargo clippy (no-default-features)
+        run: cargo clippy --all-targets --no-deps --no-default-features -- -D warnings
 
       - name: cargo clippy (native OSD)
         run: cargo clippy --all-targets --no-deps --features osd-native -- -D warnings
@@ -132,7 +116,7 @@ jobs:
           sudo apt-get install -y libasound2-dev libclang-dev cmake \
             libgtk-3-dev libglib2.0-dev libx11-dev libxi-dev libxtst-dev
 
-      - name: GGUF worker package-layout regressions
+      - name: GGUF packaging regressions
         run: python3 testing/test-gguf-worker-packaging.py
 
       # A release Dockerfile that downloads an unpinned input from outside the
@@ -141,18 +125,11 @@ jobs:
         run: python3 testing/test-build-input-pins.py
 
       - name: cargo test
-        # The GGUF client every release binary ships, not transcribe.cpp itself.
-        run: cargo test --features native-engine,gguf,cohere-gguf,parakeet-gguf
+        run: cargo test
 
-      # The worker is its own workspace crate, so `cargo test` above never
-      # runs its tests. They build transcribe.cpp (CPU only) and must not link
-      # voxtype: crates/gguf-worker/protocol/README.md says why.
-      - name: cargo test (GGUF worker)
-        run: cargo test -p voxtype-gguf-worker
-
-      - name: GGUF worker executable-routing regressions
+      - name: Single-binary GGUF routing regressions
         run: |
-          cargo build --features gguf,cohere-gguf,parakeet-gguf --bin voxtype
+          cargo build --bin voxtype
           python3 testing/test-gguf-worker-routing.py --binary target/debug/voxtype
 
   # macOS-only modules (src/menubar.rs, src/hotkey_macos.rs) are behind

@@ -14,6 +14,7 @@ use super::config_set::{
     run_setup_osd_status, run_setup_osd_use_auto,
 };
 use super::config_show::show_config;
+use super::dictate::{run_dictate, run_oneshot_record};
 use super::info::run_info_command;
 use super::learn::run_learn;
 use super::meeting::run_meeting_command;
@@ -21,7 +22,7 @@ use super::osd::run_osd_command;
 use super::record::send_record_command;
 use super::stats::run_stats;
 use super::status::run_status;
-use super::transcribe_file::transcribe_file;
+use super::transcribe_file::{transcribe_file, TranscribeOptions};
 use super::updates::check_for_updates;
 
 /// Check if running as root and warn for commands that don't need elevated privileges.
@@ -74,6 +75,18 @@ pub(crate) async fn dispatch(
     #[cfg(not(target_os = "macos"))]
     let default_command = Commands::Daemon;
 
+    if cli.oneshot && cli.command.is_none() {
+        anyhow::bail!(
+            "--oneshot requires a subcommand.\n  \
+             Use: voxtype --oneshot record start|stop|toggle|cancel\n  \
+             Or:  voxtype --oneshot status"
+        );
+    }
+
+    // Capture advisor CLI override provenance before consuming cli.command.
+    let advisor_cli_overrides = voxtype::advisor::CliOverrides::from_cli(&cli);
+    let oneshot = cli.oneshot;
+
     // Run the appropriate command
     match cli.command.unwrap_or(default_command) {
         Commands::Daemon => {
@@ -104,10 +117,10 @@ pub(crate) async fn dispatch(
 
             // Kill any existing instances
             let _ = std::process::Command::new("pkill")
-                .args(["-9", "-f", "voxtype-bin daemon"])
+                .args(["-9", "-f", "voxtype daemon"])
                 .status();
             let _ = std::process::Command::new("pkill")
-                .args(["-9", "-f", "voxtype-bin menubar"])
+                .args(["-9", "-f", "voxtype menubar"])
                 .status();
             let runtime_dir = config::Config::runtime_dir();
             let _ = std::fs::remove_file(runtime_dir.join("voxtype.lock"));
@@ -130,7 +143,13 @@ pub(crate) async fn dispatch(
             menubar::run(state_file);
         }
 
-        Commands::Transcribe { file, engine } => {
+        Commands::Transcribe {
+            file,
+            engine,
+            raw,
+            plain,
+            output,
+        } => {
             if let Some(engine_name) = engine {
                 match engine_name.parse::<config::TranscriptionEngine>() {
                     Ok(e) => config.engine = e,
@@ -144,7 +163,23 @@ pub(crate) async fn dispatch(
                     }
                 }
             }
-            transcribe_file(&config, &file)?;
+            let opts = TranscribeOptions {
+                raw,
+                plain,
+                quiet: cli.quiet,
+                output,
+            };
+            transcribe_file(&config, &file, opts).await?;
+        }
+
+        Commands::Dictate { action } => {
+            run_dictate(
+                config,
+                action,
+                top_level_model.as_deref(),
+                cli.language.as_deref(),
+            )
+            .await?;
         }
 
         Commands::TranscribeWorker {
@@ -368,25 +403,22 @@ pub(crate) async fn dispatch(
                     }
                 }
                 Some(SetupAction::Variant { to }) => {
-                    // Accept the short name too ("baseline"): the SIGILL
-                    // handler and the startup CPU check advise `--to baseline`.
-                    let variant = setup::binary::Variant::from_binary_name(&to)
-                        .or_else(|| {
-                            setup::binary::Variant::from_binary_name(&format!("voxtype-{to}"))
-                        })
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "Unknown variant '{}'. Expected one of: {}",
-                                to,
-                                setup::binary::Variant::ALL
-                                    .iter()
-                                    .map(|v| v.binary_name())
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            )
-                        })?;
-                    setup::binary::switch_to(variant)?;
-                    println!("Switched /usr/bin/voxtype to {}.", variant.binary_name());
+                    eprintln!(
+                        "Note: `voxtype setup variant` is deprecated in voxtype 2.0 (single unified binary; ignoring `--to {to}`)."
+                    );
+                    let legacy =
+                        setup::legacy_cleanup::inspect(&setup::legacy_cleanup::SystemPaths::live());
+                    if legacy.is_empty() {
+                        println!(
+                            "Voxtype 2.0 runs as a single binary; no variant switching is needed."
+                        );
+                    } else {
+                        println!(
+                            "Found {} leftover 1.x binary/shim/systemd artifact(s).",
+                            legacy.artifacts.len()
+                        );
+                        println!("Clean up with: voxtype setup migrate --cleanup-binaries");
+                    }
                 }
                 Some(SetupAction::Onnx {
                     enable,
@@ -399,6 +431,9 @@ pub(crate) async fn dispatch(
                     status,
                 }) => {
                     warn_if_root("onnx");
+                    eprintln!(
+                        "Note: `voxtype setup onnx` / `parakeet` is deprecated in voxtype 2.0 (ONNX Runtime was removed in favor of native GGUF)."
+                    );
                     if status {
                         setup::parakeet::show_status();
                     } else if enable {
@@ -406,7 +441,6 @@ pub(crate) async fn dispatch(
                     } else if disable {
                         setup::parakeet::disable()?;
                     } else {
-                        // Default: show status
                         setup::parakeet::show_status();
                     }
                 }
@@ -423,6 +457,7 @@ pub(crate) async fn dispatch(
                     }
                 }
                 Some(SetupAction::FirstRun {
+                    language,
                     json,
                     download,
                     progress_format: first_run_progress,
@@ -436,21 +471,58 @@ pub(crate) async fn dispatch(
                     super::first_run::run(
                         &config,
                         cli.config.clone(),
+                        language.as_deref(),
                         json,
                         download,
                         json_progress,
                     )
                     .await?;
                 }
+                Some(SetupAction::Calibrate {
+                    json,
+                    phrases,
+                    candidates,
+                    dry_run,
+                    yes,
+                    keep_recordings,
+                    allow_download,
+                    max_candidates,
+                    timeout_secs,
+                }) => {
+                    if !json {
+                        warn_if_root("calibrate");
+                    }
+                    super::calibrate::run(
+                        &config,
+                        cli.config.clone(),
+                        super::calibrate::CalibrateArgs {
+                            json,
+                            phrases,
+                            candidates,
+                            dry_run,
+                            yes,
+                            keep_recordings,
+                            allow_download,
+                            max_candidates,
+                            timeout_secs,
+                        },
+                    )
+                    .await?;
+                }
                 Some(SetupAction::Migrate {
                     json,
                     accept,
+                    profile,
                     decline,
                     cleanup,
+                    cleanup_binaries,
+                    elevate,
                     yes,
                     progress_format: migrate_progress,
                 }) => {
-                    warn_if_root("migrate");
+                    if !json {
+                        warn_if_root("migrate");
+                    }
                     let json_progress =
                         json_progress || migrate_progress.as_deref() == Some("json");
                     if json_progress {
@@ -462,8 +534,11 @@ pub(crate) async fn dispatch(
                         super::migrate::MigrateArgs {
                             json,
                             accept,
+                            profile,
                             decline,
                             cleanup,
+                            cleanup_binaries,
+                            elevate,
                             yes,
                             json_progress,
                         },
@@ -715,7 +790,19 @@ pub(crate) async fn dispatch(
             extended,
             icon_theme,
         } => {
-            run_status(&config, follow, &format, extended, icon_theme).await?;
+            if oneshot {
+                run_dictate(
+                    config,
+                    voxtype::DictateAction::Status {
+                        json: format.eq_ignore_ascii_case("json"),
+                    },
+                    top_level_model.as_deref(),
+                    cli.language.as_deref(),
+                )
+                .await?;
+            } else {
+                run_status(&config, follow, &format, extended, icon_theme).await?;
+            }
         }
 
         Commands::Stats { lines, format } => {
@@ -723,12 +810,22 @@ pub(crate) async fn dispatch(
         }
 
         Commands::Record { action } => {
-            send_record_command(
-                &config,
-                action,
-                top_level_model.as_deref(),
-                cli.language.as_deref(),
-            )?;
+            if oneshot {
+                run_oneshot_record(
+                    config,
+                    action,
+                    top_level_model.as_deref(),
+                    cli.language.as_deref(),
+                )
+                .await?;
+            } else {
+                send_record_command(
+                    &config,
+                    action,
+                    top_level_model.as_deref(),
+                    cli.language.as_deref(),
+                )?;
+            }
         }
 
         Commands::Meeting {
@@ -789,6 +886,22 @@ pub(crate) async fn dispatch(
             if setup::doctor::run_cli(&config, config_path.as_deref(), json).await {
                 std::process::exit(1);
             }
+        }
+
+        Commands::Advise {
+            action,
+            json,
+            show_dismissed,
+        } => {
+            super::advise::run_advise(
+                action,
+                json,
+                show_dismissed,
+                &advisor_cli_overrides,
+                &config,
+                config_path,
+                cli.config.clone(),
+            )?;
         }
 
         Commands::Learn {

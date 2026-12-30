@@ -3,52 +3,49 @@ import qs.Commons
 import qs.Commons as ShellTheme
 import qs.Ui
 
-// The engine switch, pinned above the Engine section's scroller rather than
-// living in it.
+// Local Models header, pinned above the Local section's scroller.
 //
-// It used to be the first card inside the form, which meant that scrolling down
-// the model list — the thing you scroll to look at when you are choosing an
-// engine — carried the switch off screen, and there was nothing left on screen
-// saying how to change engines. Anchored here it is visible for as long as the
-// section is, and the engine in effect is stated in full rather than only being
-// the selected row of a dropdown.
+// In Voxtype 2.0 there is a single local speech runtime — VoxASR (native GGUF)
+// — shown passively as informational text rather than a user-chosen engine
+// picker. The dropdown on the right filters models by family ("All families",
+// Whisper, Parakeet, Cohere, Moonshine, Paraformer, ...), while clicking Use
+// on any model routes transparently to the right underlying config section.
 Item {
   id: root
 
-  property string engine: ""
-  property string activeEngine: engine
-  property var engineChoices: []
+  property string backendLabel: "VoxASR"
+  property string backendDescription: "Native GGUF speech runtime"
+  property string activeEngine: ""
+  property string activeModel: ""
+  property bool retiredEngine: false
 
-  // { engineName: compiled } from `voxtype info engines --json`. An engine this
-  // binary was not built with cannot be selected.
-  property var engineAvailability: ({})
+  // [{ id, label }, ...] from `voxtype info models --json` (`families`),
+  // falling back to families inferred from the catalog on older CLIs.
+  property var families: []
+  property string selectedFamily: "all"
 
-  property string heading: "TRANSCRIPTION ENGINE"
-  property string configuredLabel: "Configured: "
-  property string description: "Browse models without changing your configuration. Download adds weights only. GGUF Use saves the selected model and engine together; other engines can select models while configured. Restart separately to apply."
+  property string heading: "LOCAL MODELS"
+  property string description: "Filter models by family. Download adds weights only. Use activates that model and updates its settings below. Restart separately to apply."
   property string errorText: ""
   property bool showDetails: false
   property bool downloadBusy: false
   onErrorTextChanged: showDetails = false
 
-  signal engineChangeRequested(string name)
+  signal familyChangeRequested(string familyId)
 
   readonly property color dim: Qt.darker(ShellTheme.Color.foreground, 1.5)
 
-  function engineAvailable(name) {
-    // Absent the engines list, offer everything: `config set engine` refuses an
-    // uncompiled engine with exit 2, and that message lands inline.
-    return root.engineAvailability[name] !== false
-  }
-
-  readonly property var engineOptions: {
-    var out = []
-    for (var i = 0; i < root.engineChoices.length; i++) {
-      var name = String(root.engineChoices[i])
-      out.push({
-        value: name,
-        label: root.engineAvailable(name) ? name : name + "  ·  not in this build"
-      })
+  readonly property var familyOptions: {
+    var out = [{ value: "all", label: "All families" }]
+    if (root.families && root.families.length !== undefined) {
+      for (var i = 0; i < root.families.length; i++) {
+        var entry = root.families[i]
+        if (!entry || !entry.id) continue
+        out.push({
+          value: String(entry.id),
+          label: String(entry.label || entry.id)
+        })
+      }
     }
     return out
   }
@@ -78,23 +75,50 @@ Item {
 
       Item {
         width: parent.width
-        implicitHeight: Math.max(labels.implicitHeight, engineDropdown.implicitHeight)
+        implicitHeight: Math.max(labels.implicitHeight, filterCol.implicitHeight)
 
         Column {
           id: labels
           anchors.left: parent.left
           anchors.verticalCenter: parent.verticalCenter
-          width: parent.width - engineDropdown.width - Style.spacing.controlGap
+          width: parent.width - filterCol.width - Style.spacing.controlGap
           spacing: Style.spacing.xxs
 
           PanelSectionHeader { text: root.heading }
 
           Text {
-            text: root.configuredLabel + (root.activeEngine || "unknown")
+            objectName: "localBackendInfo"
+            width: parent.width
+            text: root.backendDescription !== ""
+              ? (root.backendLabel + " (" + root.backendDescription + ")")
+              : root.backendLabel
             color: ShellTheme.Color.foreground
             font.family: Style.font.family
             font.pixelSize: Style.font.title
             font.bold: true
+            wrapMode: Text.WordWrap
+          }
+
+          Text {
+            objectName: "localActiveModel"
+            visible: !root.retiredEngine && root.activeModel !== ""
+            width: parent.width
+            text: "Active model: " + root.activeModel
+            color: root.dim
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            elide: Text.ElideMiddle
+          }
+
+          Text {
+            objectName: "retiredEngineNotice"
+            visible: root.retiredEngine
+            width: parent.width
+            text: "Current 1.x ONNX engine (" + root.activeEngine + ") is retired in 2.0 — migrate below or choose a VoxASR GGUF model."
+            color: ShellTheme.Color.urgent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
           }
 
           Text {
@@ -107,23 +131,28 @@ Item {
           }
         }
 
-        Dropdown {
-          id: engineDropdown
+        Column {
+          id: filterCol
           anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
           width: Style.spacing.dropdownWidth
-          showLabel: false
-          options: root.engineOptions
-          enabled: !root.downloadBusy
-          value: root.engine
-          onChanged: function(next) {
-            // Dropdown writes its own `value` when a row is picked, which drops
-            // this binding; restore it so the schema stays the authority on
-            // which engine is actually in effect.
-            engineDropdown.value = Qt.binding(function() { return root.engine })
-            // Nothing to write for an engine this binary lacks.
-            if (!root.engineAvailable(next)) return
-            root.engineChangeRequested(next)
+          spacing: Style.spacing.xxs
+
+          PanelSectionHeader { text: "MODEL FAMILY" }
+
+          Dropdown {
+            id: familyDropdown
+            objectName: "modelFamilyFilter"
+            width: parent.width
+            showLabel: false
+            options: root.familyOptions
+            enabled: !root.downloadBusy
+            value: root.selectedFamily
+            onChanged: function(next) {
+              // Restore the binding so Panel remains the authority on the filter.
+              familyDropdown.value = Qt.binding(function() { return root.selectedFamily })
+              root.familyChangeRequested(String(next))
+            }
           }
         }
       }

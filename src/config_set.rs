@@ -38,11 +38,8 @@ pub enum ConfigSetError {
     UnknownEngine(String),
 
     #[error(
-        "engine '{0}' is not compiled into this binary.\n  \
-         Rebuild voxtype with the matching Cargo feature:\n    \
-         cargo build --release --features {0}\n  \
-         Or install a prebuilt variant that includes it (see \
-         `voxtype info variants`)."
+        "engine '{0}' is not available in this voxtype 2.0 binary.\n  \
+         Use an active engine (`voxtype info engines`) or run `voxtype setup migrate` if migrating from 1.x."
     )]
     FeatureNotCompiled(String),
 
@@ -66,9 +63,8 @@ pub enum ConfigSetError {
     EngineNotCompiled { engine: String, hint: String },
 
     #[error(
-        "'{key}' belongs to the '{feature}' engine, which is not compiled into \
-         this binary.\n  Install a variant that includes it (see \
-         `voxtype info variants`) or rebuild with --features {feature}."
+        "'{key}' belongs to '{feature}', which is not enabled in this voxtype 2.0 binary.\n  \
+         Run `voxtype info engines` for active backends, or `voxtype setup migrate` if migrating from 1.x."
     )]
     KeyFeatureNotCompiled {
         key: &'static str,
@@ -181,6 +177,22 @@ pub fn active_engine_model(config: &crate::config::Config) -> String {
     model
 }
 
+fn engine_not_compiled_hint(engine: TranscriptionEngine) -> String {
+    if matches!(
+        engine,
+        TranscriptionEngine::Moonshine
+            | TranscriptionEngine::SenseVoice
+            | TranscriptionEngine::Paraformer
+            | TranscriptionEngine::Dolphin
+            | TranscriptionEngine::Omnilingual
+    ) {
+        "switch to a 2.0 GGUF or Whisper backend (`voxtype setup migrate`); ONNX engines were removed in voxtype 2.0".to_string()
+    } else {
+        crate::setup::install_hint::hint(crate::setup::install_hint::Need::Feature(engine.name()))
+            .to_string()
+    }
+}
+
 /// Set the active engine in the config file at `path`.
 ///
 /// Validates the name and the compiled-feature gate before touching disk.
@@ -204,8 +216,7 @@ fn set_engine_with_models(
         return Err(ConfigSetError::UnknownEngine(name.to_string()));
     }
     if !engine_feature_compiled(name) {
-        return Err(macos_engine_missing(name)
-            .unwrap_or_else(|| ConfigSetError::FeatureNotCompiled(name.to_string())));
+        return Err(ConfigSetError::FeatureNotCompiled(name.to_string()));
     }
 
     let mut editor = ConfigEditor::load_from_path(path)?;
@@ -286,9 +297,10 @@ pub fn select_model(
     )
 }
 
-/// `select_model` against an explicit models directory, so tests do not
-/// depend on which models the machine running them has installed.
-fn select_model_in(
+/// `select_model` against an explicit models directory, so tests and
+/// calibration do not depend on which models the machine running them has
+/// installed.
+pub(crate) fn select_model_in(
     path: PathBuf,
     engine: &str,
     model: &str,
@@ -300,6 +312,11 @@ fn select_model_in(
     let Some(parsed) = parse_engine(engine) else {
         return Err(ConfigSetError::UnknownEngine(engine.to_string()));
     };
+    if crate::model_catalog::is_retired_onnx_engine(engine) {
+        return Err(ConfigSetError::IncompatibleModel(format!(
+            "{engine} ONNX support was removed in voxtype 2.0. Use `voxtype setup migrate` or choose a 2.0 GGUF model. Config unchanged."
+        )));
+    }
     if !crate::model_catalog::CATALOG_ENGINES.contains(&engine) {
         return Err(ConfigSetError::IncompatibleModel(format!(
             "select-model selects a downloaded model, and {engine} has none. Use `voxtype config set engine {engine}`. Config unchanged."
@@ -311,12 +328,9 @@ fn select_model_in(
         ));
     }
     if !engine_feature_compiled(engine) {
-        let hint = crate::setup::install_hint::hint(crate::setup::install_hint::Need::Feature(
-            parsed.name(),
-        ));
         return Err(ConfigSetError::EngineNotCompiled {
             engine: engine.to_string(),
-            hint: hint.to_string(),
+            hint: engine_not_compiled_hint(parsed),
         });
     }
     crate::model_selection::validate_ready_in(engine, model, models_dir)
@@ -455,16 +469,6 @@ fn write_warning(
     }
 }
 
-/// On macOS, the refusal for an engine this binary lacks. The macOS release
-/// has no variant that has it and no supported rebuild, so it names the
-/// engines it has instead (#632). `None` elsewhere.
-fn macos_engine_missing(engine: &str) -> Option<ConfigSetError> {
-    cfg!(target_os = "macos").then(|| ConfigSetError::EngineNotCompiled {
-        engine: engine.to_string(),
-        hint: crate::setup::install_hint::Hint::MacosLinuxOnly.to_string(),
-    })
-}
-
 /// The LARD problem of the config an editor holds, before it is edited.
 fn lard_problem(editor: &ConfigEditor) -> Option<crate::setup::lard::Problem> {
     crate::setup::lard::problem(&editor.candidate_config().ok()?)
@@ -477,12 +481,10 @@ fn lookup(key: &str) -> Result<Found, ConfigSetError> {
     let spec = found.spec();
     if let Some(feature) = spec.requires_feature {
         if !schema::feature_compiled(feature) {
-            return Err(macos_engine_missing(feature).unwrap_or(
-                ConfigSetError::KeyFeatureNotCompiled {
-                    key: spec.key,
-                    feature,
-                },
-            ));
+            return Err(ConfigSetError::KeyFeatureNotCompiled {
+                key: spec.key,
+                feature,
+            });
         }
     }
     Ok(found)
@@ -559,10 +561,7 @@ fn set_dictation_key(path: PathBuf, found: Found, raw: &str) -> Result<SetOutcom
             if !engine.info().compiled {
                 return Err(ConfigSetError::EngineNotCompiled {
                     engine: engine.name().to_string(),
-                    hint: crate::setup::install_hint::hint(
-                        crate::setup::install_hint::Need::Feature(engine.name()),
-                    )
-                    .to_string(),
+                    hint: engine_not_compiled_hint(engine),
                 });
             }
         }
@@ -620,10 +619,7 @@ fn set_profile_key(
             if !engine.info().compiled {
                 return Err(ConfigSetError::EngineNotCompiled {
                     engine: engine.name().to_string(),
-                    hint: crate::setup::install_hint::hint(
-                        crate::setup::install_hint::Need::Feature(engine.name()),
-                    )
-                    .to_string(),
+                    hint: engine_not_compiled_hint(engine),
                 });
             }
         }
@@ -743,7 +739,12 @@ pub fn set_key(path: PathBuf, key: &str, raw: &str) -> Result<SetOutcome, Config
     }
 
     let found = lookup(key)?;
-    if found.spec().table == "dictation" {
+    if found.spec().table == "dictation"
+        && matches!(
+            found.spec().field,
+            "source" | "local_engine" | "cloud_engine"
+        )
+    {
         return set_dictation_key(path, found, raw);
     }
     let spec = found.spec();
@@ -905,7 +906,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "gguf")]
     fn generic_gguf_streaming_rejection_preserves_config_bytes() {
         let original = r#"# keep this exact comment
 engine = "gguf"
@@ -923,7 +923,6 @@ streaming = false # offline is intentional
     }
 
     #[test]
-    #[cfg(feature = "gguf")]
     fn generic_gguf_missing_weights_preserve_config_bytes() {
         let original = r#"# explicit legacy choice stays untouched
 engine = "whisper"
@@ -944,7 +943,6 @@ language = "en"
     }
 
     #[test]
-    #[cfg(feature = "gguf")]
     fn generic_gguf_unsupported_backend_preserves_config_bytes() {
         let original = r#"engine = "whisper"
 [whisper]
@@ -1004,21 +1002,10 @@ gguf_backend = "cpu"
 
     #[test]
     fn explicit_unsupported_checkpoint_is_rejected_without_writing() {
-        for (engine, legacy, gguf_only) in [
-            (
-                "parakeet",
-                "parakeet-tdt-0.6b-v2",
-                cfg!(feature = "parakeet-gguf") && !cfg!(feature = "parakeet"),
-            ),
-            (
-                "cohere",
-                "cohere-transcribe-int8",
-                cfg!(feature = "cohere-gguf") && !cfg!(feature = "cohere"),
-            ),
+        for (engine, legacy) in [
+            ("parakeet", "parakeet-tdt-0.6b-v2"),
+            ("cohere", "cohere-transcribe-int8"),
         ] {
-            if !gguf_only {
-                continue;
-            }
             let source = "# preserve\nengine = \"whisper\"\n";
             let (_dir, path) = temp_config(source);
             let result = set_key(path.clone(), &format!("{engine}.model"), legacy);
@@ -1289,7 +1276,7 @@ gguf_backend = "cpu"
         let models = tempfile::tempdir().unwrap();
         let model = models.path().join("my-finetune.bin");
         let (_dir, path) = temp_config("engine = \"soniox\"\n[soniox]\nmodel = \"stt-rt-v3\"\n");
-        fs::write(&model, b"lmgg\x00\x01\x02\x03").unwrap();
+        fs::write(&model, [b"lmgg".as_slice(), &[0u8; 44]].concat()).unwrap();
         let custom = model.to_str().unwrap();
         select_model_in(path.clone(), "whisper", custom, None, models.path(), true).unwrap();
         let config = crate::config::load_config(Some(&path)).unwrap();
@@ -1475,30 +1462,9 @@ gguf_backend = "cpu"
         let (_dir, path) = temp_config("");
         let err = set_engine(path, name).unwrap_err();
         match err {
-            ConfigSetError::FeatureNotCompiled(n) if !cfg!(target_os = "macos") => {
-                assert_eq!(n, name)
-            }
-            ConfigSetError::EngineNotCompiled { engine, .. } if cfg!(target_os = "macos") => {
-                assert_eq!(engine, name)
-            }
-            other => panic!("unexpected error for {name}: {:?}", other),
+            ConfigSetError::FeatureNotCompiled(n) => assert_eq!(n, name),
+            other => panic!("expected FeatureNotCompiled, got {:?}", other),
         }
-    }
-
-    /// #632: the macOS release refuses an engine it lacks by naming the
-    /// engines it has, not with a Cargo rebuild or a Linux variant switch.
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn macos_refusal_names_the_macos_engines() {
-        let (_dir, path) = temp_config("");
-        let message = set_engine(path, "moonshine").unwrap_err().to_string();
-        assert!(
-            message.contains("Whisper, Parakeet, and the cloud engines"),
-            "{message}"
-        );
-        assert!(message.contains("Linux-only for now"), "{message}");
-        assert!(!message.contains("--features"), "{message}");
-        assert!(!message.contains("voxtype info variants"), "{message}");
     }
 
     // ---------------------------------------------------------------------
@@ -1688,14 +1654,11 @@ gguf_backend = "cpu"
         let (_dir, path) = full_config();
         let key = format!("{}.on_demand_loading", engine);
         let err = set_key(path, &key, "true").unwrap_err();
-        match &err {
-            ConfigSetError::KeyFeatureNotCompiled { feature, .. } if !cfg!(target_os = "macos") => {
-                assert_eq!(feature, engine)
+        match err {
+            ConfigSetError::KeyFeatureNotCompiled { feature, .. } => {
+                assert_eq!(feature, *engine)
             }
-            ConfigSetError::EngineNotCompiled { engine: e, .. } if cfg!(target_os = "macos") => {
-                assert_eq!(e, engine)
-            }
-            other => panic!("unexpected error for {engine}: {:?}", other),
+            other => panic!("expected KeyFeatureNotCompiled, got {:?}", other),
         }
         assert_eq!(err.exit_code(), 2);
     }
@@ -2448,7 +2411,7 @@ type_delay_ms = 5
         if engine == "whisper" {
             fs::write(
                 models.join(format!("ggml-{model}.bin")),
-                b"lmgg\x00\x01\x02\x03",
+                [b"lmgg".as_slice(), &[0u8; 44]].concat(),
             )
             .unwrap();
             return;
@@ -2534,31 +2497,45 @@ type_delay_ms = 5
         }
     }
 
-    /// An engine this binary lacks is refused with the install hint, even
-    /// when its model files are on disk.
+    /// Retired 1.x ONNX and uncompiled engines are refused before touching config.
     #[test]
     fn select_model_refuses_an_engine_not_compiled_in() {
         for &engine in OTHER_ENGINES
             .iter()
             .filter(|engine| !engine_feature_compiled(engine))
         {
-            let model = crate::model_catalog::default_model(engine);
+            let catalog_default = crate::model_catalog::default_model(engine);
+            let model = if catalog_default.is_empty() {
+                "legacy-model"
+            } else {
+                catalog_default
+            };
             let (_dir, path) = temp_config(PARAKEET_CONFIG);
             let models = tempfile::tempdir().unwrap();
-            install_model(models.path(), engine, model);
+            if !catalog_default.is_empty() {
+                install_model(models.path(), engine, model);
+            }
 
             let error = select_model_in(path.clone(), engine, model, None, models.path(), false)
                 .expect_err(engine);
-            assert!(
-                matches!(error, ConfigSetError::EngineNotCompiled { .. }),
-                "{engine}: {error}"
-            );
             assert_eq!(error.exit_code(), 2);
             let message = error.to_string();
-            assert!(
-                message.contains("not compiled into this binary. To use it, "),
-                "{engine}: {message}"
-            );
+            if crate::model_catalog::is_retired_onnx_engine(engine) {
+                assert!(
+                    matches!(error, ConfigSetError::IncompatibleModel(_)),
+                    "{engine}: {error}"
+                );
+                assert!(
+                    message.contains("removed in voxtype 2.0"),
+                    "{engine}: {message}"
+                );
+            } else {
+                assert!(
+                    matches!(error, ConfigSetError::IncompatibleModel(_))
+                        || matches!(error, ConfigSetError::EngineNotCompiled { .. }),
+                    "{engine}: {error}"
+                );
+            }
             assert_eq!(fs::read_to_string(&path).unwrap(), PARAKEET_CONFIG);
         }
     }
@@ -2576,7 +2553,7 @@ type_delay_ms = 5
         assert!(error.to_string().contains("missing"), "{error}");
         assert_eq!(fs::read_to_string(&path).unwrap(), PARAKEET_CONFIG);
 
-        fs::write(custom, b"lmgg\x00\x01\x02\x03").unwrap();
+        fs::write(custom, [b"lmgg".as_slice(), &[0u8; 44]].concat()).unwrap();
         select_model_in(path.clone(), "whisper", custom, None, models.path(), false).unwrap();
         let config = reload(&path);
         assert_eq!(config.engine.name(), "whisper");

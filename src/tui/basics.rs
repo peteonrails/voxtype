@@ -21,7 +21,6 @@ use super::common::{self, FormRowSpec};
 use super::section::Section;
 use super::theme;
 use super::{engine, hotkey, osd_section, output_section};
-use crate::setup::variant_check::Remediation;
 
 /// Which setting a Basics row shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,8 +38,10 @@ enum Row {
     Dictation,
     /// A setting owned by another page, found there by config key.
     Setting(Section, Want),
-    /// The installed build can't run the configured engine.
-    FixBuild,
+    /// Leftover 1.x binaries, shims, or systemd overrides detected.
+    LegacyCleanup,
+    /// Configured 1.x non-GGUF model or deprecated quantization needs migration.
+    MigrateModels,
     /// The configured model isn't downloaded.
     Download,
 }
@@ -51,6 +52,14 @@ const SETTINGS: &[(Section, Want)] = &[
     (Section::Output, Want::Key("output.mode")),
     (Section::Osd, Want::Key("osd.enabled")),
 ];
+
+fn has_model_migration(app: &App) -> bool {
+    app.upgrade_status.as_ref().is_some_and(|status| {
+        status.offers.iter().any(|o| !o.declined)
+            || status.removal_notice.is_some()
+            || !status.profile_offers.is_empty()
+    })
+}
 
 fn row_list(app: &App) -> Vec<Row> {
     let mut list = vec![Row::Dictation];
@@ -71,8 +80,11 @@ fn row_list(app: &App) -> Vec<Row> {
             .iter()
             .map(|(section, want)| Row::Setting(*section, *want)),
     );
-    if app.variant_mismatch.is_some() {
-        list.push(Row::FixBuild);
+    if !app.legacy_report.is_empty() {
+        list.push(Row::LegacyCleanup);
+    }
+    if has_model_migration(app) {
+        list.push(Row::MigrateModels);
     }
     if app.missing_model.is_some() {
         list.push(Row::Download);
@@ -91,23 +103,16 @@ pub fn target_section(app: &App) -> Section {
     match current(app) {
         Row::Dictation => Section::Cloud,
         Row::Setting(section, _) => section,
-        Row::FixBuild | Row::Download => Section::Basics,
+        Row::LegacyCleanup | Row::MigrateModels | Row::Download => Section::Basics,
     }
 }
 
 /// True when the cursor is on a problem row, where Enter fixes it.
 pub fn on_problem_row(app: &App) -> bool {
-    match current(app) {
-        Row::Download => true,
-        // A source build is fixed by rebuilding, which Enter can't do.
-        Row::FixBuild => app.variant_mismatch.as_ref().is_some_and(|m| {
-            matches!(
-                m.remediation,
-                Remediation::SwitchToVariant { target: Some(_) }
-            )
-        }),
-        Row::Dictation | Row::Setting(..) => false,
-    }
+    matches!(
+        current(app),
+        Row::LegacyCleanup | Row::MigrateModels | Row::Download
+    )
 }
 
 /// The config key `want` names now: the engine's model key follows the
@@ -185,13 +190,22 @@ pub fn rows(app: &App) -> Vec<FormRowSpec> {
                     }
                     spec
                 }
-                Row::FixBuild => {
-                    let engine = app
-                        .variant_mismatch
+                Row::LegacyCleanup => {
+                    let count = app.legacy_report.artifacts.len();
+                    FormRowSpec::new(focused, "1.x cleanup", format!("{count} stale artifact(s)"))
+                        .attention()
+                }
+                Row::MigrateModels => {
+                    let label = if app
+                        .upgrade_status
                         .as_ref()
-                        .map(|m| engine::display_engine(m.configured_engine))
-                        .unwrap_or("this engine");
-                    FormRowSpec::new(focused, "Build", format!("Can't run {}", engine)).attention()
+                        .is_some_and(|s| s.removal_notice.is_some())
+                    {
+                        "1.x model needs migration"
+                    } else {
+                        "Model upgrade available"
+                    };
+                    FormRowSpec::new(focused, "Model migration", label).attention()
                 }
                 Row::Download => {
                     FormRowSpec::new(focused, "Model file", "Not downloaded").attention()
@@ -242,6 +256,13 @@ fn description(app: &App) -> Vec<Line<'static>> {
             let mut lines = vec![text("Larger models are more accurate and slower.")];
             if let Some(state) = &app.engine {
                 if let Some(model) = setting_row(app, Section::Engine, Want::EngineModel) {
+                    let family = crate::model_catalog::model_family(&state.engine, &model.value);
+                    lines.push(text(&format!(
+                        "Backend: {} ({}) · Family: {}",
+                        crate::model_catalog::LOCAL_BACKEND_LABEL,
+                        crate::model_catalog::LOCAL_BACKEND_DESCRIPTION,
+                        family.label
+                    )));
                     lines.push(text(&engine::model_note(&state.engine, &model.value)));
                 }
             }
@@ -273,7 +294,8 @@ fn description(app: &App) -> Vec<Line<'static>> {
             "A small overlay that shows voxtype is listening. Its look and \
              position are on the On-screen display page.",
         )],
-        Row::FixBuild => fix_build_lines(app),
+        Row::LegacyCleanup => legacy_cleanup_lines(app),
+        Row::MigrateModels => migrate_model_lines(app),
         Row::Download => {
             let model = app
                 .missing_model
@@ -289,46 +311,59 @@ fn description(app: &App) -> Vec<Line<'static>> {
     }
 }
 
-fn fix_build_lines(app: &App) -> Vec<Line<'static>> {
-    let Some(m) = &app.variant_mismatch else {
-        return Vec::new();
-    };
-    let engine = engine::display_engine(m.configured_engine);
-    match &m.remediation {
-        Remediation::SwitchToVariant {
-            target: Some(target),
-        } => vec![Line::from(format!(
-            "The installed voxtype build doesn't include {}. Enter switches to {}; \
-             it asks for your password, then restarts voxtype.",
-            engine,
-            super::build::variant_name(*target)
-        ))],
-        // No prebuilt build with the engine runs on a CPU without AVX2.
-        Remediation::SwitchToVariant { target: None } => vec![Line::from(format!(
-            "The installed voxtype build doesn't include {}, and the builds that \
-             do need a CPU with AVX2, which this one lacks. Choose another engine.",
-            engine
-        ))],
-        Remediation::Rebuild { feature } => vec![Line::from(format!(
-            "This voxtype was built without {}. Rebuild it with: \
-             cargo build --release --features {}",
-            engine, feature
-        ))],
-        Remediation::NixPackage { feature } => {
-            match crate::setup::install_hint::nix_package_for_feature(feature) {
-                Some(package) => vec![Line::from(format!(
-                    "This Nix build doesn't include {}. Set programs.voxtype.package \
-                     to the voxtype flake's {} package.",
-                    engine, package
-                ))],
-                None => vec![Line::from(format!(
-                    "This Nix build doesn't include {} and no flake package has it. \
-                     Build from source with --features {}.",
-                    engine, feature
-                ))],
-            }
+fn legacy_cleanup_lines(app: &App) -> Vec<Line<'static>> {
+    let count = app.legacy_report.artifacts.len();
+    let fixable = app.legacy_report.user_fixable_count();
+    let mut lines = vec![Line::from(format!(
+        "Detected {count} leftover 1.x multi-binary, shim, or systemd artifact(s) \
+         ({fixable} user-fixable)."
+    ))];
+    if fixable > 0 {
+        lines.push(Line::from(
+            "Enter runs `voxtype setup migrate --cleanup-binaries` for user-writable paths."
+                .to_string(),
+        ));
+    } else {
+        lines.push(Line::from(
+            "Enter opens the Build & Runtime page with exact cleanup commands.".to_string(),
+        ));
+    }
+    if let Some(first) = app.legacy_report.artifacts.first() {
+        lines.push(Line::from(Span::styled(
+            format!("Example: {}", first.detail),
+            theme::muted(),
+        )));
+    }
+    lines
+}
+
+fn migrate_model_lines(app: &App) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    if let Some(status) = &app.upgrade_status {
+        if let Some(notice) = &status.removal_notice {
+            lines.push(Line::from(Span::styled(
+                notice.message.clone(),
+                theme::warn(),
+            )));
+        }
+        if let Some(offer) = status.offers.iter().find(|o| !o.declined) {
+            lines.push(Line::from(format!(
+                "Recommended: {} -> {}/{}",
+                offer.title, offer.engine, offer.model
+            )));
+        }
+        if !status.profile_offers.is_empty() {
+            lines.push(Line::from(format!(
+                "{} profile(s) also reference 1.x models.",
+                status.profile_offers.len()
+            )));
         }
     }
+    lines.push(Line::from(
+        "Enter runs `voxtype setup migrate` in the terminal (existing model files stay untouched)."
+            .to_string(),
+    ));
+    lines
 }
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
@@ -412,7 +447,8 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                 _ => Action::None,
             }
         }
-        Row::FixBuild if key.code == KeyCode::Enter => fix_build(app),
+        Row::LegacyCleanup if key.code == KeyCode::Enter => legacy_cleanup_action(app),
+        Row::MigrateModels if key.code == KeyCode::Enter => Action::RunMigrate,
         Row::Download if key.code == KeyCode::Enter => match &app.missing_model {
             Some(m) => Action::DownloadModel {
                 engine: m.engine.clone(),
@@ -421,6 +457,19 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             None => Action::None,
         },
         _ => Action::None,
+    }
+}
+
+fn legacy_cleanup_action(app: &mut App) -> Action {
+    if app.legacy_report.user_fixable_count() > 0 {
+        Action::CleanupLegacyBinaries
+    } else {
+        app.build_cursor = super::build::Row::ALL
+            .iter()
+            .position(|r| *r == super::build::Row::LegacyArtifacts)
+            .unwrap_or(0);
+        app.jump_to_section(Section::Build);
+        Action::None
     }
 }
 
@@ -437,26 +486,6 @@ fn for_basics_pages(app: &mut App) {
     if let Some(s) = app.osd.as_mut().filter(|s| s.dirty_since_load) {
         s.reset();
     }
-}
-
-/// Enter on the build problem: switch to the build that can run the engine
-/// when that is possible here, otherwise open the Build page.
-fn fix_build(app: &mut App) -> Action {
-    let target = match app.variant_mismatch.as_ref().map(|m| &m.remediation) {
-        Some(Remediation::SwitchToVariant {
-            target: Some(target),
-        }) => *target,
-        _ => return Action::None,
-    };
-    let list = super::build::listed(&app.inventory);
-    if let Some(i) = list.iter().position(|v| *v == target) {
-        app.build_cursor = i;
-        if super::build::selected_switchable(app) == Some(target) {
-            return Action::SwitchVariant(target);
-        }
-    }
-    app.jump_to_section(Section::Build);
-    Action::None
 }
 
 #[cfg(test)]

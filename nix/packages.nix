@@ -36,11 +36,13 @@ let
       "openvino-genai-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
       "openvino-genai-sys-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
       "openvino-sys-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
-      "voxasr-0.1.0" = "sha256-JwS9pJEi6fq9zchgEQ14mfOSyQ/+pc/VRLH4Za8xXRQ=";
-      "voxasr-arm-0.1.0" = "sha256-JwS9pJEi6fq9zchgEQ14mfOSyQ/+pc/VRLH4Za8xXRQ=";
-      "voxasr-core-0.1.0" = "sha256-JwS9pJEi6fq9zchgEQ14mfOSyQ/+pc/VRLH4Za8xXRQ=";
-      "voxasr-vk-0.1.0" = "sha256-JwS9pJEi6fq9zchgEQ14mfOSyQ/+pc/VRLH4Za8xXRQ=";
-      "voxasr-x86-0.1.0" = "sha256-JwS9pJEi6fq9zchgEQ14mfOSyQ/+pc/VRLH4Za8xXRQ=";
+      "voxasr-0.1.0" = "sha256-vLlq3ZHw8Zrt3Rg9T89B5jF6jUz9gslUPp6IxrLYGvQ=";
+      "voxasr-arm-0.1.0" = "sha256-vLlq3ZHw8Zrt3Rg9T89B5jF6jUz9gslUPp6IxrLYGvQ=";
+      "voxasr-core-0.1.0" = "sha256-vLlq3ZHw8Zrt3Rg9T89B5jF6jUz9gslUPp6IxrLYGvQ=";
+      "voxasr-hexagon-0.1.0" = "sha256-vLlq3ZHw8Zrt3Rg9T89B5jF6jUz9gslUPp6IxrLYGvQ=";
+      "voxasr-metal-0.1.0" = "sha256-vLlq3ZHw8Zrt3Rg9T89B5jF6jUz9gslUPp6IxrLYGvQ=";
+      "voxasr-vk-0.1.0" = "sha256-vLlq3ZHw8Zrt3Rg9T89B5jF6jUz9gslUPp6IxrLYGvQ=";
+      "voxasr-x86-0.1.0" = "sha256-vLlq3ZHw8Zrt3Rg9T89B5jF6jUz9gslUPp6IxrLYGvQ=";
     };
   };
 
@@ -83,45 +85,6 @@ let
 
   version = (builtins.fromTOML (builtins.readFile (src + "/Cargo.toml"))).package.version;
 
-  # Every release binary compiles the native engine and GGUF client.
-  ggufClientFeatures = [ "native-engine" "gguf" "cohere-gguf" "parakeet-gguf" ];
-
-  # ONNX engine feature sets
-  # All ONNX engines: Parakeet, Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual
-  onnxCpuFeatures = [
-    "parakeet-load-dynamic"
-    "moonshine"
-    "sensevoice"
-    "paraformer"
-    "dolphin"
-    "omnilingual"
-    "cohere"
-    "ml-diarization"
-  ];
-
-  onnxCudaFeatures = [
-    "parakeet-load-dynamic"
-    "parakeet-cuda"
-    "moonshine-cuda"
-    "sensevoice-cuda"
-    "paraformer-cuda"
-    "dolphin-cuda"
-    "omnilingual-cuda"
-    "cohere-cuda"
-    "ml-diarization"
-  ];
-
-  # Only Parakeet has AMD GPU support (via MIGraphX); other engines run on CPU
-  onnxMigraphxFeatures = [
-    "parakeet-load-dynamic"
-    "parakeet-migraphx"
-    "moonshine"
-    "sensevoice"
-    "paraformer"
-    "dolphin"
-    "omnilingual"
-  ];
-
   runtimePathArgs = ''
     --prefix PATH : ${pkgs.lib.makeBinPath runtimeDeps} \
     --suffix PATH : ${pkgs.lib.makeBinPath (meetingRuntimeDeps ++ baseRuntimeDeps)}'';
@@ -144,321 +107,129 @@ let
     inherit (pkg) meta;
   };
 
-  # Wrap an ONNX package with runtime dependencies and ORT_DYLIB_PATH
-  # ONNX engines need ONNX Runtime at runtime for inference
-  libExt = if pkgs.stdenv.hostPlatform.isDarwin then "dylib" else "so";
-  wrapOnnx = { onnxruntime ? pkgs.onnxruntime, pkg, extraWrapperArgs ? "" }: pkgs.symlinkJoin {
-    name = "${pkg.pname or "voxtype"}-wrapped-${pkg.version}";
-    paths = [ pkg ];
-    buildInputs = [ pkgs.makeWrapper ];
-    postBuild = ''
-      wrapProgram $out/bin/voxtype \
-        ${runtimePathArgs} \
-        ${vulkanLoaderArgs} \
-        --set ORT_DYLIB_PATH "${onnxruntime}/lib/libonnxruntime.${libExt}" \
-        --prefix LD_LIBRARY_PATH : "${onnxruntime}/lib" \
-        ${extraWrapperArgs}
+  # Unified 2.0 voxtype derivation (unwrapped). Backed unconditionally by
+  # pure-Rust voxasr with runtime CPU SIMD dispatch and dlopen Vulkan GPU.
+  voxtypeUnwrapped = pkgs.rustPlatform.buildRustPackage {
+    pname = "voxtype";
+    inherit version src;
+
+    cargoLock = commonCargoLock;
+
+    nativeBuildInputs = commonNativeBuildInputs;
+    buildInputs = commonBuildInputs;
+    # The meeting assistant tests resolve codex only when bwrap is on
+    # PATH, as it is at runtime through meetingRuntimeDeps.
+    # curl: the announcement fetch tests run it against file:// URLs.
+    # which: the history focus test puts it on its child's PATH for
+    # the output driver probes.
+    nativeCheckInputs = with pkgs; [ dbus python3 bubblewrap curl which util-linux ];
+
+    # Run checkPhase in debug profile so linking ~20 unit/integration test
+    # binaries takes ~3-4 min instead of ~38 min of release-LTO linking.
+    checkType = "debug";
+
+    # This test runs codex inside the real bwrap jail, which bind-mounts
+    # the host's /usr. The Nix build sandbox has no /usr.
+    checkFlags = [
+      "--skip=meeting::assistant::tests::codex_runs_in_a_jail_that_hides_home"
+    ];
+
+    LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
+
+    # Use Thin LTO in Nix builds so checkPhase test linking stays within
+    # 4-core ARM runner memory/time budgets while keeping opt-level = 3.
+    CARGO_PROFILE_RELEASE_LTO = "thin";
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "8";
+
+    # Portable x86-64-v2 baseline; voxasr-x86 runtime-dispatches AVX2 and
+    # AVX-512 kernels.
+    RUSTFLAGS = pkgs.lib.optionalString (pkgs.stdenv.hostPlatform.system == "x86_64-linux")
+      "-C target-cpu=x86-64-v2";
+
+    # Install shell completions and default config
+    # Note: systemd service is NOT installed here because it contains
+    # hardcoded FHS paths (/usr/bin/voxtype) that don't work on NixOS.
+    # Use the Home Manager module with service.enable = true instead,
+    # which generates a service with the correct Nix store path.
+    postInstall = ''
+      # Shell completions
+      install -Dm644 packaging/completions/voxtype.bash \
+        $out/share/bash-completion/completions/voxtype
+      install -Dm644 packaging/completions/voxtype.zsh \
+        $out/share/zsh/site-functions/_voxtype
+      install -Dm644 packaging/completions/voxtype.fish \
+        $out/share/fish/vendor_completions.d/voxtype.fish
+
+      # Default config
+      install -Dm644 config/default.toml \
+        $out/share/voxtype/default-config.toml
+
+      # Native messaging host for the meeting speaker browser
+      # extension, which runs $out/bin/voxtype.
+      install -Dm755 packaging/scripts/meeting-speaker-host \
+        $out/lib/voxtype/meeting-speaker-host
+
+      # Quickshell QML tree (OSD and the standalone meeting view), laid
+      # out as scripts/package.sh does. `voxtype setup quickshell` and
+      # the voxtype-osd-quickshell launcher find it at
+      # <binary>/../share/voxtype/quickshell.
+      mkdir -p $out/share/voxtype/quickshell
+      tar -cf - \
+        --exclude='.git' \
+        --exclude='.gitignore' \
+        --exclude='.*.swp' \
+        --exclude='*~' \
+        --exclude='.DS_Store' \
+        -C quickshell . | tar -xf - -C $out/share/voxtype/quickshell
+      find $out/share/voxtype/quickshell -type f -exec chmod 644 {} \;
+      find $out/share/voxtype/quickshell -type d -exec chmod 755 {} \;
+
+      # Meeting speaker browser extension, unpacked, for Chrome's
+      # "Load unpacked". `voxtype setup browser-extension` names this
+      # path; the manifest's key pins the ID the native host allows.
+      mkdir -p $out/share/voxtype/browser-extension
+      cp -r browser-extension/extension/. $out/share/voxtype/browser-extension/
+      find $out/share/voxtype/browser-extension -type f -exec chmod 644 {} \;
+      find $out/share/voxtype/browser-extension -type d -exec chmod 755 {} \;
+
+      # Omarchy Settings plugin, staged by the script every package
+      # uses. Unused without Omarchy, shipped for parity.
+      bash scripts/stage-omarchy-plugin.sh omarchy-plugin \
+        $out/share/voxtype/omarchy-plugin
+
+      # Desktop entries, the launcher the configure entry runs, and
+      # the hicolor icon both entries name.
+      install -Dm755 packaging/scripts/voxtype-configure-launcher \
+        $out/bin/voxtype-configure-launcher
+      install -Dm644 packaging/voxtype-configure.desktop \
+        $out/share/applications/voxtype-configure.desktop
+      install -Dm644 packaging/voxtype-meetings.desktop \
+        $out/share/applications/voxtype-meetings.desktop
+      install -Dm644 assets/icon.svg \
+        $out/share/icons/hicolor/scalable/apps/voxtype.svg
+      install -Dm644 assets/icon.png \
+        $out/share/icons/hicolor/128x128/apps/voxtype.png
     '';
-    inherit (pkg) meta;
+
+    meta = with pkgs.lib; {
+      description = "Push-to-talk voice-to-text for Linux";
+      longDescription = ''
+        Voxtype is a push-to-talk voice-to-text daemon for Linux.
+        Hold a hotkey while speaking, release to transcribe and output
+        text at your cursor position. Runs Whisper, Parakeet, Cohere,
+        Nemotron, Canary, Qwen3-ASR, Moonshine, Paraformer, SenseVoice,
+        Dolphin, Omnilingual, GigaAM, Kyutai, and Voxtral natively through
+        VoxASR with runtime CPU SIMD and Vulkan GPU acceleration.
+      '';
+      homepage = "https://voxtype.io";
+      license = licenses.mit;
+      maintainers = []; # Add NixOS maintainers when upstreaming
+      platforms = [ "x86_64-linux" "aarch64-linux" ];
+      mainProgram = "voxtype";
+    };
   };
 
-  # Extra wrapper args for MIGraphX (ROCm) to set cache directory
-  migraphxWrapperArgs = ''
-    --run '
-      : "''${ORT_MIGRAPHX_MODEL_CACHE_PATH:=''${XDG_CACHE_HOME:-$HOME/.cache}/voxtype/migraphx}"
-      export ORT_MIGRAPHX_MODEL_CACHE_PATH
-      mkdir -p "$ORT_MIGRAPHX_MODEL_CACHE_PATH"
-    '
-  '';
-
-  # ONNX Runtime variants for different GPU backends
-  onnxruntimeCuda =
-    if pkgsCuda.config.cudaSupport or false
-    then pkgsCuda.onnxruntime
-    else pkgsCuda.onnxruntime.override { cudaSupport = true; };
-  onnxruntimeRocm = pkgs.onnxruntime.override { rocmSupport = true; };
-
-  # GGUF models (Cohere, Parakeet) run out of process in
-  # voxtype-gguf-worker, which links transcribe.cpp. It is its own
-  # workspace crate because transcribe.cpp and whisper-rs each vendor a
-  # ggml exporting the same symbols (see crates/gguf-worker/Cargo.toml),
-  # so it is built as its own derivation and linked in beside the
-  # voxtype binary, where voxtype looks for it first.
-  mkGgufWorker = { pname ? "voxtype-gguf-worker", features ? [], extraNativeBuildInputs ? [], extraBuildInputs ? [] }:
-    pkgs.rustPlatform.buildRustPackage {
-      inherit pname version src;
-
-      cargoLock = commonCargoLock;
-
-      nativeBuildInputs = with pkgs; [ cmake pkg-config git ] ++ extraNativeBuildInputs;
-      buildInputs = extraBuildInputs;
-
-      cargoBuildFlags = [ "-p" "voxtype-gguf-worker" ];
-      buildFeatures = features;
-
-      # The worker's tests dev-depend on the whole voxtype crate, which
-      # the voxtype derivations already build and test.
-      doCheck = false;
-
-      # Same ISA floor as voxtype. .cargo/config.toml carries the
-      # matching TRANSCRIBE_CMAKE_ARGS for transcribe.cpp's ggml.
-      RUSTFLAGS = pkgs.lib.optionalString (pkgs.stdenv.hostPlatform.system == "x86_64-linux")
-        "-C target-cpu=x86-64-v3";
-
-      preBuild = ''
-        export CMAKE_BUILD_PARALLEL_LEVEL=$NIX_BUILD_CORES
-      '';
-
-      meta = with pkgs.lib; {
-        description = "Out-of-process GGUF (transcribe.cpp) worker for voxtype";
-        homepage = "https://voxtype.io";
-        license = licenses.mit;
-        maintainers = [];
-        platforms = [ "x86_64-linux" "aarch64-linux" ];
-        mainProgram = "voxtype-gguf-worker";
-      };
-    };
-
-  # CPU worker, paired with the CPU Whisper package like the release's
-  # baseline/avx2/avx512 binaries.
-  ggufWorkerCpu = mkGgufWorker {};
-
-  # Vulkan worker, paired with the GPU and ONNX packages like the
-  # release's vulkan and onnx-* binaries. gguf_backend = "auto" falls
-  # back to the CPU when no Vulkan device is present.
-  ggufWorkerVulkan = mkGgufWorker {
-    pname = "voxtype-gguf-worker-vulkan";
-    features = [ "vulkan" ];
-    extraNativeBuildInputs = with pkgs; [ shaderc vulkan-headers ];
-    extraBuildInputs = with pkgs; [ vulkan-headers vulkan-loader spirv-headers ];
-  };
-
-  # Base derivation for voxtype (unwrapped)
-  mkVoxtypeUnwrapped = { pname ? "voxtype", features ? [], ggufWorker ? ggufWorkerCpu, extraNativeBuildInputs ? [], extraBuildInputs ? [] }:
-    pkgs.rustPlatform.buildRustPackage {
-      inherit pname version src;
-
-      cargoLock = commonCargoLock;
-
-      nativeBuildInputs = commonNativeBuildInputs ++ extraNativeBuildInputs;
-      buildInputs = commonBuildInputs ++ extraBuildInputs;
-      # The meeting assistant tests resolve codex only when bwrap is on
-      # PATH, as it is at runtime through meetingRuntimeDeps.
-      # curl: the announcement fetch tests run it against file:// URLs.
-      # which: the history focus test puts it on its child's PATH for
-      # the output driver probes.
-      nativeCheckInputs = with pkgs; [ dbus python3 bubblewrap curl which ];
-
-      # This test runs codex inside the real bwrap jail, which bind-mounts
-      # the host's /usr. The Nix build sandbox has no /usr.
-      checkFlags = [
-        "--skip=meeting::assistant::tests::codex_runs_in_a_jail_that_hides_home"
-      ];
-
-      # Required for whisper-rs bindgen
-      LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
-
-      # Build with specified features
-      buildFeatures = ggufClientFeatures ++ features;
-
-      # Ensure reproducible builds targeting AVX2-capable CPUs (x86-64-v3)
-      # This matches the portable AVX2 binaries we ship for other distros
-      RUSTFLAGS = pkgs.lib.optionalString (pkgs.stdenv.hostPlatform.system == "x86_64-linux")
-        "-C target-cpu=x86-64-v3";
-
-      # whisper.cpp cmake needs some help in sandbox
-      preBuild = ''
-        export CMAKE_BUILD_PARALLEL_LEVEL=$NIX_BUILD_CORES
-      '';
-
-      # Install shell completions and default config
-      # Note: systemd service is NOT installed here because it contains
-      # hardcoded FHS paths (/usr/bin/voxtype) that don't work on NixOS.
-      # Use the Home Manager module with service.enable = true instead,
-      # which generates a service with the correct Nix store path.
-      postInstall = ''
-        # Shell completions
-        install -Dm644 packaging/completions/voxtype.bash \
-          $out/share/bash-completion/completions/voxtype
-        install -Dm644 packaging/completions/voxtype.zsh \
-          $out/share/zsh/site-functions/_voxtype
-        install -Dm644 packaging/completions/voxtype.fish \
-          $out/share/fish/vendor_completions.d/voxtype.fish
-
-        # Default config
-        install -Dm644 config/default.toml \
-          $out/share/voxtype/default-config.toml
-
-        # GGUF worker beside the binary: voxtype resolves
-        # /proc/self/exe and looks in that directory first.
-        ln -s ${ggufWorker}/bin/voxtype-gguf-worker $out/bin/voxtype-gguf-worker
-
-        # Native messaging host for the meeting speaker browser
-        # extension, which runs $out/bin/voxtype.
-        install -Dm755 packaging/scripts/meeting-speaker-host \
-          $out/lib/voxtype/meeting-speaker-host
-
-        # Quickshell QML tree (OSD and the standalone meeting view), laid
-        # out as scripts/package.sh does. `voxtype setup quickshell` and
-        # the voxtype-osd-quickshell launcher find it at
-        # <binary>/../share/voxtype/quickshell.
-        mkdir -p $out/share/voxtype/quickshell
-        tar -cf - \
-          --exclude='.git' \
-          --exclude='.gitignore' \
-          --exclude='.*.swp' \
-          --exclude='*~' \
-          --exclude='.DS_Store' \
-          -C quickshell . | tar -xf - -C $out/share/voxtype/quickshell
-        find $out/share/voxtype/quickshell -type f -exec chmod 644 {} \;
-        find $out/share/voxtype/quickshell -type d -exec chmod 755 {} \;
-
-        # Meeting speaker browser extension, unpacked, for Chrome's
-        # "Load unpacked". `voxtype setup browser-extension` names this
-        # path; the manifest's key pins the ID the native host allows.
-        mkdir -p $out/share/voxtype/browser-extension
-        cp -r browser-extension/extension/. $out/share/voxtype/browser-extension/
-        find $out/share/voxtype/browser-extension -type f -exec chmod 644 {} \;
-        find $out/share/voxtype/browser-extension -type d -exec chmod 755 {} \;
-
-        # Omarchy Settings plugin, staged by the script every package
-        # uses. Unused without Omarchy, shipped for parity.
-        bash scripts/stage-omarchy-plugin.sh omarchy-plugin \
-          $out/share/voxtype/omarchy-plugin
-
-        # Desktop entries, the launcher the configure entry runs, and
-        # the hicolor icon both entries name.
-        install -Dm755 packaging/scripts/voxtype-configure-launcher \
-          $out/bin/voxtype-configure-launcher
-        install -Dm644 packaging/voxtype-configure.desktop \
-          $out/share/applications/voxtype-configure.desktop
-        install -Dm644 packaging/voxtype-meetings.desktop \
-          $out/share/applications/voxtype-meetings.desktop
-        install -Dm644 assets/icon.svg \
-          $out/share/icons/hicolor/scalable/apps/voxtype.svg
-        install -Dm644 assets/icon.png \
-          $out/share/icons/hicolor/128x128/apps/voxtype.png
-      '';
-
-      meta = with pkgs.lib; {
-        description = "Push-to-talk voice-to-text for Linux";
-        longDescription = ''
-          Voxtype is a push-to-talk voice-to-text daemon for Linux.
-          Hold a hotkey while speaking, release to transcribe and output
-          text at your cursor position. Supports Whisper, Parakeet,
-          SenseVoice, Moonshine, Paraformer, Dolphin, and Omnilingual engines.
-        '';
-        homepage = "https://voxtype.io";
-        license = licenses.mit;
-        maintainers = []; # Add NixOS maintainers when upstreaming
-        platforms = [ "x86_64-linux" "aarch64-linux" ];
-        mainProgram = "voxtype";
-      };
-    };
-
-  # Build the Vulkan variant (unwrapped)
-  vulkanUnwrapped = let
-    pkg = mkVoxtypeUnwrapped {
-      pname = "voxtype-vulkan";
-      ggufWorker = ggufWorkerVulkan;
-      features = [ "gpu-vulkan" ];
-      extraNativeBuildInputs = with pkgs; [
-        shaderc
-        vulkan-headers
-        vulkan-loader
-      ];
-      extraBuildInputs = with pkgs; [
-        vulkan-headers
-        vulkan-loader
-      ];
-    };
-  in pkg.overrideAttrs (old: {
-    # Help cmake find Vulkan SDK components
-    preBuild = (old.preBuild or "") + ''
-      export CMAKE_BUILD_PARALLEL_LEVEL=$NIX_BUILD_CORES
-      export VULKAN_SDK="${pkgs.vulkan-loader}"
-      export Vulkan_INCLUDE_DIR="${pkgs.vulkan-headers}/include"
-      export Vulkan_LIBRARY="${pkgs.vulkan-loader}/lib/libvulkan.so"
-    '';
-  });
-
-  # Build the ROCm/HIP variant for AMD GPUs (unwrapped, Whisper only)
-  rocmUnwrapped = let
-    pkg = mkVoxtypeUnwrapped {
-      pname = "voxtype-rocm";
-      ggufWorker = ggufWorkerVulkan;
-      features = [ "gpu-hipblas" ];
-      extraNativeBuildInputs = with pkgs; [
-        rocmPackages.clr
-        rocmPackages.hipblas
-        rocmPackages.rocblas
-      ];
-      extraBuildInputs = with pkgs; [
-        rocmPackages.clr
-        rocmPackages.hipblas
-        rocmPackages.rocblas
-      ];
-    };
-  in pkg.overrideAttrs (old: {
-    # Help cmake find ROCm/HIP components
-    preBuild = (old.preBuild or "") + ''
-      export CMAKE_BUILD_PARALLEL_LEVEL=$NIX_BUILD_CORES
-      export HIP_PATH="${pkgs.rocmPackages.clr}"
-      export ROCM_PATH="${pkgs.rocmPackages.clr}"
-    '';
-  });
-
-  # Build the ONNX variant (CPU, all engines)
-  # Uses load-dynamic for Parakeet, ort for other engines
-  onnxUnwrapped = let
-    pkg = mkVoxtypeUnwrapped {
-      pname = "voxtype-onnx";
-      ggufWorker = ggufWorkerVulkan;
-      features = onnxCpuFeatures;
-      extraBuildInputs = with pkgs; [ onnxruntime ];
-    };
-  in pkg.overrideAttrs (old: {
-    # Tell ort-sys where to find ONNX Runtime (avoids sandbox download)
-    ORT_LIB_LOCATION = "${pkgs.onnxruntime}/lib";
-  });
-
-  # Build the ONNX + CUDA variant for NVIDIA GPUs
-  # Uses pkgsCuda because CUDA has a non-free license (CUDA EULA)
-  onnxCudaUnwrapped = let
-    pkg = mkVoxtypeUnwrapped {
-      pname = "voxtype-onnx-cuda";
-      ggufWorker = ggufWorkerVulkan;
-      features = onnxCudaFeatures;
-      extraNativeBuildInputs = [ pkgsCuda.cudaPackages.cuda_nvcc ];
-      extraBuildInputs = [
-        onnxruntimeCuda
-        pkgsCuda.cudaPackages.cudatoolkit
-        pkgsCuda.cudaPackages.cudnn
-      ];
-    };
-  in pkg.overrideAttrs (old: {
-    ORT_LIB_LOCATION = "${onnxruntimeCuda}/lib";
-  });
-
-  # Build the ONNX + MIGraphX variant for AMD GPUs
-  # Only Parakeet gets AMD GPU acceleration; other engines run on CPU
-  onnxMigraphxUnwrapped = let
-    pkg = mkVoxtypeUnwrapped {
-      pname = "voxtype-onnx-migraphx";
-      ggufWorker = ggufWorkerVulkan;
-      features = onnxMigraphxFeatures;
-      extraNativeBuildInputs = with pkgs; [
-        rocmPackages.clr
-      ];
-      extraBuildInputs = [
-        onnxruntimeRocm
-        pkgs.rocmPackages.clr
-        pkgs.rocmPackages.rocblas
-      ];
-    };
-  in pkg.overrideAttrs (old: {
-    ORT_LIB_LOCATION = "${onnxruntimeRocm}/lib";
-  });
+  voxtypeWrapped = wrapVoxtype voxtypeUnwrapped;
 
   # OSD frontend packages. The launcher binary (`voxtype-osd`) ships
   # with every main voxtype package, these provide the GUI frontend
@@ -561,25 +332,20 @@ in {
   inherit runtimeDeps;
 
   packages = {
-    # Wrapped packages (ready to use, runtime deps in PATH)
-    # Use these for Home Manager module and direct installation
-    default = wrapVoxtype (mkVoxtypeUnwrapped {});
-    vulkan = wrapVoxtype vulkanUnwrapped;
-    rocm = wrapVoxtype rocmUnwrapped;
-
-    # ONNX variants (all ONNX engines: Parakeet, Moonshine, SenseVoice,
-    # Paraformer, Dolphin, Omnilingual)
-    onnx = wrapOnnx { pkg = onnxUnwrapped; };
-    onnx-cuda = wrapOnnx { onnxruntime = onnxruntimeCuda; pkg = onnxCudaUnwrapped; };
-    onnx-migraphx = wrapOnnx { onnxruntime = onnxruntimeRocm; pkg = onnxMigraphxUnwrapped; extraWrapperArgs = migraphxWrapperArgs; };
-
-    # Backwards-compatible aliases (parakeet → onnx, rocm → migraphx)
-    parakeet = wrapOnnx { pkg = onnxUnwrapped; };
-    parakeet-cuda = wrapOnnx { onnxruntime = onnxruntimeCuda; pkg = onnxCudaUnwrapped; };
-    parakeet-migraphx = wrapOnnx { onnxruntime = onnxruntimeRocm; pkg = onnxMigraphxUnwrapped; extraWrapperArgs = migraphxWrapperArgs; };
-    # Legacy: rocm → migraphx (drop in v0.8.0)
-    onnx-rocm = wrapOnnx { onnxruntime = onnxruntimeRocm; pkg = onnxMigraphxUnwrapped; extraWrapperArgs = migraphxWrapperArgs; };
-    parakeet-rocm = wrapOnnx { onnxruntime = onnxruntimeRocm; pkg = onnxMigraphxUnwrapped; extraWrapperArgs = migraphxWrapperArgs; };
+    # Unified 2.0 wrapped binary (CPU SIMD + runtime Vulkan GPU).
+    # Legacy 1.x variant names remain as aliases so existing NixOS configs
+    # upgrade seamlessly without edits.
+    default = voxtypeWrapped;
+    vulkan = voxtypeWrapped;
+    rocm = voxtypeWrapped;
+    onnx = voxtypeWrapped;
+    onnx-cuda = voxtypeWrapped;
+    onnx-migraphx = voxtypeWrapped;
+    parakeet = voxtypeWrapped;
+    parakeet-cuda = voxtypeWrapped;
+    parakeet-migraphx = voxtypeWrapped;
+    onnx-rocm = voxtypeWrapped;
+    parakeet-rocm = voxtypeWrapped;
 
     # OSD frontends (installable alongside any voxtype package)
     osd-native = osdNative;
@@ -588,25 +354,17 @@ in {
     # The GTK4 meetings window (installable alongside any voxtype package)
     meetings-gtk4 = meetingsGtk4;
 
-    # GGUF workers. Every voxtype package already links the matching
-    # one into its bin/; these are for custom wrapping.
-    gguf-worker = ggufWorkerCpu;
-    gguf-worker-vulkan = ggufWorkerVulkan;
-
-    # Unwrapped packages (for custom wrapping scenarios)
-    voxtype-unwrapped = mkVoxtypeUnwrapped {};
-    voxtype-vulkan-unwrapped = vulkanUnwrapped;
-    voxtype-rocm-unwrapped = rocmUnwrapped;
-    voxtype-onnx-unwrapped = onnxUnwrapped;
-    voxtype-onnx-cuda-unwrapped = onnxCudaUnwrapped;
-    voxtype-onnx-migraphx-unwrapped = onnxMigraphxUnwrapped;
-
-    # Backwards-compatible aliases
-    voxtype-parakeet-unwrapped = onnxUnwrapped;
-    voxtype-parakeet-cuda-unwrapped = onnxCudaUnwrapped;
-    voxtype-parakeet-migraphx-unwrapped = onnxMigraphxUnwrapped;
-    # Legacy
-    voxtype-onnx-rocm-unwrapped = onnxMigraphxUnwrapped;
-    voxtype-parakeet-rocm-unwrapped = onnxMigraphxUnwrapped;
+    # Unwrapped package (and backwards-compatible aliases)
+    voxtype-unwrapped = voxtypeUnwrapped;
+    voxtype-vulkan-unwrapped = voxtypeUnwrapped;
+    voxtype-rocm-unwrapped = voxtypeUnwrapped;
+    voxtype-onnx-unwrapped = voxtypeUnwrapped;
+    voxtype-onnx-cuda-unwrapped = voxtypeUnwrapped;
+    voxtype-onnx-migraphx-unwrapped = voxtypeUnwrapped;
+    voxtype-parakeet-unwrapped = voxtypeUnwrapped;
+    voxtype-parakeet-cuda-unwrapped = voxtypeUnwrapped;
+    voxtype-parakeet-migraphx-unwrapped = voxtypeUnwrapped;
+    voxtype-onnx-rocm-unwrapped = voxtypeUnwrapped;
+    voxtype-parakeet-rocm-unwrapped = voxtypeUnwrapped;
   };
 }

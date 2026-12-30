@@ -200,7 +200,7 @@ pub enum SetupAction {
         restart: bool,
     },
 
-    /// Manage GPU acceleration (Vulkan for Whisper, CUDA/MIGraphX for Parakeet)
+    /// Manage GPU acceleration (unified Vulkan backend for Whisper, Parakeet, Cohere, and GGUF)
     Gpu {
         /// Enable GPU acceleration (auto-detects best backend)
         #[arg(long)]
@@ -269,30 +269,31 @@ pub enum SetupAction {
         status: bool,
     },
 
-    /// Switch the active binary variant (used by `voxtype configure` via pkexec)
+    /// [Deprecated in 2.0] Single binary; check or clean up leftover 1.x variants
     #[command(hide = true)]
     Variant {
-        /// Variant binary name (e.g., voxtype-avx512, voxtype-onnx-cuda)
+        /// Variant binary name (deprecated in 2.0)
         #[arg(long, value_name = "NAME")]
         to: String,
     },
 
-    /// Switch between Whisper and ONNX transcription engines
+    /// [Deprecated in 2.0] Legacy alias; 2.0 is a single binary without ONNX Runtime
+    #[command(hide = true)]
     Onnx {
-        /// Enable ONNX engine (switch to ONNX binary)
+        /// Show 2.0 single-binary migration guidance
         #[arg(long)]
         enable: bool,
 
-        /// Disable ONNX engine (switch back to Whisper binary)
+        /// Switch config to Whisper
         #[arg(long)]
         disable: bool,
 
-        /// Show current ONNX backend status
+        /// Show current binary and legacy artifact status
         #[arg(long)]
         status: bool,
     },
 
-    /// Hidden alias for 'onnx' (backwards compatibility)
+    /// [Deprecated in 2.0] Hidden alias for 'onnx' (backwards compatibility)
     #[command(hide = true)]
     Parakeet {
         #[arg(long)]
@@ -331,6 +332,11 @@ pub enum SetupAction {
         voxtype setup first-run --download\n  \
         voxtype setup first-run --download --progress-format json")]
     FirstRun {
+        /// Target language code for language-first model recommendation
+        /// (e.g. en, fr, de, ru, zh, ja, auto)
+        #[arg(long, value_name = "CODE")]
+        language: Option<String>,
+
         /// Print the state as JSON: needs_choice, local_model_ready,
         /// cloud_configured, recommended {engine, model, download_bytes, reason}
         #[arg(long, conflicts_with = "download")]
@@ -349,50 +355,115 @@ pub enum SetupAction {
         )]
         progress_format: Option<String>,
     },
-    /// Show, accept or decline model upgrade offers (ONNX to GGUF, Parakeet Ultra)
+
+    /// Compare local models using your voice and microphone
     #[command(long_about = "\
-        Show, accept or decline model upgrade offers\n\n\
-        Voxtype offers two kinds of upgrade. A format update redownloads the \
-        model you already use in the GGUF format, for better performance. \
-        Parakeet v2 and v3 users are also offered Parakeet Ultra, a different \
-        model covering the same 25 European languages as Parakeet v3. Nothing \
-        changes until you accept an offer.\n\n\
-        With no action, prints the offers for the configured model and, in \
-        a terminal, asks which one to take. Models \
-        that run on ONNX Runtime also get a notice: ONNX support is removed in \
-        voxtype 2.0, and the notice gives the command that pins voxtype to \
-        this version for your install method.\n\n\
-        --accept downloads the model (showing its size and asking first \
-        unless --yes is given), verifies its sha256, switches engine and model \
-        in one validated write and restarts the daemon if it is running. Any \
-        failure, including a cancelled download, leaves config.toml exactly \
-        as it was and keeps the offer. The previous model's files are kept.\n\n\
-        --decline records \"keep current model\" in \
-        ~/.local/state/voxtype/model_upgrade.json, never in config.toml. \
-        Declined offers stay listed, marked declined, so you can accept them \
-        later.\n\n\
-        --cleanup deletes the previous model's files from the models \
-        directory, and only after voxtype has transcribed successfully with \
-        the accepted model.\n\n\
-        Exit codes: 0 on success, 2 for an unknown offer id, 1 for any other \
-        failure.\n\n\
+        Compare local models using your voice and microphone\n\n\
+        Walks you through reading a few short, phonetically balanced phrases \
+        with a live microphone level meter, checks each take for silence, \
+        clipping, and length, and evaluates shortlisted local models on your \
+        recordings.\n\n\
+        Scoring weighs accuracy (60%: normalized WER, raw WER, and CER), \
+        speed (25%: real-time factor), and memory efficiency (15%). Models \
+        that exceed your machine's memory budget, fail to load, or time out \
+        are excluded rather than ranked. Results within 3 percentage points \
+        of the top score are reported as a tie.\n\n\
+        Privacy: calibration is local-only and never uploads audio. Temporary \
+        recordings are stored in a private session directory and deleted \
+        automatically when calibration finishes, fails, or is interrupted \
+        (unless --keep-recordings is passed). Nothing is written to \
+        config.toml until you explicitly accept a recommendation.\n\n\
+        Examples:\n  \
+        voxtype setup calibrate\n  \
+        voxtype setup calibrate --dry-run\n  \
+        voxtype setup calibrate --candidates whisper:base.en,parakeet:parakeet-ultra-Q8_0.gguf\n  \
+        voxtype setup calibrate --phrases \"Check the schedule,Send the notes\" --json")]
+    Calibrate {
+        /// Output the calibration report as JSON (for scripts and settings UIs)
+        #[arg(long)]
+        json: bool,
+
+        /// Custom phrases: a path to a text file (one phrase per line) or a
+        /// comma/semicolon-separated list
+        #[arg(long, value_name = "PHRASES")]
+        phrases: Option<String>,
+
+        /// Comma-separated candidate list as engine:model pairs
+        /// (e.g. whisper:base.en,parakeet:parakeet-ultra-Q8_0.gguf)
+        #[arg(long, value_name = "LIST")]
+        candidates: Option<String>,
+
+        /// Measure and display the recommendation without modifying config.toml
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Accept the top recommendation without prompting (ignored with --dry-run)
+        #[arg(long, short = 'y')]
+        yes: bool,
+
+        /// Keep temporary WAV recordings after calibration finishes (deleted by default)
+        #[arg(long)]
+        keep_recordings: bool,
+
+        /// Allow downloading shortlisted models that are not yet installed
+        #[arg(long)]
+        allow_download: bool,
+
+        /// Maximum number of candidate models to evaluate (default: 4)
+        #[arg(long, value_name = "N")]
+        max_candidates: Option<usize>,
+
+        /// Per-phrase transcription timeout in seconds (default: 30)
+        #[arg(long, value_name = "SECS")]
+        timeout_secs: Option<u64>,
+    },
+
+    /// Migrate 1.x models, profiles, and leftover multi-binary artifacts to 2.0
+    #[command(long_about = "\
+        Show, accept, decline, or clean up 1.x-to-2.0 upgrades\n\n\
+        Voxtype 2.0 is a single unified binary using native GGUF and Whisper \
+        ggml models (F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, and Q2_K..Q6_K). \
+        Support for ONNX Runtime engines and unsupported exotic ggml weight types \
+        was removed in 2.0. Nothing \
+        changes until you explicitly accept an offer or request cleanup.\n\n\
+        With no action, prints migration offers for the configured engine, \
+        [dictation] local_engine, [profiles.*], and leftover 1.x binaries or \
+        systemd overrides.\n\n\
+        --accept downloads the 2.0 model (asking first unless --yes is given), \
+        verifies its sha256, updates config.toml (preserving [dictation] source \
+        and unrelated profile keys), and restarts the daemon if running.\n\n\
+        --cleanup deletes unused 1.x model files from the models directory only \
+        when a valid 2.0 model is configured and you confirm (--yes).\n\n\
+        --cleanup-binaries removes user-writable leftover 1.x binaries, shims, \
+        and systemd unit overrides after confirmation, and prints exact commands \
+        for root-owned system files. Add --elevate to also remove unowned \
+        root-owned 1.x shims via one pkexec prompt (files owned by an installed \
+        package are never deleted directly).\n\n\
+        Exit codes: 0 on success, 2 for invalid usage or missing confirmation, 1 \
+        for any other failure.\n\n\
         Examples:\n  \
         voxtype setup migrate\n  \
         voxtype setup migrate --json\n  \
         voxtype setup migrate --accept parakeet-ultra\n  \
+        voxtype setup migrate --profile work --accept format-gguf --yes\n  \
         voxtype setup migrate --accept format-gguf --yes --progress-format json\n  \
         voxtype setup migrate --decline\n  \
         voxtype setup migrate --decline parakeet-ultra\n  \
-        voxtype setup migrate --cleanup")]
+        voxtype setup migrate --cleanup\n  \
+        voxtype setup migrate --cleanup-binaries\n  \
+        voxtype setup migrate --cleanup-binaries --elevate")]
     Migrate {
-        /// Print the upgrade status object as JSON (the same object as
-        /// `voxtype status --format json --extended` reports as model_upgrade)
+        /// Print migration status (including legacy_artifacts) as JSON
         #[arg(long)]
         json: bool,
 
         /// Accept an offer by id (parakeet-ultra or format-gguf)
-        #[arg(long, value_name = "OFFER", conflicts_with_all = ["decline", "cleanup"])]
+        #[arg(long, value_name = "OFFER", conflicts_with_all = ["decline", "cleanup", "cleanup_binaries"])]
         accept: Option<String>,
+
+        /// Target a specific [profiles.<NAME>] section when accepting an offer
+        #[arg(long, value_name = "NAME", requires = "accept")]
+        profile: Option<String>,
 
         /// Keep the current model. With no OFFER, declines every current offer
         #[arg(
@@ -400,13 +471,22 @@ pub enum SetupAction {
             value_name = "OFFER",
             num_args = 0..=1,
             default_missing_value = "",
-            conflicts_with = "cleanup"
+            conflicts_with_all = ["cleanup", "cleanup_binaries"]
         )]
         decline: Option<String>,
 
-        /// Delete the previous model's files after a successful switch
-        #[arg(long)]
+        /// Delete unused 1.x model files from models_dir after confirmation
+        #[arg(long, conflicts_with = "cleanup_binaries")]
         cleanup: bool,
+
+        /// Remove user-writable leftover 1.x binaries/shims/systemd overrides
+        #[arg(long)]
+        cleanup_binaries: bool,
+
+        /// Also request administrator permission via pkexec to remove unowned
+        /// root-owned 1.x shims (never touches package-owned or companion files)
+        #[arg(long, requires = "cleanup_binaries")]
+        elevate: bool,
 
         /// Accept without asking for confirmation (required without a terminal)
         #[arg(long, short = 'y')]
@@ -1219,5 +1299,72 @@ mod tests {
             }
             _ => panic!("Expected Setup Dms command"),
         }
+    }
+
+    // =========================================================================
+    // Guided calibration setup tests (#989)
+    // =========================================================================
+
+    #[test]
+    fn test_setup_calibrate_defaults_and_flags() {
+        let cli = Cli::parse_from([
+            "voxtype",
+            "setup",
+            "calibrate",
+            "--json",
+            "--dry-run",
+            "--phrases",
+            "hello world,test phrase",
+            "--candidates",
+            "whisper:base.en,parakeet:parakeet-ultra-Q8_0.gguf",
+            "--max-candidates",
+            "3",
+            "--timeout-secs",
+            "15",
+        ]);
+        match cli.command {
+            Some(Commands::Setup {
+                action:
+                    Some(SetupAction::Calibrate {
+                        json,
+                        phrases,
+                        candidates,
+                        dry_run,
+                        yes,
+                        keep_recordings,
+                        allow_download,
+                        max_candidates,
+                        timeout_secs,
+                    }),
+                ..
+            }) => {
+                assert!(json);
+                assert!(dry_run);
+                assert!(!yes);
+                assert!(!keep_recordings);
+                assert!(!allow_download);
+                assert_eq!(phrases.as_deref(), Some("hello world,test phrase"));
+                assert_eq!(
+                    candidates.as_deref(),
+                    Some("whisper:base.en,parakeet:parakeet-ultra-Q8_0.gguf")
+                );
+                assert_eq!(max_candidates, Some(3));
+                assert_eq!(timeout_secs, Some(15));
+            }
+            _ => panic!("Expected Setup Calibrate command"),
+        }
+    }
+
+    #[test]
+    fn test_setup_calibrate_help_mentions_privacy_and_scoring() {
+        use clap::CommandFactory;
+        let mut cmd = Cli::command();
+        let setup = cmd.find_subcommand_mut("setup").unwrap();
+        let cal = setup.find_subcommand_mut("calibrate").unwrap();
+        let help = cal.render_long_help().to_string();
+        assert!(help.contains("voxtype setup calibrate"), "{help}");
+        assert!(help.contains("--dry-run"), "{help}");
+        assert!(help.contains("local-only"), "{help}");
+        assert!(help.contains("config.toml"), "{help}");
     }
 }

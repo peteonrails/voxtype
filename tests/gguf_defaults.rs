@@ -1,5 +1,4 @@
 //! Exercise the same CLI/schema boundary used by graphical settings clients.
-#![cfg(all(feature = "cohere-gguf", feature = "parakeet-gguf"))]
 
 mod common;
 
@@ -111,11 +110,14 @@ fn streaming_intent_is_not_silently_downgraded_to_batch_gguf() {
     let model = dir.path().join("custom.gguf");
     std::fs::write(&model, b"GGUFfixture for selection, never inference").unwrap();
     let path = dir.path().join("config.toml");
-    let source = format!("# keep streaming intent\nengine = \"whisper\"\n[parakeet]\nmodel = {:?}\nstreaming = true\n", model.to_str().unwrap());
+    let source = format!(
+        "# keep streaming intent\nengine = \"whisper\"\n[gguf]\nmodel = {:?}\narchitecture = \"gigaam\"\nstreaming = true\n",
+        model.to_str().unwrap()
+    );
     std::fs::write(&path, &source).unwrap();
     for args in [
-        vec!["config", "set", "engine", "parakeet"],
-        vec!["config", "set", "parakeet.model", model.to_str().unwrap()],
+        vec!["config", "set", "engine", "gguf"],
+        vec!["config", "set", "gguf.model", model.to_str().unwrap()],
     ] {
         let result = invoke(dir.path(), &args);
         assert!(
@@ -134,7 +136,7 @@ fn validate_selection_rejects_streaming_gguf_even_without_restart_flag() {
     std::fs::write(&model, b"GGUFfixture for selection, never inference").unwrap();
     let path = dir.path().join("config.toml");
     let source = format!(
-        "engine = \"parakeet\"\n[parakeet]\nmodel = {:?}\nstreaming = true\n",
+        "engine = \"gguf\"\n[gguf]\nmodel = {:?}\narchitecture = \"gigaam\"\nstreaming = true\n",
         model.to_str().unwrap()
     );
     std::fs::write(&path, &source).unwrap();
@@ -147,54 +149,26 @@ fn validate_selection_rejects_streaming_gguf_even_without_restart_flag() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
 }
 
-/// voxtype-bin-rc left /usr/bin/voxtype on voxtype-avx512, whose worker has
-/// no Vulkan, and validate-selection called cohere.gguf_backend = "vulkan"
-/// compatible while the daemon could not load the model.
 #[test]
-fn validate_selection_rejects_a_gguf_backend_the_worker_lacks() {
+fn parakeet_gguf_accepts_native_streaming_in_v2() {
     let dir = tempfile::tempdir().unwrap();
     let model = dir.path().join("custom.gguf");
     std::fs::write(&model, b"GGUFfixture for selection, never inference").unwrap();
-    let config = |backend: &str| {
-        format!(
-            "engine = \"cohere\"\n[cohere]\nmodel = {:?}\ngguf_backend = \"{backend}\"\n",
-            model.to_str().unwrap()
-        )
-    };
     let path = dir.path().join("config.toml");
-    let args = ["config", "validate-selection"];
-
-    std::fs::write(&path, config("vulkan")).unwrap();
-    let result = invoke_with_worker(dir.path(), "voxtype-gguf-worker-avx512", &args);
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(!result.status.success(), "accepted: {stderr}");
-    assert!(
-        stderr.contains("cohere.gguf_backend is \"vulkan\", but the GGUF worker of voxtype-avx512"),
-        "{stderr}"
+    let source = format!(
+        "engine = \"parakeet\"\n[parakeet]\nmodel = {:?}\nstreaming = true\n",
+        model.to_str().unwrap()
     );
-    assert!(
-        stderr.contains("voxtype config set cohere.gguf_backend auto"),
-        "{stderr}"
-    );
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), config("vulkan"));
-
-    let result = invoke_with_worker(dir.path(), "voxtype-gguf-worker-vulkan", &args);
+    std::fs::write(&path, &source).unwrap();
+    let result = invoke(dir.path(), &["config", "validate-selection"]);
     assert!(
         result.status.success(),
-        "{}",
+        "2.0 native Parakeet GGUF streaming must validate cleanly: {}",
         String::from_utf8_lossy(&result.stderr)
     );
-
-    std::fs::write(&path, config("auto")).unwrap();
-    let result = invoke_with_worker(dir.path(), "voxtype-gguf-worker-avx512", &args);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert!(String::from_utf8_lossy(&result.stdout).contains("compatible and installed"));
 }
 
+/// voxtype-bin-rc left /usr/bin/voxtype on voxtype-avx512, whose worker has
 #[test]
 fn legacy_cli_selection_and_schema_do_not_migrate_explicit_models() {
     for (engine, _, model) in CASES {
@@ -220,42 +194,4 @@ fn legacy_cli_selection_and_schema_do_not_migrate_explicit_models() {
         assert_eq!(cli(dir.path(), &["config", "get", &key]).trim(), model);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
     }
-}
-
-#[test]
-#[cfg(feature = "gguf")]
-fn missing_generic_worker_preserves_config_bytes() {
-    use std::io::Write;
-
-    let dir = tempfile::tempdir().unwrap();
-    let store = dir.path().join("data/voxtype/models");
-    std::fs::create_dir_all(&store).unwrap();
-    let mut weights = std::fs::File::create(store.join("Qwen3-ASR-0.6B-Q8_0.gguf")).unwrap();
-    weights.set_len(850_423_456).unwrap();
-    weights.write_all(b"GGUF").unwrap();
-
-    let source = r#"# preserve this exact legacy selection
-engine = "whisper"
-[whisper]
-model = "base.en"
-"#;
-    let path = dir.path().join("config.toml");
-    std::fs::write(&path, source).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_voxtype"))
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", dir.path().join("home"))
-        .env("XDG_CONFIG_HOME", dir.path().join("config"))
-        .env("XDG_DATA_HOME", dir.path().join("data"))
-        .env("XDG_RUNTIME_DIR", dir.path().join("runtime"))
-        .env("VOXTYPE_RUNTIME", "legacy")
-        .env("VOXTYPE_GGUF_WORKER", dir.path().join("missing-worker"))
-        .arg("--config")
-        .arg(&path)
-        .args(["config", "set", "gguf.model", "Qwen3-ASR-0.6B-Q8_0.gguf"])
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("missing-worker"));
-    assert_eq!(std::fs::read_to_string(path).unwrap(), source);
 }

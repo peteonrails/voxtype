@@ -226,14 +226,8 @@ impl KeySpec {
 #[allow(clippy::match_like_matches_macro)]
 pub fn feature_compiled(feature: &str) -> bool {
     match feature {
-        "parakeet" => cfg!(any(feature = "parakeet", feature = "parakeet-gguf")),
-        "moonshine" => cfg!(feature = "moonshine"),
-        "sensevoice" => cfg!(feature = "sensevoice"),
-        "paraformer" => cfg!(feature = "paraformer"),
-        "dolphin" => cfg!(feature = "dolphin"),
-        "omnilingual" => cfg!(feature = "omnilingual"),
-        "cohere" => cfg!(any(feature = "cohere", feature = "cohere-gguf")),
-        "gguf" => cfg!(feature = "gguf"),
+        "parakeet" | "cohere" | "gguf" => true,
+        "moonshine" | "sensevoice" | "paraformer" | "dolphin" | "omnilingual" => false,
         "openvino" => cfg!(feature = "openvino-whisper"),
         _ => false,
     }
@@ -708,7 +702,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::DynamicEnum { source: "models" },
         "Engine",
         "Model",
-        "Parakeet ONNX model directory, or path to a transcribe.cpp GGUF file.",
+        "Parakeet GGUF model name or path to a .gguf file.",
     )
     .for_onnx_engine("parakeet"),
     spec(
@@ -730,7 +724,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Int { min: 1, max: 256 },
         "Engine",
         "Threads",
-        "ONNX Runtime intra-op threads. Unset uses 4; long CPU dictations are fastest at the physical core count. GGUF models: transcribe.cpp CPU threads.",
+        "CPU inference threads for VoxASR. Unset lets the runtime pick; long CPU dictations are fastest at the physical core count.",
     )
     .for_onnx_engine("parakeet"),
     spec(
@@ -740,7 +734,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         closed(&["auto", "cpu", "cpu_accel", "vulkan", "metal", "cuda", "rocm"]),
         "Engine",
         "GGUF backend",
-        "Compute backend for transcribe.cpp GGUF inference.",
+        "Compute backend for VoxASR GGUF inference.",
     )
     .for_onnx_engine("parakeet"),
     spec(
@@ -771,7 +765,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Bool,
         "Engine",
         "Quantized model",
-        "Use the quantized ONNX weights: smaller and faster, marginally less accurate.",
+        "Legacy 1.x Moonshine setting (retired in 2.0; use Moonshine GGUF checkpoints under [gguf]).",
     )
     .for_onnx_engine("moonshine"),
     spec(
@@ -781,7 +775,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Int { min: 1, max: 256 },
         "Engine",
         "Threads",
-        "ONNX Runtime intra-op threads. Unset lets voxtype pick.",
+        "Legacy 1.x CPU thread setting (retired in 2.0; use [gguf] threads for Moonshine GGUF models).",
     )
     .for_onnx_engine("moonshine"),
     spec(
@@ -832,7 +826,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Int { min: 1, max: 256 },
         "Engine",
         "Threads",
-        "ONNX Runtime intra-op threads. Unset lets voxtype pick.",
+        "Legacy 1.x CPU thread setting (retired in 2.0; use [gguf] threads for SenseVoice GGUF models).",
     )
     .for_onnx_engine("sensevoice"),
     spec(
@@ -863,7 +857,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Int { min: 1, max: 256 },
         "Engine",
         "Threads",
-        "ONNX Runtime intra-op threads. Unset lets voxtype pick.",
+        "Legacy 1.x CPU thread setting (retired in 2.0; use [gguf] threads for Paraformer GGUF models).",
     )
     .for_onnx_engine("paraformer"),
     spec(
@@ -894,7 +888,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Int { min: 1, max: 256 },
         "Engine",
         "Threads",
-        "ONNX Runtime intra-op threads. Unset lets voxtype pick.",
+        "Legacy 1.x CPU thread setting (retired in 2.0; use [gguf] threads for Dolphin GGUF models).",
     )
     .for_onnx_engine("dolphin"),
     spec(
@@ -925,7 +919,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Int { min: 1, max: 256 },
         "Engine",
         "Threads",
-        "ONNX Runtime intra-op threads. Unset lets voxtype pick.",
+        "Legacy 1.x CPU thread setting (retired in 2.0; use [gguf] threads for Omnilingual GGUF models).",
     )
     .for_onnx_engine("omnilingual"),
     spec(
@@ -946,7 +940,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::DynamicEnum { source: "models" },
         "Engine",
         "Model",
-        "Cohere ONNX model variant or path to a transcribe.cpp GGUF file.",
+        "Cohere GGUF model name or path to a .gguf file.",
     )
     .for_onnx_engine("cohere"),
     spec(
@@ -957,6 +951,16 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Engine",
         "Language",
         "Cohere Transcribe language code. Use 'auto' with Cohere Transcribe 2.0 / 2.0 Nano, or choose one of the 14 supported languages.",
+    )
+    .for_onnx_engine("cohere"),
+    spec(
+        "cohere.transcript_mode",
+        "cohere",
+        "transcript_mode",
+        closed(&["verbatim", "clean"]),
+        "Engine",
+        "Transcript mode",
+        "Cohere Transcribe 2.0 / 2.0 Nano output style: verbatim (default) or clean (drops filler words and repetitions).",
     )
     .for_onnx_engine("cohere"),
     spec(
@@ -976,7 +980,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         closed(&["auto", "cpu", "cpu_accel", "vulkan", "metal", "cuda", "rocm"]),
         "Engine",
         "GGUF backend",
-        "Compute backend for transcribe.cpp GGUF inference.",
+        "Compute backend for VoxASR GGUF inference.",
     )
     .for_onnx_engine("cohere"),
     spec(
@@ -1009,7 +1013,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Load the model when recording starts and unload at idle.",
     )
     .for_onnx_engine("cohere"),
-    // shared transcribe.cpp GGUF
+    // shared VoxASR GGUF
     spec(
         "gguf.model",
         "gguf",
@@ -1017,7 +1021,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::DynamicEnum { source: "models" },
         "Engine",
         "Model",
-        "Path to a curated or custom transcribe.cpp GGUF checkpoint.",
+        "Name or path of a curated or custom VoxASR GGUF checkpoint.",
     )
     .for_engine("gguf")
     .gated("gguf"),
@@ -1050,7 +1054,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         closed(&["auto", "cpu", "cpu_accel", "vulkan", "metal", "cuda", "rocm"]),
         "Engine",
         "Runs on",
-        "Compute backend for the isolated transcribe.cpp worker.",
+        "Compute backend for VoxASR GGUF inference.",
     )
     .for_engine("gguf")
     .gated("gguf"),
@@ -1061,7 +1065,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Int { min: 1, max: 256 },
         "Engine",
         "Threads",
-        "Inference threads. Unset lets transcribe.cpp choose.",
+        "Inference threads. Unset lets VoxASR choose.",
     )
     .for_engine("gguf")
     .gated("gguf"),
@@ -1072,7 +1076,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Bool,
         "Engine",
         "Load model on demand",
-        "Load the worker model when recording starts and unload at idle.",
+        "Load the model when recording starts and unload at idle.",
     )
     .for_engine("gguf")
     .gated("gguf"),
@@ -1861,6 +1865,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "type simulates keystrokes, clipboard copies, paste copies then presses the paste keys, file appends to output.file_path.",
     ),
     spec(
+        "output.driver_order",
+        "output",
+        "driver_order",
+        KeyType::StringList,
+        "Output",
+        "Output driver order",
+        "Comma-separated typing drivers to try in order (e.g. wtype, dotool, ydotool, clipboard).",
+    ),
+    spec(
         "output.fallback_to_clipboard",
         "output",
         "fallback_to_clipboard",
@@ -2102,7 +2115,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::String,
         "Text cleanup",
         "LARD model",
-        "Path to the local VXDF model. By default use the model installed by voxtype setup lard in the XDG data directory.",
+        "Path to the local disfluency model (VXDF, ELECTRA DCL1, or multilingual DCL2). By default use the model installed by voxtype setup lard in the XDG data directory.",
     ),
     spec(
         "text.language",
@@ -2193,6 +2206,24 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Text cleanup",
         "Word replacements",
         "Case-insensitive substitutions applied to the transcription, keyed by the spoken form.",
+    ),
+    spec(
+        "vocabulary.terms",
+        "vocabulary",
+        "terms",
+        KeyType::StringList,
+        "Text cleanup",
+        "Vocabulary terms",
+        "Comma-separated list of custom terms to bias the engine and correct final text.",
+    ),
+    spec(
+        "vocabulary.terms_file",
+        "vocabulary",
+        "terms_file",
+        KeyType::String,
+        "Text cleanup",
+        "Vocabulary file",
+        "Path to a JSON list of terms for every recording, loaded at daemon startup. They bias the engine and correct the final text; a profile's own vocabulary is added after them.",
     ),
     // -- VAD ----------------------------------------------------------------
     spec(
@@ -3432,7 +3463,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::String,
         "Meeting",
         "Diarization model",
-        "Path to the ONNX speaker model for the ml backend. Unset uses the downloaded default.",
+        "Path to the GGUF speaker embedding model for the ml backend. Unset uses the downloaded default.",
     ),
     spec(
         "meeting.summary.backend",
@@ -4327,10 +4358,40 @@ pub fn validate_value(spec: &KeySpec, raw: &str) -> Result<TypedValue, ValueErro
             })
         }
         KeyType::StringList => {
-            let items = super::AssemblyAiConfig::parse_language_codes(raw);
-            super::AssemblyAiConfig::check_language_codes(items.iter().map(String::as_str))
-                .map_err(ValueError::InvalidSetting)?;
-            Ok(TypedValue::StringList(items))
+            if spec.key == "output.driver_order" {
+                let mut drivers = Vec::new();
+                for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    let parsed = part
+                        .parse::<super::OutputDriver>()
+                        .map_err(ValueError::InvalidSetting)?;
+                    drivers.push(parsed.to_string());
+                }
+                if drivers.is_empty() {
+                    return Err(ValueError::InvalidSetting(
+                        "output.driver_order cannot be empty; use `voxtype config unset output.driver_order` to restore the default order".to_string(),
+                    ));
+                }
+                Ok(TypedValue::StringList(drivers))
+            } else if spec.key == "vocabulary.terms" {
+                let trimmed = raw.trim();
+                let terms: Vec<String> = if trimmed.starts_with('[') {
+                    serde_json::from_str(trimmed).map_err(|e| {
+                        ValueError::InvalidSetting(format!("invalid JSON term list: {e}"))
+                    })?
+                } else {
+                    raw.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                };
+                Ok(TypedValue::StringList(terms))
+            } else {
+                let items = super::AssemblyAiConfig::parse_language_codes(raw);
+                super::AssemblyAiConfig::check_language_codes(items.iter().map(String::as_str))
+                    .map_err(ValueError::InvalidSetting)?;
+                Ok(TypedValue::StringList(items))
+            }
         }
         KeyType::String | KeyType::DynamicEnum { .. } | KeyType::MapString => {
             if raw.is_empty() && spec.key != "history.exclude_apps" {
@@ -4358,13 +4419,24 @@ pub fn validate_value(spec: &KeySpec, raw: &str) -> Result<TypedValue, ValueErro
 fn ensure_required_siblings(editor: &mut ConfigEditor, spec: &KeySpec) {
     let Some(engine) = spec.engine else { return };
     // Whisper's table is not optional and its `model` has a serde default.
-    // An engine with no catalog default (Soniox) defaults `model` in serde.
+    // Cloud engines default `model` in serde; retired ONNX/OpenVINO tables
+    // require a `model` string field when materialized.
     let default = crate::model_catalog::default_model(engine);
-    if engine == "whisper" || spec.field == "model" || default.is_empty() {
+    if engine == "whisper" || spec.field == "model" {
         return;
     }
+    let fallback = if !default.is_empty() {
+        default
+    } else if matches!(
+        engine,
+        "moonshine" | "sensevoice" | "paraformer" | "dolphin" | "omnilingual" | "openvino"
+    ) {
+        ""
+    } else {
+        return;
+    };
     if editor.get_string(spec.table, "model").is_none() {
-        editor.set_string(spec.table, "model", default);
+        editor.set_string(spec.table, "model", fallback);
     }
 }
 
@@ -4554,6 +4626,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
 
         "cohere.model" => json!(co().model),
         "cohere.language" => json!(co().language),
+        "cohere.transcript_mode" => json!(co().transcript_mode),
         "cohere.threads" => match co().threads {
             Some(n) => json!(n),
             None => Json::Null,
@@ -4668,6 +4741,10 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "audio.feedback.volume" => f32_json(cfg.audio.feedback.volume),
 
         "output.mode" => serde_json::to_value(cfg.output.mode.clone()).ok()?,
+        "output.driver_order" => match &cfg.output.driver_order {
+            Some(list) => json!(list.iter().map(|d| d.to_string()).collect::<Vec<_>>()),
+            None => Json::Array(Vec::new()),
+        },
         "output.uinput_xkb_layout" => opt_str(cfg.output.uinput_xkb_layout.as_ref()),
         "output.uinput_xkb_variant" => opt_str(cfg.output.uinput_xkb_variant.as_ref()),
         "output.uinput_ready_command" => opt_str(cfg.output.uinput_ready_command.as_ref()),
@@ -4717,6 +4794,11 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
                 .collect();
             Json::Object(map)
         }
+        "vocabulary.terms" => json!(cfg.vocabulary.terms),
+        "vocabulary.terms_file" => match &cfg.vocabulary.terms_file {
+            Some(p) => json!(p.to_string_lossy()),
+            None => Json::Null,
+        },
 
         "vad.enabled" => json!(cfg.vad.enabled),
         "vad.backend" => serde_json::to_value(cfg.vad.backend).ok()?,
@@ -5227,7 +5309,11 @@ mod tests {
             } => "remote".to_string(),
             KeyType::DynamicEnum { .. } => "test-value".to_string(),
             KeyType::String => "test-value".to_string(),
-            KeyType::StringList => "en, es".to_string(),
+            KeyType::StringList => match spec.key {
+                "output.driver_order" => "wtype, dotool".to_string(),
+                "vocabulary.terms" => "Voxtype, PipeWire".to_string(),
+                _ => "en, es".to_string(),
+            },
             KeyType::MapString => "test-value".to_string(),
         }
     }
@@ -5408,6 +5494,43 @@ mod tests {
         assert_eq!(error.exit_code(), 2);
         assert!(error.to_string().contains("en-US"));
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn output_driver_order_validates_drivers_and_round_trips() {
+        let (_dir, path) = temp_config();
+        let written =
+            config_set::set_key(path.clone(), "output.driver_order", "kwintype, wtype").unwrap();
+        assert_eq!(written.value.to_json(), json!(["kwin-type", "wtype"]));
+        let cfg = load_config(Some(&path)).unwrap();
+        assert_eq!(
+            cfg.output.driver_order,
+            Some(vec![
+                crate::config::OutputDriver::KwinType,
+                crate::config::OutputDriver::Wtype,
+            ])
+        );
+
+        let before = fs::read_to_string(&path).unwrap();
+        let err =
+            config_set::set_key(path.clone(), "output.driver_order", "wtype, bogus").unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert!(err.to_string().contains("bogus"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+        let empty_err =
+            config_set::set_key(path.clone(), "output.driver_order", " , ").unwrap_err();
+        assert_eq!(empty_err.exit_code(), 2);
+    }
+
+    #[test]
+    fn vocabulary_terms_round_trips_via_config_set() {
+        let (_dir, path) = temp_config();
+        let written =
+            config_set::set_key(path.clone(), "vocabulary.terms", "Voxtype, Omarchy menu").unwrap();
+        assert_eq!(written.value.to_json(), json!(["Voxtype", "Omarchy menu"]));
+        let cfg = load_config(Some(&path)).unwrap();
+        assert_eq!(cfg.vocabulary.terms, vec!["Voxtype", "Omarchy menu"]);
     }
 
     /// Invariant 3: every closed enum choice deserializes.
@@ -6078,7 +6201,6 @@ mod tests {
         "inference.gpu_release",
         "inference.gpu_idle_secs",
         // Lists, which need a hand edit.
-        "output.driver_order",
         "soniox.terms",
     ];
 

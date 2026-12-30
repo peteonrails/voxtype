@@ -108,30 +108,8 @@ pub(crate) async fn run_meeting_command(
                 refuse_start();
             }
 
-            // --diarization ml and hybrid require the ml-diarization feature at build
-            // time. Without it the daemon's diarizer factory silently falls
-            // back, leaving the CLI's "(diarization backend: ml)" exit
-            // message a lie. Reject the request up front with a pointer to
-            // the binaries that DO carry ml-diarization.
-            let needs_ml = diarization
-                .as_deref()
-                .filter(|b| matches!(*b, "ml" | "hybrid"));
-            if let (Some(backend), false) = (needs_ml, cfg!(feature = "ml-diarization")) {
-                eprintln!(
-                    "Error: --diarization {backend} requested but this binary was not built with"
-                );
-                eprintln!(
-                    "  the `ml-diarization` feature. ECAPA-TDNN diarization is shipped in the"
-                );
-                eprintln!(
-                    "  ONNX binaries (voxtype-onnx-avx2, voxtype-onnx-avx512, voxtype-onnx-cuda-*,"
-                );
-                eprintln!(
-                    "  voxtype-onnx-migraphx). Install one of those, or omit --diarization to"
-                );
-                eprintln!("  use the source-based `simple` backend.");
-                std::process::exit(1);
-            }
+            // ML and hybrid diarization are always compiled in via voxasr.
+            let _ = &diarization;
 
             // Ensure GTCRN speech enhancement model is available
             setup::model::ensure_gtcrn_model();

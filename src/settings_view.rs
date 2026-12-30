@@ -346,13 +346,22 @@ impl Schema {
     }
 }
 
-/// A JSON scalar as text: "" for null, `true`/`false`, numbers as written.
+/// A JSON scalar (or string list) as text: "" for null, `true`/`false`,
+/// numbers as written, and comma-separated items for string arrays.
 pub fn json_text(v: &Json) -> String {
     match v {
         Json::Null => String::new(),
         Json::String(s) => s.clone(),
         Json::Bool(b) => b.to_string(),
         Json::Number(n) => n.to_string(),
+        Json::Array(items) => {
+            let strs: Vec<&str> = items.iter().filter_map(Json::as_str).collect();
+            if strs.len() == items.len() {
+                strs.join(", ")
+            } else {
+                v.to_string()
+            }
+        }
         other => other.to_string(),
     }
 }
@@ -1069,6 +1078,337 @@ pub fn restart_banner(changes: &[String]) -> String {
     }
 }
 
+// ------------------------------------------------------------ local models (VoxASR)
+
+/// Passive local backend identity from `voxtype info models --json`
+/// (`local_backend`), defaulting to VoxASR when an older CLI omits it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalBackendInfo {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+}
+
+impl Default for LocalBackendInfo {
+    fn default() -> Self {
+        Self {
+            id: crate::model_catalog::LOCAL_BACKEND_ID.into(),
+            label: crate::model_catalog::LOCAL_BACKEND_LABEL.into(),
+            description: crate::model_catalog::LOCAL_BACKEND_DESCRIPTION.into(),
+        }
+    }
+}
+
+impl LocalBackendInfo {
+    /// Informational line shown in the Local Models header (never a picker).
+    pub fn display_line(&self) -> String {
+        if self.description.is_empty() {
+            self.label.clone()
+        } else {
+            format!("{} ({})", self.label, self.description)
+        }
+    }
+}
+
+/// One model family entry for the Local Models family filter selector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelFamilyOption {
+    pub id: String,
+    pub label: String,
+}
+
+/// One local model flattened across `whisper`, `parakeet`, `cohere`, and `gguf`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalModelEntry {
+    pub name: String,
+    /// Underlying config engine (`whisper`, `parakeet`, `cohere`, `gguf`, ...).
+    pub engine: String,
+    pub family: String,
+    pub family_label: String,
+    pub installed: bool,
+    pub legacy: bool,
+    pub download_arg: Option<String>,
+    pub languages: Vec<String>,
+    pub license: Option<String>,
+    pub license_url: Option<String>,
+}
+
+/// Parsed `voxtype info models --json`, unifying all local models under VoxASR
+/// with model family metadata and clean fallback for older CLI payloads.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LocalModelCatalog {
+    pub backend: LocalBackendInfo,
+    pub families: Vec<ModelFamilyOption>,
+    pub models: Vec<LocalModelEntry>,
+    /// Per-engine view kept for profile pickers and dynamic model rows.
+    pub by_engine: BTreeMap<String, Vec<LocalModelEntry>>,
+}
+
+/// Whether `engine` is a retired 1.x ONNX engine (either by name or per `info engines`).
+pub fn is_retired_local_engine(engine: &str, engines: &[EngineDetails]) -> bool {
+    crate::model_catalog::is_retired_onnx_engine(engine)
+        || engines.iter().any(|e| e.name == engine && e.retired_onnx)
+}
+
+impl LocalModelCatalog {
+    /// Parse `voxtype info models --json`, falling back cleanly when older CLIs
+    /// omit `local_backend`, `families`, or per-model `engine`/`family` fields.
+    pub fn parse(doc: &Json) -> Self {
+        let backend = doc
+            .get("local_backend")
+            .and_then(Json::as_object)
+            .map(|b| LocalBackendInfo {
+                id: opt_str(&Json::Object(b.clone()), "id")
+                    .unwrap_or_else(|| crate::model_catalog::LOCAL_BACKEND_ID.into()),
+                label: opt_str(&Json::Object(b.clone()), "label")
+                    .unwrap_or_else(|| crate::model_catalog::LOCAL_BACKEND_LABEL.into()),
+                description: opt_str(&Json::Object(b.clone()), "description")
+                    .unwrap_or_else(|| crate::model_catalog::LOCAL_BACKEND_DESCRIPTION.into()),
+            })
+            .unwrap_or_default();
+
+        let mut models = Vec::new();
+        let mut by_engine: BTreeMap<String, Vec<LocalModelEntry>> = BTreeMap::new();
+        if let Some(engines_obj) = doc.get("engines").and_then(Json::as_object) {
+            let mut order: Vec<&str> = Vec::new();
+            for &eng in crate::model_catalog::CATALOG_ENGINES {
+                if engines_obj.contains_key(eng) {
+                    order.push(eng);
+                }
+            }
+            for key in engines_obj.keys() {
+                if !order.contains(&key.as_str()) {
+                    order.push(key.as_str());
+                }
+            }
+            for eng in order {
+                let Some(list) = engines_obj
+                    .get(eng)
+                    .and_then(|v| v.get("models"))
+                    .and_then(Json::as_array)
+                else {
+                    continue;
+                };
+                let mut per_engine = Vec::new();
+                for m in list {
+                    let Some(name) = m.get("name").and_then(Json::as_str) else {
+                        continue;
+                    };
+                    let engine = opt_str(m, "engine").unwrap_or_else(|| eng.to_string());
+                    let inferred = crate::model_catalog::model_family(&engine, name);
+                    let family = opt_str(m, "family").unwrap_or_else(|| inferred.id.to_string());
+                    let family_label =
+                        opt_str(m, "family_label").unwrap_or_else(|| inferred.label.to_string());
+                    let legacy = m.get("legacy").and_then(Json::as_bool).unwrap_or(false)
+                        || crate::model_catalog::is_retired_onnx_engine(&engine);
+                    let languages = m
+                        .get("languages")
+                        .and_then(Json::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let entry = LocalModelEntry {
+                        name: name.to_string(),
+                        engine,
+                        family,
+                        family_label,
+                        installed: m.get("installed").and_then(Json::as_bool).unwrap_or(false),
+                        legacy,
+                        download_arg: opt_str(m, "download_arg"),
+                        languages,
+                        license: opt_str(m, "license"),
+                        license_url: opt_str(m, "license_url"),
+                    };
+                    per_engine.push(entry.clone());
+                    models.push(entry);
+                }
+                by_engine.insert(eng.to_string(), per_engine);
+            }
+        }
+
+        let mut families: Vec<ModelFamilyOption> = doc
+            .get("families")
+            .and_then(Json::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|f| {
+                        Some(ModelFamilyOption {
+                            id: opt_str(f, "id")?,
+                            label: opt_str(f, "label")?,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if families.is_empty() && !models.is_empty() {
+            let mut present: BTreeMap<String, String> = BTreeMap::new();
+            for m in &models {
+                if !m.legacy {
+                    present
+                        .entry(m.family.clone())
+                        .or_insert_with(|| m.family_label.clone());
+                }
+            }
+            if present.is_empty() {
+                for m in &models {
+                    present
+                        .entry(m.family.clone())
+                        .or_insert_with(|| m.family_label.clone());
+                }
+            }
+            for curated in crate::model_catalog::MODEL_FAMILIES {
+                if let Some(label) = present.remove(curated.id) {
+                    families.push(ModelFamilyOption {
+                        id: curated.id.to_string(),
+                        label,
+                    });
+                }
+            }
+            for (id, label) in present {
+                families.push(ModelFamilyOption { id, label });
+            }
+        }
+
+        Self {
+            backend,
+            families,
+            models,
+            by_engine,
+        }
+    }
+
+    /// Filter options for the Model Family dropdown: `All families` first,
+    /// followed by every family present in the catalog.
+    pub fn family_filter_options(&self) -> Vec<ModelFamilyOption> {
+        let mut out = Vec::with_capacity(self.families.len() + 1);
+        out.push(ModelFamilyOption {
+            id: "all".into(),
+            label: "All families".into(),
+        });
+        out.extend(self.families.iter().cloned());
+        out
+    }
+
+    /// Default family filter when opening Local settings: the currently
+    /// configured model's family, or `"all"` if none/retired.
+    pub fn default_family(
+        &self,
+        active_engine: &str,
+        active_model: &str,
+        engines: &[EngineDetails],
+    ) -> String {
+        if is_retired_local_engine(active_engine, engines) {
+            return "all".into();
+        }
+        if let Some(found) = self
+            .models
+            .iter()
+            .find(|m| m.engine == active_engine && m.name == active_model)
+        {
+            if self.families.iter().any(|f| f.id == found.family) {
+                return found.family.clone();
+            }
+        }
+        if !active_model.is_empty() {
+            let inferred = crate::model_catalog::model_family(active_engine, active_model);
+            if self.families.iter().any(|f| f.id == inferred.id) {
+                return inferred.id.into();
+            }
+        }
+        if !active_engine.is_empty() {
+            let inferred = crate::model_catalog::model_family(active_engine, "");
+            if self.families.iter().any(|f| f.id == inferred.id) {
+                return inferred.id.into();
+            }
+        }
+        "all".into()
+    }
+
+    /// Models matching `family` (`"all"` for every family), hiding legacy ONNX
+    /// entries unless currently configured.
+    pub fn filtered_models(
+        &self,
+        family: &str,
+        active_engine: &str,
+        active_model: &str,
+    ) -> Vec<&LocalModelEntry> {
+        self.models
+            .iter()
+            .filter(|m| {
+                let is_configured = m.engine == active_engine && m.name == active_model;
+                if m.legacy && !is_configured {
+                    return false;
+                }
+                family.is_empty() || family == "all" || m.family == family
+            })
+            .collect()
+    }
+
+    /// Language argument to pass to `select-model` for a GGUF checkpoint when
+    /// it advertises supported languages.
+    pub fn selection_language(entry: &LocalModelEntry, saved_language: &str) -> Option<String> {
+        if entry.languages.is_empty() {
+            return None;
+        }
+        if !saved_language.is_empty() && entry.languages.iter().any(|l| l == saved_language) {
+            return Some(saved_language.to_string());
+        }
+        Some(entry.languages[0].clone())
+    }
+
+    /// CLI arguments to activate `entry` transparently while keeping `config.toml`
+    /// backwards compatible across `whisper`, `parakeet`, `cohere`, and `gguf`.
+    pub fn select_model_args(
+        entry: &LocalModelEntry,
+        active_engine: &str,
+        model_key: Option<&str>,
+        setup_mode: bool,
+        keep_source_supported: bool,
+        saved_language: &str,
+    ) -> Vec<String> {
+        if entry.engine == "gguf" {
+            let mut args = vec![
+                "config".into(),
+                "select-model".into(),
+                "gguf".into(),
+                entry.name.clone(),
+            ];
+            if let Some(lang) = Self::selection_language(entry, saved_language) {
+                args.push("--language".into());
+                args.push(lang);
+            }
+            if setup_mode && keep_source_supported {
+                args.push("--keep-source".into());
+            }
+            return args;
+        }
+        if entry.engine == active_engine {
+            if let Some(key) = model_key {
+                return vec![
+                    "config".into(),
+                    "set".into(),
+                    key.into(),
+                    entry.name.clone(),
+                ];
+            }
+        }
+        let mut args = vec![
+            "config".into(),
+            "select-model".into(),
+            entry.engine.clone(),
+            entry.name.clone(),
+        ];
+        if setup_mode && keep_source_supported {
+            args.push("--keep-source".into());
+        }
+        args
+    }
+}
+
 // ------------------------------------------------------------ cloud providers
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1129,6 +1469,7 @@ pub struct EngineDetails {
     pub name: String,
     pub location: Option<String>,
     pub compiled: Option<bool>,
+    pub retired_onnx: bool,
     pub credentials: Option<String>,
     pub model: Option<String>,
     pub streaming: Option<bool>,
@@ -1144,6 +1485,10 @@ pub fn parse_engines(doc: &Json) -> Vec<EngineDetails> {
                         name: e.get("name")?.as_str()?.to_string(),
                         location: opt_str(e, "location"),
                         compiled: e.get("compiled").and_then(Json::as_bool),
+                        retired_onnx: e
+                            .get("retired_onnx")
+                            .and_then(Json::as_bool)
+                            .unwrap_or(false),
                         credentials: opt_str(e, "credentials"),
                         model: opt_str(e, "model"),
                         streaming: e.get("streaming").and_then(Json::as_bool),
@@ -1973,6 +2318,225 @@ pub fn parse_progress(line: &str) -> Option<Progress> {
     }
 }
 
+/// Language choice from `voxtype info recommend --json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LanguageChoice {
+    pub code: String,
+    pub name: String,
+    pub native_name: String,
+}
+
+impl LanguageChoice {
+    pub fn display_label(&self) -> String {
+        if self.native_name.is_empty() || self.native_name == self.name {
+            format!("{} ({})", self.name, self.code)
+        } else {
+            format!("{} — {} ({})", self.name, self.native_name, self.code)
+        }
+    }
+}
+
+/// Parsed `voxtype info recommend [--language <lang>] --json`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RecommendInfo {
+    pub requested_language: String,
+    pub device_tier: String,
+    pub primary_engine: String,
+    pub primary_model: String,
+    pub primary_display_name: String,
+    pub primary_backend: String,
+    pub primary_device: String,
+    pub primary_download_bytes: u64,
+    pub primary_reason: String,
+    pub fallback_engine: String,
+    pub fallback_model: String,
+    pub fallback_display_name: String,
+    pub explanation: String,
+    pub languages: Vec<LanguageChoice>,
+}
+
+impl RecommendInfo {
+    pub fn parse(doc: &Json) -> Option<Self> {
+        let rec = doc.get("recommendation")?;
+        let primary = rec.get("primary")?;
+        let fallback = rec.get("fallback");
+        let languages = doc
+            .get("languages")
+            .and_then(Json::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|l| {
+                        Some(LanguageChoice {
+                            code: l.get("code")?.as_str()?.to_string(),
+                            name: str_of(l, "name"),
+                            native_name: str_of(l, "native_name"),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(RecommendInfo {
+            requested_language: str_of(rec, "requested_language"),
+            device_tier: str_of(rec, "device_tier"),
+            primary_engine: str_of(primary, "engine"),
+            primary_model: str_of(primary, "model"),
+            primary_display_name: str_of(primary, "display_name"),
+            primary_backend: str_of(primary, "backend"),
+            primary_device: str_of(primary, "device"),
+            primary_download_bytes: primary
+                .get("download_bytes")
+                .and_then(Json::as_u64)
+                .unwrap_or(0),
+            primary_reason: str_of(primary, "reason"),
+            fallback_engine: fallback.map(|f| str_of(f, "engine")).unwrap_or_default(),
+            fallback_model: fallback.map(|f| str_of(f, "model")).unwrap_or_default(),
+            fallback_display_name: fallback
+                .map(|f| str_of(f, "display_name"))
+                .unwrap_or_default(),
+            explanation: str_of(rec, "explanation"),
+            languages,
+        })
+    }
+}
+
+/// Output driver order presets for `output.driver_order` pickers, ordered with
+/// the most appropriate choice for `desktop` first.
+pub fn driver_order_presets(desktop: Desktop) -> Vec<(&'static str, &'static str)> {
+    match desktop {
+        Desktop::Kde => vec![
+            (
+                "kwin-type, dotool, ydotool, clipboard",
+                "kwin-type, dotool, ydotool, clipboard (KDE Wayland)",
+            ),
+            (
+                "kwtype, portal, dotool, clipboard",
+                "kwtype, portal, dotool, clipboard (KDE fallback)",
+            ),
+            (
+                "wtype, dotool, ydotool, clipboard",
+                "wtype, dotool, ydotool, clipboard (wlroots)",
+            ),
+            (
+                "dotool, ydotool, clipboard",
+                "dotool, ydotool, clipboard (uinput)",
+            ),
+        ],
+        _ => vec![
+            (
+                "wtype, dotool, ydotool, clipboard",
+                "wtype, dotool, ydotool, clipboard (Wayland)",
+            ),
+            (
+                "kwin-type, dotool, ydotool, clipboard",
+                "kwin-type, dotool, ydotool, clipboard (KDE Wayland)",
+            ),
+            (
+                "dotool, ydotool, clipboard",
+                "dotool, ydotool, clipboard (uinput)",
+            ),
+            (
+                "xdotool, ydotool, dotool, clipboard",
+                "xdotool, ydotool, dotool, clipboard (X11)",
+            ),
+        ],
+    }
+}
+
+/// Configuration Health section name shared by the GTK settings window,
+/// terminal settings, and external panels (#1016).
+pub const HEALTH_SECTION: &str = "Health";
+
+/// Pure view model for the Configuration Health page in graphical settings,
+/// parsed directly from `voxtype advise --json` so CLI, TUI, and GUI never
+/// disagree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HealthView {
+    pub report: crate::advisor::AdvisorReport,
+}
+
+impl HealthView {
+    /// Parse the JSON document printed by `voxtype advise --json`.
+    pub fn parse(doc: &Json) -> Result<Self, String> {
+        let report: crate::advisor::AdvisorReport = serde_json::from_value(doc.clone())
+            .map_err(|e| format!("invalid advisor report JSON: {e}"))?;
+        Ok(Self { report })
+    }
+
+    /// Build directly from an in-process [`crate::advisor::AdvisorReport`].
+    pub fn from_report(report: crate::advisor::AdvisorReport) -> Self {
+        Self { report }
+    }
+
+    /// CLI arguments to invoke for each user action on a suggestion, so the
+    /// graphical settings app delegates writes/dismiss/undo to the same CLI
+    /// path without duplicating config mutation logic.
+    pub fn review_args(id: &str) -> Vec<String> {
+        vec!["advise".into(), "review".into(), id.into(), "--json".into()]
+    }
+
+    pub fn apply_args(id: &str) -> Vec<String> {
+        vec![
+            "advise".into(),
+            "apply".into(),
+            id.into(),
+            "--yes".into(),
+            "--json".into(),
+        ]
+    }
+
+    pub fn dismiss_args(id: &str, snooze_days: Option<u64>) -> Vec<String> {
+        let mut args = vec!["advise".into(), "dismiss".into(), id.into()];
+        if let Some(days) = snooze_days {
+            args.push("--snooze-days".into());
+            args.push(days.to_string());
+        }
+        args.push("--json".into());
+        args
+    }
+
+    pub fn undo_args() -> Vec<String> {
+        vec!["advise".into(), "undo".into(), "--json".into()]
+    }
+
+    pub fn cleanup_binaries_args() -> Vec<String> {
+        vec![
+            "setup".into(),
+            "migrate".into(),
+            "--cleanup-binaries".into(),
+            "--yes".into(),
+            "--elevate".into(),
+            "--json".into(),
+        ]
+    }
+
+    pub fn benchmark_args() -> Vec<String> {
+        vec![
+            "advise".into(),
+            "benchmark".into(),
+            "--consent".into(),
+            "--json".into(),
+        ]
+    }
+
+    pub fn calibrate_args() -> Vec<String> {
+        vec!["setup".into(), "calibrate".into()]
+    }
+
+    /// One-line summary for a sidebar badge or status banner.
+    pub fn summary_banner(&self) -> String {
+        if self.report.healthy {
+            "All good — no configuration suggestions".into()
+        } else {
+            let n = self.report.suggestions.len();
+            if n == 1 {
+                "1 configuration suggestion available".into()
+            } else {
+                format!("{n} configuration suggestions available")
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2778,5 +3342,330 @@ not a grep line";
             err.error.as_deref(),
             Some("Free tier already used on this computer.")
         );
+    }
+
+    #[test]
+    fn string_list_and_cohere_transcript_mode_round_trip() {
+        let s = Schema::parse(&json!({
+            "keys": [
+                {"key": "output.driver_order", "type": "string_list", "section": "Output",
+                 "value": ["kwin-type", "dotool"], "file_value": ["kwin-type", "dotool"]},
+                {"key": "vocabulary.terms", "type": "string_list", "section": "Text cleanup",
+                 "value": ["Voxtype", "PipeWire"], "file_value": ["Voxtype", "PipeWire"]},
+                {"key": "cohere.transcript_mode", "type": "enum", "section": "Local",
+                 "engine": "cohere", "choices": ["verbatim", "clean"],
+                 "value": "verbatim", "file_value": null},
+            ]
+        }))
+        .unwrap();
+        assert_eq!(s.value_text("output.driver_order"), "kwin-type, dotool");
+        assert_eq!(s.value_text("vocabulary.terms"), "Voxtype, PipeWire");
+        assert_eq!(
+            control_for(s.key("output.driver_order").unwrap()),
+            Control::Text { secret: false }
+        );
+        assert_eq!(
+            write_for(
+                &control_for(s.key("output.driver_order").unwrap()),
+                "kwin-type, wtype"
+            ),
+            Ok(Write::Set("kwin-type, wtype".into()))
+        );
+        assert_eq!(
+            write_for(&control_for(s.key("output.driver_order").unwrap()), " "),
+            Ok(Write::Unset)
+        );
+        let cohere = control_for(s.key("cohere.transcript_mode").unwrap());
+        assert_eq!(
+            cohere,
+            Control::Choice {
+                choices: vec!["verbatim".into(), "clean".into()],
+                open: false,
+            }
+        );
+        assert_eq!(write_for(&cohere, "clean"), Ok(Write::Set("clean".into())));
+        assert!(write_for(&cohere, "invalid").is_err());
+    }
+
+    #[test]
+    fn health_view_and_recommend_info_parse() {
+        let report_json = json!({
+            "schema": 1,
+            "healthy": false,
+            "config_path": "/home/u/.config/voxtype/config.toml",
+            "effective_settings": [],
+            "configured": {
+                "engine": "whisper",
+                "model": "base.en",
+                "language": "en",
+                "output_mode": "type",
+                "driver_order": null,
+                "gpu_isolation": false,
+                "on_demand_loading": false,
+                "gguf_backend": null,
+                "inference_device": null,
+                "gpu_release": null,
+                "is_cloud": false
+            },
+            "detected": {
+                "display_server": "wayland",
+                "desktop": "KDE",
+                "cpu_avx2": true,
+                "cpu_avx512": false,
+                "gpu_nvidia": false,
+                "gpu_amd": true,
+                "gpu_intel": false,
+                "vulkan_runtime_available": true,
+                "vulkan_blocker": null,
+                "intel_npu_detected": false,
+                "hexagon_npu_detected": false,
+                "hexagon_npu_issue": null,
+                "total_memory_mb": 16384,
+                "available_memory_mb": 8192,
+                "available_drivers": ["kwin-type"],
+                "installed_drivers": ["kwin-type"],
+                "probe_failures": []
+            },
+            "verified_acceleration": {
+                "state": "gpu",
+                "backend": "vulkan",
+                "device": "AMD Radeon",
+                "explanation": "Running on Vulkan",
+                "evidence": []
+            },
+            "benchmark": null,
+            "suggestions": [],
+            "dismissed_count": 0,
+            "undo_available": null
+        });
+        let hv = HealthView::parse(&report_json).unwrap();
+        assert!(!hv.report.healthy);
+        assert_eq!(
+            HealthView::cleanup_binaries_args(),
+            [
+                "setup",
+                "migrate",
+                "--cleanup-binaries",
+                "--yes",
+                "--elevate",
+                "--json"
+            ]
+        );
+        assert_eq!(
+            HealthView::apply_args("output.kde-wayland-driver"),
+            [
+                "advise",
+                "apply",
+                "output.kde-wayland-driver",
+                "--yes",
+                "--json"
+            ]
+        );
+
+        let rec = RecommendInfo::parse(&json!({
+            "recommendation": {
+                "requested_language": "fr",
+                "device_tier": "discrete_gpu",
+                "primary": {
+                    "engine": "parakeet",
+                    "model": "parakeet-ultra-Q8_0.gguf",
+                    "display_name": "Parakeet Ultra",
+                    "backend": "voxasr-vulkan",
+                    "device": "vulkan:0",
+                    "download_bytes": 740363168u64,
+                    "reason": "~3.1% WER for French"
+                },
+                "fallback": {
+                    "engine": "whisper",
+                    "model": "small",
+                    "display_name": "Whisper small"
+                },
+                "explanation": "Recommended Parakeet Ultra"
+            },
+            "languages": [
+                {"code": "auto", "name": "Automatic", "native_name": "Auto"},
+                {"code": "fr", "name": "French", "native_name": "Français"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(rec.requested_language, "fr");
+        assert_eq!(rec.primary_model, "parakeet-ultra-Q8_0.gguf");
+        assert_eq!(rec.languages.len(), 2);
+        assert_eq!(rec.languages[1].display_label(), "French — Français (fr)");
+
+        assert_eq!(
+            driver_order_presets(Desktop::Kde)[0].0,
+            "kwin-type, dotool, ydotool, clipboard"
+        );
+    }
+
+    #[test]
+    fn local_model_catalog_flattens_filters_and_routes_use() {
+        let doc = json!({
+            "local_backend": {
+                "id": "voxasr",
+                "label": "VoxASR",
+                "description": "Native GGUF speech runtime"
+            },
+            "families": [
+                {"id": "whisper", "label": "Whisper"},
+                {"id": "parakeet", "label": "Parakeet"},
+                {"id": "moonshine", "label": "Moonshine"},
+                {"id": "paraformer", "label": "Paraformer"}
+            ],
+            "engines": {
+                "whisper": {
+                    "models": [
+                        {"name": "small.en", "engine": "whisper", "family": "whisper", "family_label": "Whisper", "installed": true}
+                    ]
+                },
+                "parakeet": {
+                    "models": [
+                        {"name": "parakeet-tdt-0.6b-v3", "engine": "parakeet", "family": "parakeet", "family_label": "Parakeet", "installed": true, "legacy": true},
+                        {"name": "parakeet-ultra-Q8_0.gguf", "engine": "parakeet", "family": "parakeet", "family_label": "Parakeet", "installed": true}
+                    ]
+                },
+                "gguf": {
+                    "models": [
+                        {"name": "moonshine-tiny-en.gguf", "engine": "gguf", "family": "moonshine", "family_label": "Moonshine", "installed": true, "languages": ["en"]},
+                        {"name": "paraformer-zh.gguf", "engine": "gguf", "family": "paraformer", "family_label": "Paraformer", "installed": false, "download_arg": "paraformer-zh.gguf", "languages": ["zh"]}
+                    ]
+                }
+            }
+        });
+        let catalog = LocalModelCatalog::parse(&doc);
+        assert_eq!(
+            catalog.backend.display_line(),
+            "VoxASR (Native GGUF speech runtime)"
+        );
+        let filter_ids: Vec<String> = catalog
+            .family_filter_options()
+            .into_iter()
+            .map(|f| f.id)
+            .collect();
+        assert_eq!(
+            filter_ids,
+            ["all", "whisper", "parakeet", "moonshine", "paraformer"]
+        );
+
+        // Default family follows active configured model, or "all" for retired 1.x engines.
+        assert_eq!(
+            catalog.default_family("gguf", "moonshine-tiny-en.gguf", &[]),
+            "moonshine"
+        );
+        assert_eq!(
+            catalog.default_family("parakeet", "parakeet-ultra-Q8_0.gguf", &[]),
+            "parakeet"
+        );
+        assert_eq!(catalog.default_family("moonshine", "tiny", &[]), "all");
+
+        // Legacy ONNX entry is hidden unless currently configured.
+        let all_names: Vec<&str> = catalog
+            .filtered_models("all", "parakeet", "parakeet-ultra-Q8_0.gguf")
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect();
+        assert_eq!(
+            all_names,
+            [
+                "small.en",
+                "parakeet-ultra-Q8_0.gguf",
+                "moonshine-tiny-en.gguf",
+                "paraformer-zh.gguf"
+            ]
+        );
+        let moonshine_names: Vec<&str> = catalog
+            .filtered_models("moonshine", "parakeet", "parakeet-ultra-Q8_0.gguf")
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect();
+        assert_eq!(moonshine_names, ["moonshine-tiny-en.gguf"]);
+
+        // One-click Use routes to the right underlying engine transparently.
+        let moonshine = catalog
+            .models
+            .iter()
+            .find(|m| m.name == "moonshine-tiny-en.gguf")
+            .unwrap();
+        assert_eq!(
+            LocalModelCatalog::select_model_args(
+                moonshine,
+                "parakeet",
+                Some("parakeet.model"),
+                true,
+                true,
+                "",
+            ),
+            [
+                "config",
+                "select-model",
+                "gguf",
+                "moonshine-tiny-en.gguf",
+                "--language",
+                "en",
+                "--keep-source"
+            ]
+        );
+        let whisper = catalog
+            .models
+            .iter()
+            .find(|m| m.name == "small.en")
+            .unwrap();
+        assert_eq!(
+            LocalModelCatalog::select_model_args(
+                whisper,
+                "parakeet",
+                Some("parakeet.model"),
+                true,
+                true,
+                "",
+            ),
+            [
+                "config",
+                "select-model",
+                "whisper",
+                "small.en",
+                "--keep-source"
+            ]
+        );
+        let ultra = catalog
+            .models
+            .iter()
+            .find(|m| m.name == "parakeet-ultra-Q8_0.gguf")
+            .unwrap();
+        assert_eq!(
+            LocalModelCatalog::select_model_args(
+                ultra,
+                "parakeet",
+                Some("parakeet.model"),
+                true,
+                true,
+                "",
+            ),
+            [
+                "config",
+                "set",
+                "parakeet.model",
+                "parakeet-ultra-Q8_0.gguf"
+            ]
+        );
+    }
+
+    #[test]
+    fn local_model_catalog_falls_back_when_families_absent() {
+        let legacy_doc = json!({
+            "engines": {
+                "whisper": {"models": [{"name": "base.en", "installed": true}]},
+                "gguf": {"models": [{"name": "moonshine-base-en.gguf", "installed": false}]}
+            }
+        });
+        let catalog = LocalModelCatalog::parse(&legacy_doc);
+        assert_eq!(catalog.backend.label, "VoxASR");
+        let filter_ids: Vec<String> = catalog
+            .family_filter_options()
+            .into_iter()
+            .map(|f| f.id)
+            .collect();
+        assert_eq!(filter_ids, ["all", "whisper", "moonshine"]);
     }
 }

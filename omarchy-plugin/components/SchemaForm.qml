@@ -18,14 +18,21 @@ Item {
 
   property var keys: []
   property string engine: ""
-  property string catalogEngine: engine
-  property string catalogLanguage: ""
   property string activeSection: ""
   property string searchText: ""
+
+  property var localBackend: ({ id: "voxasr", label: "VoxASR", description: "Native GGUF speech runtime" })
+  property var modelFamilies: []
+  property string selectedFamily: "all"
+  property string selectedFamilyLabel: "All families"
+  property bool localEngineRetired: false
+  property var allLocalModels: []
+  property var languageByEngine: ({})
 
   property var engines: ({})
   property var engineChoices: []
   property var engineAvailability: ({})
+  property var engineInfo: ({})
   property var modelOptions: []
   property var deviceOptions: []
   property var styleOptions: []
@@ -41,9 +48,9 @@ Item {
 
   signal setRequested(string key, var value)
   signal unsetRequested(string key)
-  signal engineChangeRequested(string name)
-  signal modelSelectionRequested(string name, string language)
-  signal downloadRequested(string name)
+  signal familyChangeRequested(string familyId)
+  signal modelSelectionRequested(string name, string language, string engine)
+  signal downloadRequested(string name, string engine)
   signal replacementSetRequested(string from, string to)
   signal replacementUnsetRequested(string from)
   signal cancelDownloadRequested()
@@ -54,6 +61,7 @@ Item {
   signal osdNotNowRequested()
   signal secretSetRequested(var spec, string value)
   signal secretClearRequested(var spec)
+  signal calibrateRequested()
 
   // A row's field gave the keyboard back (Escape); the panel puts focus on the
   // card's key catcher so j/k drive the cursor again.
@@ -142,6 +150,7 @@ Item {
   // Download state, owned by VoxtypeCli and handed straight through to the
   // model card.
   property string downloadingModel: ""
+  property string downloadingEngine: ""
   property real downloadPct: -1
   property string downloadFile: ""
   property bool downloadCancelling: false
@@ -150,12 +159,17 @@ Item {
 
   // Model upgrade offers (see UpgradeOfferBanner). Shown on the Engine section.
   property var upgradeStatus: null
+  property var legacyArtifacts: []
   property string upgradeBusyOfferId: ""
+  property string upgradeBusyProfile: ""
   property var upgradeErrors: ({})
   property bool upgradeDeclining: false
   property bool upgradeCleaningUp: false
+  property bool upgradeCleaningUpBinaries: false
   property bool upgradeDeclinedHere: false
   property string upgradeActionError: ""
+  signal upgradeAcceptProfileRequested(string profile, string offerId)
+  signal upgradeCleanupBinariesRequested()
 
   // The Quickshell OSD offer (see OsdOfferBanner). Shown at the top of the OSD
   // section and, like the model upgrade offers, on the Engine section the
@@ -221,8 +235,6 @@ Item {
     && (activeSection === osdSection || showEngineCard)
 
   readonly property var visibleKeys: {
-    // Do not show editors for the configured engine below another catalog.
-    if (root.showEngineCard && !root.editingCloud && root.catalogEngine !== root.localEngine) return []
     var out = []
     var listed = root.withSecrets(root.keys)
     for (var i = 0; i < listed.length; i++) {
@@ -242,7 +254,7 @@ Item {
     // Stable grouping also works with older schemas: only advertised keys
     // become controls. Preserve the backend's order inside each group.
     var ordered = []
-    var groups = ["Clean up text", "LARD disfluency cleanup", "Other text options", ""]
+    var groups = ["Clean up text", "LARD disfluency cleanup", "Vocabulary", "Other text options", ""]
     for (var g = 0; g < groups.length; g++)
       for (var j = 0; j < out.length; j++)
         if (root.cleanupGroup(String(out[j].key)) === groups[g]) ordered.push(out[j])
@@ -285,6 +297,8 @@ Item {
       return "Clean up text"
     if (key === "text.lard_disfluency" || key === "text.lard_model_path")
       return "LARD disfluency cleanup"
+    if (String(key).indexOf("vocabulary.") === 0)
+      return "Vocabulary"
     if (String(key).indexOf("text.") === 0) return "Other text options"
     return ""
   }
@@ -446,23 +460,26 @@ Item {
     anchors.fill: parent
     spacing: Style.spacing.panelGap
 
-    // Outside the scroller on purpose: this is the one control in the Engine
-    // section that has to stay on screen while the model list is scrolled.
+    // Outside the scroller on purpose: shows passive VoxASR backend info and
+    // keeps the Model family filter pinned while the model list is scrolled.
     EnginePicker {
       Layout.fillWidth: true
       visible: root.showEngineCard && !root.editingCloud
-      engine: root.catalogEngine
+      backendLabel: root.localBackend && root.localBackend.label ? String(root.localBackend.label) : "VoxASR"
+      backendDescription: root.localBackend && root.localBackend.description
+        ? String(root.localBackend.description) : "Native GGUF speech runtime"
       activeEngine: root.localEngine
-      heading: root.setupMode ? "LOCAL ENGINE" : "TRANSCRIPTION ENGINE"
-      configuredLabel: root.setupMode ? "Local setup: " : "Configured: "
+      activeModel: root.modelValue
+      retiredEngine: root.localEngineRetired
+      families: root.modelFamilies
+      selectedFamily: root.selectedFamily
+      heading: "LOCAL MODELS"
       description: root.setupMode
-        ? "Browse models without changing your local setup. Download adds weights only. Use makes a model the local setup's model, and never switches dictation to Local. Restart to load a new model."
-        : "Browse models without changing your configuration. Download adds weights only. GGUF Use saves the selected model and engine together; other engines can select models while configured. Restart separately to apply."
-      engineChoices: root.engineChoices
-      engineAvailability: root.engineAvailability
+        ? "Filter models by family. Download adds weights only. Use makes a model your local model without switching Cloud dictation to Local. Restart to load a new model."
+        : "Filter models by family. Download adds weights only. Use activates that model and updates its settings below. Restart separately to apply."
       errorText: root.engineError
       downloadBusy: root.downloadBusy
-      onEngineChangeRequested: function(name) { root.engineChangeRequested(name) }
+      onFamilyChangeRequested: function(familyId) { root.familyChangeRequested(familyId) }
     }
 
     ScrollView {
@@ -493,7 +510,9 @@ Item {
           width: parent.width
           visible: root.showEngineCard && !root.editingCloud && active
           status: root.upgradeStatus
+          legacyArtifacts: root.legacyArtifacts
           busyOfferId: root.upgradeBusyOfferId
+          busyProfile: root.upgradeBusyProfile
           downloadPct: root.downloadPct
           downloadFile: root.downloadFile
           downloadCancelling: root.downloadCancelling
@@ -501,12 +520,15 @@ Item {
           offerErrors: root.upgradeErrors
           declining: root.upgradeDeclining
           cleaningUp: root.upgradeCleaningUp
+          cleaningUpBinaries: root.upgradeCleaningUpBinaries
           declinedHere: root.upgradeDeclinedHere
           actionError: root.upgradeActionError
           onAcceptRequested: function(offerId) { root.upgradeAcceptRequested(offerId) }
+          onAcceptProfileRequested: function(profile, offerId) { root.upgradeAcceptProfileRequested(profile, offerId) }
           onCancelRequested: root.cancelDownloadRequested()
           onDeclineRequested: root.upgradeDeclineRequested()
           onCleanupRequested: root.upgradeCleanupRequested()
+          onCleanupBinariesRequested: root.upgradeCleanupBinariesRequested()
         }
 
         OsdOfferBanner {
@@ -525,22 +547,71 @@ Item {
         EngineModelCard {
           width: parent.width
           visible: root.showEngineCard && !root.editingCloud
-          engine: root.catalogEngine
-          engines: root.engines
-          modelKey: root.catalogModelKey
-          modelValue: root.catalogEngine === root.localEngine ? root.modelValue : ""
-          language: root.catalogLanguage
+          allModels: root.allLocalModels
+          selectedFamily: root.selectedFamily
+          selectedFamilyLabel: root.selectedFamilyLabel
+          activeEngine: root.localEngine
+          modelValue: root.modelValue
+          retiredEngine: root.localEngineRetired
+          languageByEngine: root.languageByEngine
           downloadingModel: root.downloadingModel
+          downloadingEngine: root.downloadingEngine
           otherDownloadBusy: root.downloadBusy
           downloadPct: root.downloadPct
           downloadFile: root.downloadFile
           downloadCancelling: root.downloadCancelling
           downloadErrors: root.downloadErrors
-          onModelChangeRequested: function(name, language) {
-            root.modelSelectionRequested(name, language)
+          onModelChangeRequested: function(name, language, engine) {
+            root.modelSelectionRequested(name, language, engine)
           }
-          onDownloadRequested: function(name) { root.downloadRequested(name) }
+          onDownloadRequested: function(name, engine) { root.downloadRequested(name, engine) }
           onCancelDownloadRequested: root.cancelDownloadRequested()
+        }
+
+        BorderSurface {
+          objectName: "audioCalibrationCard"
+          visible: !root.searching && root.activeSection === "Audio"
+          width: parent.width
+          implicitHeight: audioCalRow.implicitHeight + contentTopInset + contentBottomInset
+          height: implicitHeight
+          color: Util.alpha(ShellTheme.Color.foreground, 0.04)
+          radius: Style.cornerRadius
+          borderSpec: Border.flat(Util.alpha(ShellTheme.Color.foreground, 0.10), 1)
+          padding: Style.spacing.rowPaddingX
+
+          RowLayout {
+            id: audioCalRow
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.leftMargin: parent.contentLeftInset
+            anchors.rightMargin: parent.contentRightInset
+            anchors.topMargin: parent.contentTopInset
+            spacing: Style.spacing.controlGap
+
+            ColumnLayout {
+              Layout.fillWidth: true
+              spacing: 2
+
+              PanelSectionHeader { text: "GUIDED VOICE CALIBRATION" }
+
+              Text {
+                Layout.fillWidth: true
+                text: "Compare shortlisted local models using short phrases read into your microphone."
+                color: Qt.darker(ShellTheme.Color.foreground, 1.5)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+            }
+
+            Button {
+              objectName: "audioCalibrateButton"
+              text: "Calibrate voice"
+              bordered: true
+              onClicked: root.calibrateRequested()
+            }
+          }
         }
 
         GpuIdlePresetRow {
@@ -571,7 +642,7 @@ Item {
         Text {
           width: parent.width
           visible: !root.showReplacements && root.visibleKeys.length === 0 && !root.editingCloud
-            && !(root.showEngineCard && root.catalogEngine !== root.localEngine)
+            && !root.showEngineCard
           text: root.searching
             ? ("Nothing matches \"" + root.searchText.trim() + "\".")
             : "This section has no settings for the current engine."
@@ -614,6 +685,17 @@ Item {
               width: parent.width
               visible: root.cleanupHeading(entry.index) === "Clean up text"
               text: "Deterministic rules, no model download. Choose each stage independently; these controls do not enable LARD. Restart collapse is optional and stays off unless you enable it."
+              color: Qt.darker(ShellTheme.Color.foreground, 1.5)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            Text {
+              objectName: "vocabularyHeadingNote"
+              width: parent.width
+              visible: root.cleanupHeading(entry.index) === "Vocabulary"
+              text: "Global terms bias every speech engine and correct final text; per-profile vocabulary adds on top."
               color: Qt.darker(ShellTheme.Color.foreground, 1.5)
               font.family: Style.font.family
               font.pixelSize: Style.font.caption

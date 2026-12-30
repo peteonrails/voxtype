@@ -99,18 +99,24 @@ def save(state):
 
 
 def status(state):
-    return {
+    has_notice = bool(state.get("offers") or state.get("profile_offers"))
+    doc = {
         "schema": 1,
         "current": {"engine": "parakeet", "model": state["model"], "format": "onnx"},
         "offers": state["offers"],
         "removal_notice": {
             "version": "2.0",
-            "message": "Support for parakeet-tdt-0.6b-v3 (ONNX) will be removed in voxtype 2.0. "
-                       "To keep using it, pin voxtype to this version.",
+            "message": "Support for " + state["model"] + " (ONNX) was removed in voxtype 2.0. "
+                       "Local dictation with this model will not run until you migrate or downgrade.",
             "pin_command": "add IgnorePkg = voxtype-bin to /etc/pacman.conf",
-        } if state["offers"] else None,
+        } if has_notice else None,
         "cleanup": state["cleanup"],
+        "profile_offers": state.get("profile_offers", []),
+        "models_dir_artifacts": state.get("models_dir_artifacts", []),
     }
+    if state.get("legacy_artifacts") is not None:
+        doc["legacy_artifacts"] = state["legacy_artifacts"]
+    return doc
 
 
 FRONTENDS = ["auto", "gtk4", "native", "quickshell"]
@@ -191,7 +197,7 @@ def schema(state):
         # Like the real schema: an unset Option<u32> is null in both fields.
         threads = value_of(state, "parakeet.threads")
         keys.append({"key": "parakeet.threads", "type": "int", "min": 1, "max": 256, "section": "Engine",
-                     "label": "Threads", "description": "ONNX Runtime intra-op threads. Unset uses 4.",
+                     "label": "Threads", "description": "Parakeet transcription threads. Unset uses 4.",
                      "value": threads, "file_value": threads, "engine": "parakeet", "compiled": True,
                      "restart_required": True})
     keys.append({"key": "audio.device", "type": "string", "section": "Audio", "label": "Device",
@@ -316,6 +322,27 @@ def accept(state, args):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         emit({"event": "progress", "file": "parakeet-ultra-Q8_0.gguf", "pct": 100})
         time.sleep(2)
+    if "--profile" in args:
+        prof = args[args.index("--profile") + 1]
+        matched = False
+        new_profiles = []
+        for entry in state.get("profile_offers", []):
+            if entry.get("profile") == prof:
+                remaining = [o for o in entry.get("offers", []) if o.get("id") != offer_id]
+                if len(remaining) < len(entry.get("offers", [])):
+                    matched = True
+                if remaining:
+                    new_profiles.append(dict(entry, offers=remaining))
+            else:
+                new_profiles.append(entry)
+        if not matched:
+            print("unknown profile offer", file=sys.stderr)
+            return 2
+        emit({"event": "progress", "file": offer_id, "pct": 100})
+        emit({"event": "done"})
+        state["profile_offers"] = new_profiles
+        save(state)
+        return 0
     offer = next(o for o in state["offers"] if o["id"] == offer_id)
     emit({"event": "progress", "file": offer["model"], "pct": 100})
     emit({"event": "done"})
@@ -521,6 +548,29 @@ def main():
         if state.get("no_migrate"):
             print("error: unrecognized subcommand 'migrate'", file=sys.stderr)
             return 2
+        if "--cleanup-binaries" in args:
+            artifacts = state.get("legacy_artifacts") or []
+            elevate = "--elevate" in args
+
+            def can_clean(a):
+                if a.get("owned_by_package"):
+                    return False
+                if a.get("writable_by_user") and a.get("safe_auto_fix"):
+                    return True
+                return elevate and bool(a.get("safe_auto_fix"))
+
+            removed = [a["path"] for a in artifacts if can_clean(a)]
+            kept = [a for a in artifacts if not can_clean(a)]
+            state["legacy_artifacts"] = kept
+            save(state)
+            print(json.dumps({
+                "removed_paths": removed,
+                "updated_paths": [],
+                "skipped_manual": kept,
+                "errors": [],
+                "systemd_reload_needed": False,
+            }))
+            return 0
         if "--json" in args:
             print(json.dumps(status(state)))
         elif "--accept" in args:

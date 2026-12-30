@@ -68,7 +68,9 @@
 //!                                   └──────────────┘
 //! ```
 
+pub mod advisor;
 pub mod audio;
+pub mod calibration;
 pub mod cli;
 pub mod cloud;
 pub mod config;
@@ -76,6 +78,7 @@ pub mod config_set;
 pub mod cpu;
 pub mod daemon;
 pub mod daemon_status;
+pub mod dictate;
 pub mod eager;
 pub mod error;
 pub mod failed_recording;
@@ -87,6 +90,7 @@ pub mod history;
 pub mod hotkey;
 #[cfg(target_os = "macos")]
 pub mod hotkey_macos;
+pub mod http;
 pub mod language_selection;
 pub mod llm;
 pub mod logging;
@@ -102,6 +106,7 @@ pub mod notification;
 pub mod osd;
 pub mod output;
 pub mod process_identity;
+pub mod recommend;
 pub mod settings_view;
 pub mod setup;
 pub mod state;
@@ -119,9 +124,9 @@ pub mod vad;
 pub mod window;
 
 pub use cli::{
-    AssistantAction, CalendarAction, Cli, CloudAction, Commands, CompositorType, ConfigAction,
-    HistoryAction, InfoAction, MeetingAction, OsdAction, OutputModeOverride, RecordAction,
-    SetupAction, TodoistAction,
+    AdviseAction, AssistantAction, CalendarAction, Cli, CloudAction, Commands, CompositorType,
+    ConfigAction, DictateAction, DictateOutputMode, DictateStartArgs, HistoryAction, InfoAction,
+    MeetingAction, OsdAction, OutputModeOverride, RecordAction, SetupAction, TodoistAction,
 };
 pub use config::Config;
 // At the crate root so `src/cli/` names it as `crate::TranscriptionEngine`,

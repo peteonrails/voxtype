@@ -150,7 +150,7 @@ impl State {
         n
     }
 
-    fn switch(&mut self, at_ms: u64, reason: Reason) {
+    fn switch(&mut self, at_ms: u64, reason: Reason, max_slots: usize) {
         tracing::info!(
             "Remote speaker labels switch to ECAPA clustering at {} ms ({:?})",
             at_ms,
@@ -169,13 +169,35 @@ impl State {
                 self.relabels.push((line.id, n));
             }
         }
-        self.notice = Some(match reason {
-            Reason::Crowd => "More than four remote voices: speaker labels now come from voice \
+        self.notice = Some(match (reason, max_slots) {
+            (Reason::Crowd, 4) => {
+                "More than four remote voices: speaker labels now come from voice \
                               clustering, which tells this many apart better"
-                .to_string(),
-            Reason::Flag => "A fifth remote voice: speaker labels now come from voice clustering, \
+                    .to_string()
+            }
+            (Reason::Flag, 4) => {
+                "A fifth remote voice: speaker labels now come from voice clustering, \
                              which tells this many apart better"
-                .to_string(),
+                    .to_string()
+            }
+            (Reason::Crowd, 8) => {
+                "More than eight remote voices: speaker labels now come from voice \
+                              clustering, which tells this many apart better"
+                    .to_string()
+            }
+            (Reason::Flag, 8) => {
+                "A ninth remote voice: speaker labels now come from voice clustering, \
+                             which tells this many apart better"
+                    .to_string()
+            }
+            (Reason::Crowd, n) => format!(
+                "More than {n} remote voices: speaker labels now come from voice \
+                 clustering, which tells this many apart better"
+            ),
+            (Reason::Flag, n) => format!(
+                "More than {n} remote voices: speaker labels now come from voice clustering, \
+                 which tells this many apart better"
+            ),
         });
     }
 }
@@ -184,16 +206,29 @@ impl State {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Triggers {
     crowd_run: u32,
-    /// L2 has raised a fifth-voice flag.
+    /// L2 has raised an overflow-voice flag.
     flag_armed: bool,
     flag_run: u32,
 }
 
 impl Triggers {
-    /// One chunk: `per_ms` is each shadow speaker's line time so far,
-    /// `flagged` whether L2 raised a fifth-voice flag in it. Returns why to
-    /// switch, if it is time.
+    /// One chunk for a 4-slot diarizer (Sortformer): `per_ms` is each shadow
+    /// speaker's line time so far, `flagged` whether L2 raised a fifth-voice
+    /// flag in it. Returns why to switch, if it is time.
     pub fn step(&mut self, per_ms: &[u64], flagged: bool) -> Option<Reason> {
+        self.step_with_thresholds(per_ms, flagged, CROWD_N, FLAG_N)
+    }
+
+    /// One chunk with explicit speaker-count thresholds (`crowd_n = max_slots + 1`,
+    /// `flag_n = max_slots`) so 8-slot Nemotron-3 keeps crowded 5–8 person
+    /// meetings on neural diarization until a 9th voice appears.
+    pub fn step_with_thresholds(
+        &mut self,
+        per_ms: &[u64],
+        flagged: bool,
+        crowd_n: usize,
+        flag_n: usize,
+    ) -> Option<Reason> {
         let total: u64 = per_ms.iter().sum();
         let holding = |floor: u64| {
             per_ms
@@ -201,11 +236,11 @@ impl Triggers {
                 .filter(|&&v| total > 0 && v as f64 >= SHARE * total as f64 && v >= floor)
                 .count()
         };
-        let crowded = total >= CROWD_MIN_MS && holding(CROWD_SPK_MS) >= CROWD_N;
+        let crowded = total >= CROWD_MIN_MS && holding(CROWD_SPK_MS) >= crowd_n;
         self.crowd_run = if crowded { self.crowd_run + 1 } else { 0 };
         self.flag_armed |= flagged;
         if self.flag_armed {
-            self.flag_run = if holding(0) >= FLAG_N {
+            self.flag_run = if holding(0) >= flag_n {
                 self.flag_run + 1
             } else {
                 0
@@ -234,6 +269,7 @@ struct Snapshot {
 pub struct CrowdPolicy {
     l2: Box<dyn Diarizer>,
     shadow: Box<dyn Diarizer>,
+    max_slots: usize,
     state: Mutex<State>,
 }
 
@@ -249,12 +285,19 @@ fn auto(id: &SpeakerId) -> Option<u32> {
 }
 
 impl CrowdPolicy {
-    /// `l2`: the Sortformer diarizer with slot identity; `shadow`: the
+    /// `l2`: the 4-slot Sortformer diarizer with slot identity; `shadow`: the
     /// fixed-ECAPA clusterer.
     pub fn new(l2: Box<dyn Diarizer>, shadow: Box<dyn Diarizer>) -> Self {
+        Self::with_slots(l2, shadow, 4)
+    }
+
+    /// `l2`: a neural diarizer with `max_slots` speaker slots (4 for
+    /// Sortformer, 8 for Nemotron-3); `shadow`: the fixed-ECAPA clusterer.
+    pub fn with_slots(l2: Box<dyn Diarizer>, shadow: Box<dyn Diarizer>, max_slots: usize) -> Self {
         Self {
             l2,
             shadow,
+            max_slots: max_slots.max(1),
             state: Mutex::new(State::default()),
         }
     }
@@ -402,8 +445,13 @@ impl Diarizer for CrowdPolicy {
                     flagged
                 );
             }
-            if let Some(reason) = state.triggers.step(&per, flagged) {
-                state.switch(at, reason);
+            let crowd_n = self.max_slots + 1;
+            let flag_n = self.max_slots;
+            if let Some(reason) = state
+                .triggers
+                .step_with_thresholds(&per, flagged, crowd_n, flag_n)
+            {
+                state.switch(at, reason, self.max_slots);
             }
             // This chunk's lines were labelled before the switch; give them
             // the shadow's labels too.
@@ -487,10 +535,13 @@ impl Diarizer for CrowdPolicy {
 
     /// The labeller in charge: L2's description until the switch.
     fn describe(&self) -> String {
-        match lock(&self.state).switched {
-            None => self.l2.describe(),
-            Some((_, Reason::Crowd)) => "ecapa after 5+ voices".to_string(),
-            Some((_, Reason::Flag)) => "ecapa after a fifth voice".to_string(),
+        match (lock(&self.state).switched, self.max_slots) {
+            (None, _) => self.l2.describe(),
+            (Some((_, Reason::Crowd)), 4) => "ecapa after 5+ voices".to_string(),
+            (Some((_, Reason::Flag)), 4) => "ecapa after a fifth voice".to_string(),
+            (Some((_, Reason::Crowd)), n) => format!("ecapa after {}+ voices", n + 1),
+            (Some((_, Reason::Flag)), 8) => "ecapa after a ninth voice".to_string(),
+            (Some((_, Reason::Flag)), n) => format!("ecapa after >{n} voices"),
         }
     }
 

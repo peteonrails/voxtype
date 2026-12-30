@@ -106,7 +106,7 @@ impl TranscriptionEngine {
                 display_name: "Parakeet",
                 location: Local,
                 cargo_feature: Some("parakeet"),
-                compiled: cfg!(any(feature = "parakeet", feature = "parakeet-gguf")),
+                compiled: true,
                 icon: "\u{1F99C}", // 🦜
                 local_model: true,
                 language_key: None,
@@ -118,7 +118,7 @@ impl TranscriptionEngine {
                 display_name: "Moonshine",
                 location: Local,
                 cargo_feature: Some("moonshine"),
-                compiled: cfg!(feature = "moonshine"),
+                compiled: false,
                 icon: "\u{1F319}", // 🌙
                 local_model: true,
                 language_key: None,
@@ -130,7 +130,7 @@ impl TranscriptionEngine {
                 display_name: "SenseVoice",
                 location: Local,
                 cargo_feature: Some("sensevoice"),
-                compiled: cfg!(feature = "sensevoice"),
+                compiled: false,
                 icon: "\u{1F442}", // 👂
                 local_model: true,
                 language_key: Some("sensevoice.language"),
@@ -142,7 +142,7 @@ impl TranscriptionEngine {
                 display_name: "Paraformer",
                 location: Local,
                 cargo_feature: Some("paraformer"),
-                compiled: cfg!(feature = "paraformer"),
+                compiled: false,
                 icon: "\u{1F4AC}", // 💬
                 local_model: true,
                 language_key: None,
@@ -154,7 +154,7 @@ impl TranscriptionEngine {
                 display_name: "Dolphin",
                 location: Local,
                 cargo_feature: Some("dolphin"),
-                compiled: cfg!(feature = "dolphin"),
+                compiled: false,
                 icon: "\u{1F42C}", // 🐬
                 local_model: true,
                 language_key: None,
@@ -166,7 +166,7 @@ impl TranscriptionEngine {
                 display_name: "Omnilingual",
                 location: Local,
                 cargo_feature: Some("omnilingual"),
-                compiled: cfg!(feature = "omnilingual"),
+                compiled: false,
                 icon: "\u{1F30D}", // 🌍
                 local_model: true,
                 language_key: None,
@@ -178,7 +178,7 @@ impl TranscriptionEngine {
                 display_name: "Cohere",
                 location: Local,
                 cargo_feature: Some("cohere"),
-                compiled: cfg!(any(feature = "cohere", feature = "cohere-gguf")),
+                compiled: true,
                 icon: "\u{1F4DD}", // 📝
                 local_model: true,
                 language_key: Some("cohere.language"),
@@ -190,7 +190,7 @@ impl TranscriptionEngine {
                 display_name: "GGUF",
                 location: Local,
                 cargo_feature: Some("gguf"),
-                compiled: cfg!(feature = "gguf"),
+                compiled: true,
                 icon: "\u{2699}\u{FE0F}", // ⚙️
                 local_model: true,
                 language_key: Some("gguf.language"),

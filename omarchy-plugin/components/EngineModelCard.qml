@@ -3,40 +3,36 @@ import qs.Commons
 import qs.Commons as ShellTheme
 import qs.Ui
 
-// The model catalog for the engine in effect: which models this engine knows
-// about, which are on disk, and which one is loaded. It needs more than a plain
-// form row because a model can be known but not downloaded yet, so it gets its
-// own card at the top of the form.
+// Unified local model catalog across all VoxASR model families (Whisper,
+// Parakeet, Cohere, Nemotron, Canary, Moonshine, Paraformer, SenseVoice,
+// Dolphin, Omnilingual, Qwen3-ASR, GigaAM, Kyutai, Voxtral).
 //
-// The engine switch itself lives in EnginePicker, pinned above the scroller,
-// because it has to stay reachable while this list is being scrolled.
+// Filtered by `selectedFamily` ("all" shows every family tagged with its
+// family label). Clicking Use writes the right underlying engine + model
+// transparently, and Download fetches weights using the entry's download_arg.
 Item {
   id: root
 
-  property string engine: ""
-
-  // The `engines` map out of `voxtype info models --json`: per-engine model
-  // catalogs with an installed flag on each entry.
-  property var engines: ({})
-
-  property string modelKey: ""
+  // Flattened local model entries built by Panel.qml from `info models --json`.
+  property var allModels: []
+  property string selectedFamily: "all"
+  property string selectedFamilyLabel: "All families"
+  property string activeEngine: ""
   property string modelValue: ""
-  property string language: ""
+  property bool retiredEngine: false
+  property var languageByEngine: ({})
 
   // Download state, owned by VoxtypeCli and passed down. Only one download runs
-  // at a time, so every other row's button goes flat while one is in flight
-  // rather than queueing work the CLI would serialise anyway.
+  // at a time, so every other row's button goes flat while one is in flight.
   property string downloadingModel: ""
+  property string downloadingEngine: ""
   property real downloadPct: -1
   property string downloadFile: ""
   property bool downloadCancelling: false
-  // A download this card does not show (a model upgrade's, reported in the
-  // banner above) still holds the one slot.
   property bool otherDownloadBusy: false
   readonly property bool downloadBusy: downloadingModel !== "" || otherDownloadBusy
 
-  // model name → message from the download that failed. Cleared when a new one
-  // starts on that model.
+  // "engine:model" → message from the download that failed.
   property var downloadErrors: ({})
 
   // Only an https link is offered; anything else in the catalog is ignored
@@ -49,44 +45,52 @@ Item {
   // Indirected so a test can observe the click without opening a browser.
   property var openUrl: function(url) { Qt.openUrlExternally(url) }
 
-  signal modelChangeRequested(string name, string language)
-  signal downloadRequested(string name)
+  signal modelChangeRequested(string name, string language, string engine)
+  signal downloadRequested(string name, string engine)
   signal cancelDownloadRequested()
 
   readonly property color dim: Qt.darker(ShellTheme.Color.foreground, 1.5)
-  readonly property bool haveModelInfo: {
-    for (var k in root.engines) return true
-    return false
+  readonly property bool haveModelInfo: root.allModels && root.allModels.length !== undefined && root.allModels.length > 0
+
+  function languageForEngine(engine) {
+    if (!root.languageByEngine) return ""
+    var v = root.languageByEngine[String(engine || "")]
+    return v === undefined || v === null ? "" : String(v)
   }
 
-  // Walks `length` rather than asking Array.isArray: this list is rebuilt by the
-  // panel when a download finishes, and an array that has crossed a `var`
-  // property boundary does not reliably answer that question. Getting it wrong
-  // here would empty the whole model list.
-  function selectionLanguage(languages) {
+  function selectionLanguage(languages, savedLanguage) {
     if (!languages || languages.length === undefined || languages.length === 0) return ""
     for (var i = 0; i < languages.length; i++)
-      if (String(languages[i]) === root.language) return root.language
+      if (String(languages[i]) === savedLanguage) return savedLanguage
     return String(languages[0])
   }
 
   readonly property var modelRows: {
-    var info = root.engines[root.engine]
-    if (!info || !info.models || info.models.length === undefined) return []
+    if (!root.allModels || root.allModels.length === undefined) return []
+    var filter = String(root.selectedFamily || "all")
     var out = []
-    for (var i = 0; i < info.models.length; i++) {
-      var entry = info.models[i]
+    for (var i = 0; i < root.allModels.length; i++) {
+      var entry = root.allModels[i]
       if (!entry) continue
-      // Legacy ONNX checkpoints of an engine that has GGUF models are listed
-      // only while one is configured: moving to GGUF is one way.
-      if (entry.legacy === true && String(entry.name) !== root.modelValue) continue
+      var name = String(entry.name)
+      var eng = String(entry.engine || "")
+      var isConfigured = !root.retiredEngine && eng === root.activeEngine && name === root.modelValue
+      // Legacy ONNX checkpoints are listed only while actively configured.
+      if (entry.legacy === true && !isConfigured) continue
+      var fam = String(entry.family || "")
+      if (filter !== "" && filter !== "all" && fam !== filter) continue
+      var savedLang = root.languageForEngine(eng)
       out.push({
-        name: String(entry.name),
-        language: root.selectionLanguage(entry.languages),
+        name: name,
+        engine: eng,
+        family: fam,
+        familyLabel: String(entry.familyLabel || fam),
+        language: root.selectionLanguage(entry.languages, savedLang),
+        savedLanguage: savedLang,
         installed: entry.installed === true,
-        // Optional: older builds omit both, and the row then shows no link.
+        inUse: isConfigured,
         license: entry.license ? String(entry.license) : "",
-        licenseUrl: root.licenseLink(entry.license_url)
+        licenseUrl: root.licenseLink(entry.licenseUrl)
       })
     }
     return out
@@ -116,14 +120,17 @@ Item {
       spacing: Style.spacing.lg
 
       PanelSectionHeader {
-        text: root.engine === "" ? "MODELS" : ("MODELS FOR " + root.engine.toUpperCase())
+        objectName: "modelCatalogHeading"
+        text: (root.selectedFamily === "" || root.selectedFamily === "all")
+          ? "ALL LOCAL MODELS"
+          : (String(root.selectedFamilyLabel || root.selectedFamily).toUpperCase() + " MODELS")
       }
 
       Text {
         visible: root.modelRows.length === 0
         width: parent.width
         text: root.haveModelInfo
-          ? "This engine reports no downloadable models."
+          ? "No downloadable models in this family."
           : "Model list unavailable — voxtype info models --json returned nothing."
         color: root.dim
         font.family: Style.font.family
@@ -143,10 +150,14 @@ Item {
             required property var modelData
 
             readonly property string modelName: String(modelData.name)
+            readonly property string modelEngine: String(modelData.engine || "")
             readonly property bool downloading: root.downloadingModel === entry.modelName
-            readonly property string errorText: String(root.downloadErrors[root.engine + ":" + entry.modelName] || "")
+              && (root.downloadingEngine === "" || root.downloadingEngine === entry.modelEngine)
+            readonly property string errorText: String(root.downloadErrors[entry.modelEngine + ":" + entry.modelName] || "")
             readonly property string selectionLanguage: String(modelData.language || "")
-            readonly property bool changesLanguage: selectionLanguage !== "" && selectionLanguage !== root.language
+            readonly property string savedLanguage: String(modelData.savedLanguage || "")
+            readonly property bool changesLanguage: entry.modelEngine === "gguf"
+              && selectionLanguage !== "" && selectionLanguage !== savedLanguage
 
             width: parent.width
             spacing: Style.spacing.xxs
@@ -154,25 +165,42 @@ Item {
             CursorSurface {
               id: modelRow
 
-              readonly property bool inUse: entry.modelName === root.modelValue
+              readonly property bool inUse: entry.modelData.inUse === true
 
               width: parent.width
               implicitHeight: Math.max(Style.space(30),
-                                       nameText.implicitHeight + Style.spacing.controlGap)
+                                       nameRow.implicitHeight + Style.spacing.controlGap)
               height: implicitHeight
               current: modelRow.inUse
               foreground: ShellTheme.Color.foreground
 
-              Text {
-                id: nameText
+              Row {
+                id: nameRow
                 anchors.left: parent.left
                 anchors.leftMargin: Style.spacing.controlPaddingX
                 anchors.verticalCenter: parent.verticalCenter
-                text: entry.modelName
-                color: ShellTheme.Color.foreground
-                font.family: Style.font.family
-                font.pixelSize: Style.font.body
-                font.bold: modelRow.inUse
+                spacing: Style.spacing.sm
+
+                Text {
+                  id: nameText
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: entry.modelName
+                  color: ShellTheme.Color.foreground
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.body
+                  font.bold: modelRow.inUse
+                }
+
+                Text {
+                  objectName: "modelFamilyTag:" + entry.modelName
+                  anchors.verticalCenter: parent.verticalCenter
+                  visible: (root.selectedFamily === "" || root.selectedFamily === "all")
+                    && String(entry.modelData.familyLabel || "") !== ""
+                  text: String(entry.modelData.familyLabel || "")
+                  color: root.dim
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
               }
 
               Row {
@@ -203,29 +231,28 @@ Item {
                 Button {
                   objectName: "useModel:" + entry.modelName
                   anchors.verticalCenter: parent.verticalCenter
-                  visible: entry.modelData.installed && !modelRow.inUse
-                    && root.modelKey !== "" && !entry.downloading
+                  visible: entry.modelData.installed && !modelRow.inUse && !entry.downloading
                   text: "Use"
-                  // Names in this list can differ by one suffix, and the button
-                  // sits a long way to the right of the name it belongs to, so
-                  // it says which model it means.
                   tooltipText: "Use " + entry.modelName + (entry.changesLanguage ? " with language " + entry.selectionLanguage : "")
                   bordered: true
-                  onClicked: root.modelChangeRequested(entry.modelName, entry.changesLanguage ? entry.selectionLanguage : "")
+                  onClicked: root.modelChangeRequested(
+                    entry.modelName,
+                    entry.changesLanguage ? entry.selectionLanguage : "",
+                    entry.modelEngine
+                  )
                 }
 
                 Button {
+                  objectName: "downloadModel:" + entry.modelName
                   anchors.verticalCenter: parent.verticalCenter
                   visible: !entry.modelData.installed && !entry.downloading
-                  // One download at a time, so the rest go flat rather than
-                  // queueing work behind the one that is running.
                   enabled: !root.downloadBusy
                   opacity: root.downloadBusy ? 0.45 : 1.0
                   text: "Download"
                   iconText: "󰇚"
                   tooltipText: "Download " + entry.modelName
                   bordered: true
-                  onClicked: root.downloadRequested(entry.modelName)
+                  onClicked: root.downloadRequested(entry.modelName, entry.modelEngine)
                 }
 
                 DownloadProgress {

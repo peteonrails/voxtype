@@ -1,40 +1,17 @@
-voxtype (1.4.5-1) unstable; urgency=medium
+voxtype (2.0.0-1) unstable; urgency=medium
 
-  * Set RuntimeDirectoryPreserve=restart in the packaged and generated
-    systemd user units so systemd does not delete gpu-inflight before
-    GPU crash quarantine can record a strike on restart (#1294).
+  * Unified single-binary 2.0 release backed by voxasr (native GGUF engines,
+    runtime CPU SIMD dispatch, dlopen Vulkan GPU acceleration, and GLIBC 2.34
+    core compatibility).
+  * Remove 1.x multi-variant binaries, ONNX Runtime companion libraries, and
+    the separate voxtype-gguf-worker process.
+  * Add zero-daemon --oneshot dictation and stdin piping, pure-Rust ELECTRA
+    disfluency cleanup (DCL1/DCL2), 8-speaker Nemotron-3 meeting diarization,
+    native 1.x Whisper quantizations, 1.x-to-2.0 migration and cleanup,
+    Configuration Advisor, Guided Voice Calibration, Cohere Clean Verbatim,
+    kwin-type output support, and unified [vocabulary].
 
- -- Peter Jackson <pete@peteonrails.com>  Sun, 27 Dec 2026 18:10:00 -0500
-
-voxtype (1.4.4-1) unstable; urgency=medium
-
-  * Add automatic language detection (language = "auto") for Cohere
-    Transcribe 2.0 and 2.0 Nano (#1284).
-  * Stop push-to-talk standby capture from keeping the mic open and GTK4
-    OSD visible during transcription (#1285).
-  * Fix voxtype keys check doubled URL (#1287, #1289), custom saved key
-    fallback (#1288), and dotool non-ASCII regression (#1290).
-
- -- Peter Jackson <pete@peteonrails.com>  Sun, 27 Dec 2026 09:15:00 -0500
-
-voxtype (1.4.3-1) unstable; urgency=medium
-
-  * Stop Quickshell OSD from relaunching in a tight loop when Wayland is
-    unavailable (#1282).
-  * Fix macOS compilation (HotkeyEvent::TooShort and Linux-only window tests)
-    and VitePress docs build.
-
- -- Peter Jackson <pete@peteonrails.com>  Sat, 26 Dec 2026 20:45:00 -0500
-
-voxtype (1.4.2-1) unstable; urgency=medium
-
-  * Native voxasr support for GigaAM-v4 and Cohere Transcribe 2.0 / 2.0 Nano,
-    Intel Vulkan SIMD8 fix, Linux rtkit SIGKILL guard, voxtype learn,
-    per-app auto-submit, opt-in RemoteDesktop portal, fcitx5, and uinput
-    output drivers, per-recording --language, start-cue warmup, spoken
-    punctuation improvements, and macOS/OSD/Nix fixes.
-
- -- Peter Jackson <pete@peteonrails.com>  Sat, 26 Dec 2026 18:25:00 -0500
+ -- Peter Jackson <pete@peteonrails.com>  Tue, 29 Dec 2026 18:45:00 -0500
 
 voxtype (1.4.1-1) unstable; urgency=medium
 

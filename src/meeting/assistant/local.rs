@@ -50,7 +50,8 @@ pub fn generate(
     timeout: Duration,
     on_text: &mut dyn FnMut(&str),
 ) -> Result<String, AssistantError> {
-    let client = ureq::AgentBuilder::new()
+    let endpoint = format!("{}/api/generate", url.trim_end_matches('/'));
+    let client = crate::http::agent_builder_for_url(&endpoint)
         .timeout_connect(Duration::from_secs(5))
         .timeout(timeout)
         .build();
@@ -63,7 +64,6 @@ pub fn generate(
     if json {
         body["format"] = serde_json::json!("json");
     }
-    let endpoint = format!("{}/api/generate", url.trim_end_matches('/'));
     let response = client
         .post(&endpoint)
         .send_json(body)

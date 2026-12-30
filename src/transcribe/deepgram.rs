@@ -241,8 +241,10 @@ impl DeepgramTranscriber {
 
     fn request(&self) -> ureq::Request {
         let query = self.query(false);
-        ureq::post(self.rest_url.as_str())
+        crate::http::agent_builder_for_url(self.rest_url.as_str())
             .timeout(Duration::from_secs(self.config.timeout_secs))
+            .build()
+            .post(self.rest_url.as_str())
             .set("Authorization", &format!("Token {}", self.api_key))
             .set("Content-Type", "audio/wav")
             .query_pairs(query.iter().map(|(key, value)| (*key, value.as_str())))

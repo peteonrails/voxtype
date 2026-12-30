@@ -354,6 +354,9 @@ impl Config {
         if let Some(ref mut parakeet) = local.parakeet {
             parakeet.streaming = false;
         }
+        if let Some(ref mut gguf) = local.gguf {
+            gguf.streaming = false;
+        }
         if let Some(ref mut openvino) = local.openvino {
             openvino.streaming = false;
         }

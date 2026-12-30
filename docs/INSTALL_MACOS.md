@@ -1,6 +1,6 @@
 # Voxtype macOS Installation Guide
 
-Voxtype is a push-to-talk voice-to-text tool with fast, local speech recognition using Whisper or Parakeet, plus cloud engines.
+Voxtype is a push-to-talk voice-to-text tool with fast, local speech recognition using Parakeet or Whisper.
 
 > **Note:** macOS support is in beta. The binaries are currently unsigned, which requires a few extra steps during installation. Once we have signed and notarized binaries, this process will be simpler.
 
@@ -52,22 +52,12 @@ This is a one-time setup:
 ### Download a Speech Model
 
 ```bash
-# Small and fast
+# Recommended: Parakeet (fast, accurate)
+voxtype setup --download --model parakeet-tdt-0.6b-v3-int8
+
+# Or use Whisper
 voxtype setup --download --model base.en
-
-# Or larger and more accurate (Metal keeps it quick on Apple Silicon)
-voxtype setup --download --model large-v3-turbo
 ```
-
-### Available Engines
-
-The macOS build includes:
-
-- **Whisper**, which runs locally with Metal acceleration, or against a remote Whisper server (see `[whisper] mode` in [CONFIGURATION.md](CONFIGURATION.md)).
-- **Parakeet**, which runs locally via Voxtype's native GGUF engine.
-- **Cloud engines** (Soniox, Deepgram, xAI, AssemblyAI, ElevenLabs, and Voxtype Cloud).
-
-Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual, Cohere, the GGUF worker engine and OpenVINO are Linux-only for now. `voxtype setup onnx --enable` switches between Linux binary variants, so it does not apply on macOS.
 
 ## Usage
 
@@ -105,11 +95,14 @@ keep using it until you move the file to `~/.config/voxtype/`.
 
 ```toml
 # Transcription engine
-engine = "whisper"  # or "parakeet", "soniox", etc.
+engine = "parakeet"  # or "whisper"
 
 [hotkey]
 key = "RIGHTALT"     # Right Option key
 mode = "push_to_talk"  # or "toggle"
+
+[parakeet]
+model = "parakeet-tdt-0.6b-v3-int8"
 
 [whisper]
 model = "base.en"
@@ -146,16 +139,7 @@ This happens because the app is unsigned. Go to System Settings > Privacy & Secu
 ### Model not found
 
 ```bash
-voxtype setup --download --model base.en
-```
-
-### "engine unavailable" or "not compiled into this binary"
-
-The config names an engine the macOS build does not include, such as
-`moonshine` or `cohere`. Switch back to Whisper or Parakeet:
-
-```bash
-voxtype config set engine whisper
+voxtype setup --download --model parakeet-tdt-0.6b-v3-int8
 ```
 
 ### Daemon not starting
@@ -199,12 +183,8 @@ rm -rf ~/Library/Logs/voxtype
 ```bash
 git clone https://github.com/peteonrails/voxtype.git
 cd voxtype
-cargo build --release --features gpu-metal,native-engine
+cargo build --release
 ```
-
-This matches the release build: Whisper with Metal, Parakeet via the native
-GGUF engine, and the cloud engines. The ONNX and GGUF worker engine features
-are not part of the macOS release or its CI, and are untested on macOS.
 
 ## Getting Help
 

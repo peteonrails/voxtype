@@ -12,49 +12,174 @@ use crate::config::Config;
 use crate::setup::manifest::read_cached_manifest;
 use crate::setup::model;
 
-/// Every engine name that has a model catalog, in the order the TUI shows
-/// them.
-pub const CATALOG_ENGINES: &[&str] = &[
-    "whisper",
-    "parakeet",
-    "moonshine",
-    "sensevoice",
-    "paraformer",
-    "dolphin",
-    "omnilingual",
-    "cohere",
-    "gguf",
-    "openvino",
+/// Every active 2.0 engine name that has a downloadable model catalog.
+pub const CATALOG_ENGINES: &[&str] = &["whisper", "parakeet", "cohere", "gguf"];
+
+/// User-facing metadata for the unified 2.0 local speech backend.
+pub const LOCAL_BACKEND_ID: &str = "voxasr";
+pub const LOCAL_BACKEND_LABEL: &str = "VoxASR";
+pub const LOCAL_BACKEND_DESCRIPTION: &str = "Native GGUF speech runtime";
+
+/// Model family shown in Settings filters across all local VoxASR models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ModelFamily {
+    pub id: &'static str,
+    pub label: &'static str,
+}
+
+/// Curated display order for local model families in Settings pickers.
+pub const MODEL_FAMILIES: &[ModelFamily] = &[
+    ModelFamily {
+        id: "whisper",
+        label: "Whisper",
+    },
+    ModelFamily {
+        id: "parakeet",
+        label: "Parakeet",
+    },
+    ModelFamily {
+        id: "cohere",
+        label: "Cohere",
+    },
+    ModelFamily {
+        id: "nemotron",
+        label: "Nemotron",
+    },
+    ModelFamily {
+        id: "canary",
+        label: "Canary",
+    },
+    ModelFamily {
+        id: "moonshine",
+        label: "Moonshine",
+    },
+    ModelFamily {
+        id: "paraformer",
+        label: "Paraformer",
+    },
+    ModelFamily {
+        id: "sensevoice",
+        label: "SenseVoice",
+    },
+    ModelFamily {
+        id: "dolphin",
+        label: "Dolphin",
+    },
+    ModelFamily {
+        id: "omnilingual",
+        label: "Omnilingual",
+    },
+    ModelFamily {
+        id: "qwen3_asr",
+        label: "Qwen3-ASR",
+    },
+    ModelFamily {
+        id: "gigaam",
+        label: "GigaAM",
+    },
+    ModelFamily {
+        id: "kyutai",
+        label: "Kyutai",
+    },
+    ModelFamily {
+        id: "voxtral",
+        label: "Voxtral",
+    },
 ];
 
-/// Models voxtype knows how to download for `engine`.
+/// Classify any local model into its user-facing model family.
+pub fn model_family(engine: &str, model: &str) -> ModelFamily {
+    let lower = model.to_ascii_lowercase();
+    let find = |id: &str| {
+        MODEL_FAMILIES
+            .iter()
+            .copied()
+            .find(|f| f.id == id)
+            .expect("BUG: known family id must exist in MODEL_FAMILIES")
+    };
+    if lower.contains("nemotron") {
+        return find("nemotron");
+    }
+    if lower.contains("canary") {
+        return find("canary");
+    }
+    if lower.contains("moonshine") {
+        return find("moonshine");
+    }
+    if lower.contains("paraformer") {
+        return find("paraformer");
+    }
+    if lower.contains("sensevoice") {
+        return find("sensevoice");
+    }
+    if lower.contains("dolphin") {
+        return find("dolphin");
+    }
+    if lower.contains("omnilingual") {
+        return find("omnilingual");
+    }
+    if lower.contains("qwen3") {
+        return find("qwen3_asr");
+    }
+    if lower.contains("gigaam") {
+        return find("gigaam");
+    }
+    if lower.contains("kyutai") {
+        return find("kyutai");
+    }
+    if lower.contains("voxtral") {
+        return find("voxtral");
+    }
+    if lower.contains("parakeet") {
+        return find("parakeet");
+    }
+    if lower.contains("cohere") {
+        return find("cohere");
+    }
+    match engine {
+        "whisper" => find("whisper"),
+        "parakeet" => find("parakeet"),
+        "cohere" => find("cohere"),
+        "moonshine" => find("moonshine"),
+        "paraformer" => find("paraformer"),
+        "sensevoice" => find("sensevoice"),
+        "dolphin" => find("dolphin"),
+        "omnilingual" => find("omnilingual"),
+        _ if lower.contains("whisper") || lower.starts_with("ggml-") => find("whisper"),
+        _ => ModelFamily {
+            id: "gguf",
+            label: "Other GGUF",
+        },
+    }
+}
+
+/// Whether `engine` is a retired 1.x ONNX-only engine kept solely so 1.x
+/// configs deserialize cleanly and trigger migration.
+pub const fn is_retired_onnx_engine(engine: &str) -> bool {
+    matches!(
+        engine.as_bytes(),
+        b"moonshine" | b"sensevoice" | b"paraformer" | b"dolphin" | b"omnilingual"
+    )
+}
+
+/// Models voxtype 2.0 knows how to download for `engine`.
 pub fn model_catalog(engine: &str) -> Vec<&'static str> {
     match engine {
         "whisper" => model::valid_model_names(),
-        "parakeet" => {
-            let mut models = model::valid_parakeet_model_names();
-            models.extend(model::parakeet_gguf_models().iter().map(|entry| entry.name));
-            models
-        }
-        "moonshine" => model::valid_moonshine_model_names(),
-        "sensevoice" => model::valid_sensevoice_model_names(),
-        "paraformer" => vec!["paraformer-zh", "paraformer-en"],
-        "dolphin" => vec!["dolphin-base"],
-        "omnilingual" => vec!["omnilingual-300m"],
-        "cohere" => {
-            let mut models = vec![
-                "cohere-transcribe-q4f16",
-                "cohere-transcribe-q4",
-                "cohere-transcribe-int8",
-                "cohere-transcribe-fp16",
-            ];
-            models.extend(model::cohere_gguf_models().iter().map(|entry| entry.name));
-            models
-        }
-        "gguf" => model::handy_gguf_models()
+        "parakeet" => model::parakeet_gguf_models()
             .iter()
             .map(|entry| entry.name)
             .collect(),
+        "cohere" => model::cohere_gguf_models()
+            .iter()
+            .map(|entry| entry.name)
+            .collect(),
+        "gguf" => model::handy_gguf_models()
+            .iter()
+            .chain(model::voxtype_gguf_models())
+            .map(|entry| entry.name)
+            .collect(),
+        #[cfg(feature = "openvino-whisper")]
         "openvino" => model::valid_openvino_model_names(),
         _ => Vec::new(),
     }
@@ -76,16 +201,10 @@ pub fn supported_model_catalog(engine: &str) -> Vec<&'static str> {
 pub const fn default_model(engine: &str) -> &'static str {
     match engine.as_bytes() {
         b"whisper" => "base.en",
-        b"parakeet" if cfg!(feature = "parakeet-gguf") => "parakeet-ultra-Q8_0.gguf",
-        b"parakeet" => "parakeet-tdt-0.6b-v3",
-        b"moonshine" => "base",
-        b"sensevoice" => "sensevoice-small",
-        b"paraformer" => "paraformer-zh",
-        b"dolphin" => "dolphin-base",
-        b"omnilingual" => "omnilingual-300m",
-        b"cohere" if cfg!(feature = "cohere-gguf") => "cohere-transcribe-03-2026-Q4_K_M.gguf",
-        b"cohere" => "cohere-transcribe-q4f16",
+        b"parakeet" => "parakeet-ultra-Q8_0.gguf",
+        b"cohere" => "cohere-transcribe-03-2026-Q4_K_M.gguf",
         b"gguf" => "Qwen3-ASR-0.6B-Q8_0.gguf",
+        #[cfg(feature = "openvino-whisper")]
         b"openvino" => "base.en-int8",
         _ => "",
     }
@@ -206,10 +325,16 @@ pub(crate) fn model_health_in(models_dir: &Path, engine: &str, model: &str) -> M
     }
 
     if engine == "whisper" {
-        return match model::validate_download(&path, None, model::ContentCheck::Ggml) {
-            Ok(()) => ModelHealth::Present,
-            Err(e) => ModelHealth::Corrupt(vec![format!("{}: {}", display_name(&path), e)]),
-        };
+        if let Err(e) = model::validate_download(&path, None, model::ContentCheck::Ggml) {
+            return ModelHealth::Corrupt(vec![format!("{}: {}", display_name(&path), e)]);
+        }
+        if let Some(ftype) = crate::transcribe::native::deprecated_whisper_quant_ftype(&path) {
+            return ModelHealth::Corrupt(vec![format!(
+                "{}: uses deprecated 1.x weight type {ftype} (only F32, F16, and Q8_0 are supported in voxtype 2.0)",
+                display_name(&path)
+            )]);
+        }
+        return ModelHealth::Present;
     }
 
     if let Some(gguf) = model::find_gguf_model(model).filter(|gguf| gguf.engine == engine) {
@@ -372,7 +497,7 @@ pub fn resolve_model(name: &str) -> Option<ResolvedModel> {
             model: name.to_string(),
         });
     }
-    CATALOG_ENGINES
+    if let Some(resolved) = CATALOG_ENGINES
         .iter()
         .filter(|&&engine| engine != "whisper")
         .find_map(|&engine| {
@@ -384,6 +509,81 @@ pub fn resolve_model(name: &str) -> Option<ResolvedModel> {
                     model: entry.to_string(),
                 })
         })
+    {
+        return Some(resolved);
+    }
+
+    // Legacy 1.x model names are resolved after active 2.0 catalogs so 1.x
+    // profiles or `--model` references can still infer their engine.
+    for entry in model::valid_parakeet_model_names() {
+        if entry == name {
+            return Some(ResolvedModel {
+                engine: "parakeet",
+                model: entry.to_string(),
+            });
+        }
+    }
+    for entry in [
+        "cohere-transcribe-q4f16",
+        "cohere-transcribe-q4",
+        "cohere-transcribe-int8",
+        "cohere-transcribe-fp16",
+    ] {
+        if entry == name {
+            return Some(ResolvedModel {
+                engine: "cohere",
+                model: entry.to_string(),
+            });
+        }
+    }
+    for entry in model::valid_moonshine_model_names() {
+        if entry == name || model_dir_name("moonshine", entry) == name {
+            return Some(ResolvedModel {
+                engine: "moonshine",
+                model: entry.to_string(),
+            });
+        }
+    }
+    for entry in model::valid_sensevoice_model_names() {
+        if entry == name || model_dir_name("sensevoice", entry) == name {
+            return Some(ResolvedModel {
+                engine: "sensevoice",
+                model: entry.to_string(),
+            });
+        }
+    }
+    for entry in ["paraformer-en", "paraformer-zh", "en", "zh"] {
+        if entry == name {
+            return Some(ResolvedModel {
+                engine: "paraformer",
+                model: entry.to_string(),
+            });
+        }
+    }
+    if name == "dolphin-base" {
+        return Some(ResolvedModel {
+            engine: "dolphin",
+            model: "dolphin-base".to_string(),
+        });
+    }
+    for entry in ["omnilingual-300m", "omnilingual-large", "300m"] {
+        if entry == name {
+            return Some(ResolvedModel {
+                engine: "omnilingual",
+                model: entry.to_string(),
+            });
+        }
+    }
+    for entry in model::valid_openvino_model_names() {
+        if entry == name || model_dir_name("openvino", entry) == name {
+            return Some(ResolvedModel {
+                engine: "openvino",
+                model: entry.to_string(),
+            });
+        }
+    }
+
+    None
 }
 
 /// How the daemon serves a per-recording `--model` override.
@@ -699,12 +899,19 @@ mod tests {
     #[test]
     fn whisper_health_rests_on_the_ggml_header() {
         let tmp = tempfile::tempdir().unwrap();
+        let valid_ggml = [b"lmgg".as_slice(), &[0u8; 44]].concat();
         assert_eq!(
             model_health_in(tmp.path(), "whisper", "tiny"),
             ModelHealth::Missing
         );
 
-        std::fs::write(tmp.path().join("ggml-tiny.bin"), b"lmgg\x00\x01\x02\x03").unwrap();
+        std::fs::write(tmp.path().join("ggml-tiny.bin"), b"lmgg\x00\x01").unwrap();
+        assert!(matches!(
+            model_health_in(tmp.path(), "whisper", "tiny"),
+            ModelHealth::Corrupt(_)
+        ));
+
+        std::fs::write(tmp.path().join("ggml-tiny.bin"), &valid_ggml).unwrap();
         assert_eq!(
             model_health_in(tmp.path(), "whisper", "tiny"),
             ModelHealth::Present
@@ -809,7 +1016,11 @@ mod tests {
             other => panic!("expected unverifiable, got {:?}", other),
         }
 
-        std::fs::write(tmp.path().join("ggml-tiny.bin"), b"lmgg\x00\x01\x02\x03").unwrap();
+        std::fs::write(
+            tmp.path().join("ggml-tiny.bin"),
+            [b"lmgg".as_slice(), &[0u8; 44]].concat(),
+        )
+        .unwrap();
         match verify_model_in(tmp.path(), "whisper", "tiny") {
             ModelVerification::Unverifiable(why) => {
                 assert!(why.contains("without checksums"), "{}", why)
@@ -819,22 +1030,36 @@ mod tests {
     }
 
     #[test]
+    fn resolve_model_keeps_legacy_1x_profile_names_resolvable() {
+        assert_eq!(
+            resolve_model("parakeet-tdt-0.6b-v3-int8"),
+            Some(ResolvedModel {
+                engine: "parakeet",
+                model: "parakeet-tdt-0.6b-v3-int8".to_string(),
+            })
+        );
+        assert_eq!(
+            resolve_model("moonshine-base"),
+            Some(ResolvedModel {
+                engine: "moonshine",
+                model: "base".to_string(),
+            })
+        );
+        assert_eq!(
+            resolve_model("parakeet-ultra-Q8_0.gguf"),
+            Some(ResolvedModel {
+                engine: "parakeet",
+                model: "parakeet-ultra-Q8_0.gguf".to_string(),
+            })
+        );
+    }
+
+    #[test]
     fn fresh_engine_defaults_match_compiled_backends() {
-        for (engine, gguf_enabled, gguf, legacy) in [
-            (
-                "cohere",
-                cfg!(feature = "cohere-gguf"),
-                "cohere-transcribe-03-2026-Q4_K_M.gguf",
-                "cohere-transcribe-q4f16",
-            ),
-            (
-                "parakeet",
-                cfg!(feature = "parakeet-gguf"),
-                "parakeet-ultra-Q8_0.gguf",
-                "parakeet-tdt-0.6b-v3",
-            ),
+        for (engine, expected) in [
+            ("cohere", "cohere-transcribe-03-2026-Q4_K_M.gguf"),
+            ("parakeet", "parakeet-ultra-Q8_0.gguf"),
         ] {
-            let expected = if gguf_enabled { gguf } else { legacy };
             assert_eq!(default_model(engine), expected, "{engine}");
         }
     }
@@ -842,47 +1067,31 @@ mod tests {
     #[test]
     fn every_catalog_engine_has_models_and_a_default() {
         for engine in CATALOG_ENGINES {
+            let catalog = model_catalog(engine);
+            assert!(!catalog.is_empty(), "no catalog for '{}'", engine);
+            let default = default_model(engine);
+            assert!(!default.is_empty(), "no default model for '{}'", engine);
             assert!(
-                !model_catalog(engine).is_empty(),
-                "no catalog for '{}'",
-                engine
-            );
-            assert!(
-                !default_model(engine).is_empty(),
-                "no default model for '{}'",
+                catalog.contains(&default),
+                "default model '{}' for '{}' is not in its own catalog",
+                default,
                 engine
             );
         }
     }
 
-    /// SenseVoice is the one engine whose registry uses short names while its
-    /// config value is the directory name, so `default_model` deliberately
-    /// does not appear in `model_catalog`. Pinned here so nobody "fixes" the
-    /// mismatch by changing the default to a name the config field doesn't
-    /// take.
     #[test]
-    fn sensevoice_catalog_uses_short_names_while_the_default_is_a_dir_name() {
-        let catalog = model_catalog("sensevoice");
-        assert!(catalog.contains(&"small"), "got {:?}", catalog);
-        assert_eq!(default_model("sensevoice"), "sensevoice-small");
-        assert_eq!(
-            model::sensevoice_dir_name("small"),
-            Some("sensevoice-small"),
-            "the short name must still map to the default dir name"
-        );
-
-        // Every other catalog engine names its default directly.
-        for engine in CATALOG_ENGINES {
-            if *engine == "sensevoice" {
-                continue;
-            }
-            let default = default_model(engine);
-            assert!(
-                model_catalog(engine).contains(&default),
-                "default model '{}' for '{}' is not in its own catalog",
-                default,
-                engine
-            );
+    fn retired_onnx_engines_have_empty_catalogs_and_defaults() {
+        for engine in [
+            "moonshine",
+            "sensevoice",
+            "paraformer",
+            "dolphin",
+            "omnilingual",
+        ] {
+            assert!(is_retired_onnx_engine(engine));
+            assert!(model_catalog(engine).is_empty(), "{engine}");
+            assert_eq!(default_model(engine), "", "{engine}");
         }
     }
 
@@ -915,8 +1124,7 @@ mod tests {
         assert!(!model_installed_in(tmp.path(), "sensevoice", "medium"));
     }
 
-    /// The catalog covers every engine `config set engine` accepts, minus
-    /// cloud engines that have no downloadable model.
+    /// The catalog covers every active local engine `config set engine` accepts.
     #[test]
     fn catalog_covers_the_settable_engines() {
         for name in ENGINE_NAMES {
@@ -928,6 +1136,12 @@ mod tests {
             }
             // Cloud engines: settable, with nothing to download.
             if matches!(*name, "deepgram" | "xai" | "assemblyai") {
+                continue;
+            }
+            if is_retired_onnx_engine(name)
+                || (*name == "openvino" && !cfg!(feature = "openvino-whisper"))
+            {
+                assert!(model_catalog(name).is_empty(), "{name}");
                 continue;
             }
             assert!(
@@ -945,8 +1159,12 @@ mod tests {
     }
 
     fn install_whisper_model(models_dir: &Path, model: &str) {
-        // The ggml magic is what the cheap health check looks for.
-        std::fs::write(models_dir.join(format!("ggml-{model}.bin")), b"lmggweights").unwrap();
+        // A valid ggml header is at least 48 bytes.
+        std::fs::write(
+            models_dir.join(format!("ggml-{model}.bin")),
+            [b"lmgg".as_slice(), &[0u8; 44]].concat(),
+        )
+        .unwrap();
     }
 
     fn parakeet_config(model: &str) -> Config {
@@ -963,11 +1181,14 @@ mod tests {
             ("whisper", "large-v3-turbo")
         );
 
-        let parakeet = resolve_model("parakeet-tdt-0.6b-v2").unwrap();
+        let parakeet = resolve_model("parakeet-ultra-Q8_0.gguf").unwrap();
         assert_eq!(parakeet.engine, "parakeet");
 
-        let cohere = resolve_model("cohere-transcribe-q4").unwrap();
+        let cohere = resolve_model("cohere-transcribe-03-2026-Q4_K_M.gguf").unwrap();
         assert_eq!(cohere.engine, "cohere");
+
+        let gguf = resolve_model("moonshine-base-Q8_0.gguf").unwrap();
+        assert_eq!(gguf.engine, "gguf");
 
         // A Whisper model file given by path.
         assert_eq!(
@@ -981,13 +1202,11 @@ mod tests {
 
     #[test]
     fn whisper_wins_short_name_collisions() {
-        // `base` is both a Whisper and a Moonshine name; Whisper wins, and the
-        // directory form reaches Moonshine with its config value.
         assert_eq!(resolve_model("base").unwrap().engine, "whisper");
-        let moonshine = resolve_model("moonshine-base").unwrap();
+        let moonshine = resolve_model("moonshine-base-Q8_0.gguf").unwrap();
         assert_eq!(
             (moonshine.engine, moonshine.model.as_str()),
-            ("moonshine", "base")
+            ("gguf", "moonshine-base-Q8_0.gguf")
         );
     }
 
@@ -1033,15 +1252,15 @@ mod tests {
     #[test]
     fn overriding_with_the_active_model_needs_nothing_new() {
         let tmp = tempfile::tempdir().unwrap();
-        install_onnx_model(
-            tmp.path(),
-            "parakeet",
-            "parakeet-tdt-0.6b-v2",
-            &[("encoder-model.onnx", b"e"), ("vocab.txt", b"v")],
-        );
-        let config = parakeet_config("parakeet-tdt-0.6b-v2");
+        let gguf = "parakeet-tdt-0.6b-v3-Q8_0.gguf";
+        let size = crate::setup::model::find_gguf_model(gguf).unwrap().size;
+        let file = std::fs::File::create(tmp.path().join(gguf)).unwrap();
+        file.set_len(size).unwrap();
+        use std::io::Write;
+        (&file).write_all(b"GGUF").unwrap();
+        let config = parakeet_config(gguf);
         assert_eq!(
-            override_route_in(tmp.path(), &config, "parakeet-tdt-0.6b-v2"),
+            override_route_in(tmp.path(), &config, gguf),
             Ok(OverrideRoute::Active)
         );
     }
@@ -1049,7 +1268,7 @@ mod tests {
     #[test]
     fn unusable_overrides_fail_with_a_remedy() {
         let tmp = tempfile::tempdir().unwrap();
-        let config = parakeet_config("parakeet-tdt-0.6b-v2");
+        let config = parakeet_config("parakeet-ultra-Q8_0.gguf");
 
         let unknown = override_route_in(tmp.path(), &config, "no-such-model").unwrap_err();
         assert!(
@@ -1058,10 +1277,11 @@ mod tests {
         );
         assert!(unknown.contains("voxtype info models"), "{unknown}");
 
-        let missing = override_route_in(tmp.path(), &config, "moonshine-base").unwrap_err();
+        let missing =
+            override_route_in(tmp.path(), &config, "moonshine-base-Q8_0.gguf").unwrap_err();
         assert!(missing.contains("not downloaded"), "{missing}");
         assert!(
-            missing.contains("voxtype setup --download --model moonshine-base"),
+            missing.contains("voxtype setup --download --model moonshine-base-Q8_0.gguf"),
             "{missing}"
         );
     }
@@ -1223,5 +1443,18 @@ mod tests {
         assert!(language_override_config(&parakeet, None, "en")
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn every_catalog_model_maps_to_a_curated_family() {
+        for engine in CATALOG_ENGINES {
+            for name in model_catalog(engine) {
+                let family = model_family(engine, name);
+                assert!(
+                    MODEL_FAMILIES.contains(&family),
+                    "{engine}/{name} fell back to {family:?}"
+                );
+            }
+        }
     }
 }

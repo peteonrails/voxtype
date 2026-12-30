@@ -175,7 +175,9 @@ Rectangle {
       }
       out.push({ k: "Automatic edits:", v: diff.join("\n"), mono: true })
     }
-    out.push({ k: "Engine:", v: joined([entry.engine, entry.model, entry.variant, entry.backend, entry.language]), mono: false })
+    var backend = entry.backend ? String(entry.backend) : ""
+    var variant = backend === "" ? entry.variant : ""
+    out.push({ k: "Engine:", v: joined([entry.engine, entry.model, variant, backend, entry.language]), mono: false })
     var timing = joined([
       seconds(entry.audio_ms) === "" ? "" : seconds(entry.audio_ms) + " of audio",
       entry.transcribe_ms === undefined || entry.transcribe_ms === null ? "" : entry.transcribe_ms + " ms to transcribe",

@@ -48,6 +48,7 @@ Item {
   signal schemaLoaded(var schema)
   signal schemaFailed(string message)
   signal modelsLoaded(var engines)
+  signal modelCatalogLoaded(var catalog)
   signal enginesLoaded(var list)
   signal devicesLoaded(var devices)
   signal stylesLoaded(var styles)
@@ -397,6 +398,7 @@ Item {
           var parsed = JSON.parse(modelsProc.out)
           if (parsed && typeof parsed === "object" && parsed.engines) {
             root.modelsLoaded(parsed.engines)
+            root.modelCatalogLoaded(parsed)
             delivered = true
           }
         } catch (e) {
@@ -942,6 +944,7 @@ Item {
   // of downloadFinished: the switch and restart it does afterwards are not a
   // plain download, and its errors belong to the offer, not to a model row.
   property string upgradeOfferId: ""
+  property string upgradeProfile: ""
   readonly property bool upgrading: upgradeOfferId !== ""
 
   // The first-run page's "Download a model" runs `setup first-run
@@ -950,6 +953,7 @@ Item {
   // through firstRunFinished: like an upgrade's accept, it does more than a
   // plain download.
   property bool firstRunDownload: false
+  property string firstRunLanguage: ""
   signal firstRunFinished(bool ok, string message)
 
   // Negative until the child reports a percentage. A build whose `setup
@@ -981,7 +985,9 @@ Item {
   function startDownload(name, argument, engine) {
     if (root.downloading || downloadProc.running) return
     root.upgradeOfferId = ""
+    root.upgradeProfile = ""
     root.firstRunDownload = false
+    root.firstRunLanguage = ""
     root.downloadModel = String(name)
     root.downloadArgument = argument ? String(argument) : String(name)
     root.downloadEngine = engine ? String(engine) : ""
@@ -1000,6 +1006,26 @@ Item {
   function startUpgrade(offerId, model) {
     if (root.downloading || downloadProc.running || migrateProc.running) return
     root.firstRunDownload = false
+    root.firstRunLanguage = ""
+    root.upgradeProfile = ""
+    root.upgradeOfferId = String(offerId)
+    root.downloadModel = String(model || offerId)
+    root.downloadArgument = ""
+    root.downloadEngine = ""
+    root.downloadPct = -1
+    root.downloadFile = ""
+    root.downloadError = ""
+    root.downloadStderr = ""
+    root.downloadCancelling = false
+    root.downloadJsonMode = true
+    root.launchDownload(root.downloadModel)
+  }
+
+  function startProfileUpgrade(profile, offerId, model) {
+    if (root.downloading || downloadProc.running || migrateProc.running) return
+    root.firstRunDownload = false
+    root.firstRunLanguage = ""
+    root.upgradeProfile = String(profile)
     root.upgradeOfferId = String(offerId)
     root.downloadModel = String(model || offerId)
     root.downloadArgument = ""
@@ -1014,10 +1040,12 @@ Item {
   }
 
   // `model` only labels the busy slot: the CLI picks the recommended model.
-  function startFirstRunDownload(model) {
+  function startFirstRunDownload(model, language) {
     if (root.downloading || downloadProc.running) return
     root.upgradeOfferId = ""
+    root.upgradeProfile = ""
     root.firstRunDownload = true
+    root.firstRunLanguage = language ? String(language) : ""
     root.downloadModel = String(model || "recommended")
     root.downloadArgument = ""
     root.downloadEngine = ""
@@ -1031,11 +1059,23 @@ Item {
   }
 
   function launchDownload(name) {
-    var args = root.upgrading
-      ? [root.bin, "setup", "migrate", "--accept", root.upgradeOfferId, "--yes"]
-      : root.firstRunDownload
-        ? [root.bin, "setup", "first-run", "--download"]
-        : [root.bin, "setup", "--download", "--no-post-install", "--model", root.downloadArgument]
+    var args
+    if (root.upgrading) {
+      args = [root.bin, "setup", "migrate"]
+      if (root.upgradeProfile !== "") {
+        args.push("--profile")
+        args.push(root.upgradeProfile)
+      }
+      args.push("--accept", root.upgradeOfferId, "--yes")
+    } else if (root.firstRunDownload) {
+      args = [root.bin, "setup", "first-run"]
+      if (root.firstRunLanguage !== "") {
+        args.push("--language", root.firstRunLanguage)
+      }
+      args.push("--download")
+    } else {
+      args = [root.bin, "setup", "--download", "--no-post-install", "--model", root.downloadArgument]
+    }
     if (root.downloadJsonMode) {
       args.push("--progress-format")
       args.push("json")
@@ -1098,7 +1138,9 @@ Item {
       var message = "Could not run " + root.bin
       root.downloadModel = ""
       root.upgradeOfferId = ""
+      root.upgradeProfile = ""
       root.firstRunDownload = false
+      root.firstRunLanguage = ""
       root.downloadPct = -1
       root.downloadFile = ""
       root.downloadError = ""
@@ -1140,7 +1182,9 @@ Item {
 
       root.downloadModel = ""
       root.upgradeOfferId = ""
+      root.upgradeProfile = ""
       root.firstRunDownload = false
+      root.firstRunLanguage = ""
       root.downloadPct = -1
       root.downloadFile = ""
       root.downloadError = ""
@@ -1190,10 +1234,12 @@ Item {
   signal upgradeLoaded(var status)
   signal declineFinished(bool ok, string message)
   signal cleanupFinished(bool ok, string message)
+  signal binaryCleanupFinished(bool ok, string message, var result)
 
   property bool pendingUpgrade: false
   readonly property bool declining: migrateProc.running && migrateProc.action === "decline"
   readonly property bool cleaningUp: migrateProc.running && migrateProc.action === "cleanup"
+  readonly property bool cleaningUpBinaries: migrateProc.running && migrateProc.action === "cleanup-binaries"
 
   function fetchUpgrade() {
     if (upgradeProc.running) {
@@ -1241,12 +1287,17 @@ Item {
   }
 
   function cleanupUpgrade() {
-    root.runMigrate("cleanup", [root.bin, "setup", "migrate", "--cleanup"])
+    root.runMigrate("cleanup", [root.bin, "setup", "migrate", "--cleanup", "--yes"])
+  }
+
+  function cleanupBinaries() {
+    root.runMigrate("cleanup-binaries", [root.bin, "setup", "migrate", "--cleanup-binaries", "--yes", "--elevate", "--json"])
   }
 
   function runMigrate(action, args) {
     if (migrateProc.running || root.downloading) return
     migrateProc.action = action
+    migrateProc.out = ""
     migrateProc.err = ""
     migrateProc.launch(args)
   }
@@ -1254,12 +1305,18 @@ Item {
   CliProcess {
     id: migrateProc
     property string action: ""
+    property string out: ""
     property string err: ""
     onFailedToStart: {
       var message = "Could not run " + root.bin
       if (migrateProc.action === "decline") root.declineFinished(false, message)
+      else if (migrateProc.action === "cleanup-binaries") root.binaryCleanupFinished(false, message, null)
       else root.cleanupFinished(false, message)
       root.cliUnavailable(root.bin)
+    }
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: migrateProc.out = String(text || "")
     }
     stderr: SplitParser {
       onRead: function(line) {
@@ -1272,6 +1329,11 @@ Item {
       var message = exitCode === 0 ? ""
         : (migrateProc.err || ("voxtype setup migrate --" + action + " exited " + exitCode))
       if (action === "decline") root.declineFinished(exitCode === 0, message)
+      else if (action === "cleanup-binaries") {
+        var parsed = null
+        try { parsed = JSON.parse(migrateProc.out) } catch (e) { parsed = null }
+        root.binaryCleanupFinished(exitCode === 0, message, parsed)
+      }
       else root.cleanupFinished(exitCode === 0, message)
     }
   }
@@ -1726,11 +1788,147 @@ Item {
   // "nothing to choose": the page never shows.
 
   signal firstRunLoaded(var status)
+  signal recommendLoaded(var info)
 
-  function fetchFirstRun() {
+  function fetchFirstRun(language) {
     if (firstRunProc.running) return
     firstRunProc.out = ""
-    firstRunProc.launch([root.bin, "setup", "first-run", "--json"])
+    var args = [root.bin, "setup", "first-run"]
+    if (language && String(language) !== "") args.push("--language", String(language))
+    args.push("--json")
+    firstRunProc.launch(args)
+  }
+
+  function fetchRecommend(language) {
+    if (recommendProc.running) return
+    recommendProc.out = ""
+    var args = [root.bin, "info", "recommend"]
+    if (language && String(language) !== "") args.push("--language", String(language))
+    args.push("--json")
+    recommendProc.launch(args)
+  }
+
+  CliProcess {
+    id: recommendProc
+    property string out: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: recommendProc.out = String(text || "")
+    }
+    onExited: function(exitCode) {
+      var parsed = null
+      if (exitCode === 0) {
+        try { parsed = JSON.parse(recommendProc.out) } catch (e) { parsed = null }
+      }
+      root.recommendLoaded(parsed && typeof parsed === "object" ? parsed : null)
+    }
+    onFailedToStart: root.recommendLoaded(null)
+  }
+
+  // ------------------------------------------------------------ configuration advisor
+
+  signal adviseLoaded(var report)
+  signal advisePreviewLoaded(string id, var preview)
+  signal adviseActionFinished(string action, bool ok, string message, var result)
+
+  function fetchAdvise() {
+    if (adviseProc.running) return
+    adviseProc.out = ""
+    adviseProc.launch([root.bin, "advise", "--json"])
+  }
+
+  CliProcess {
+    id: adviseProc
+    property string out: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: adviseProc.out = String(text || "")
+    }
+    onExited: function(exitCode) {
+      var parsed = null
+      if (exitCode === 0) {
+        try { parsed = JSON.parse(adviseProc.out) } catch (e) { parsed = null }
+      }
+      root.adviseLoaded(parsed && typeof parsed === "object" && parsed.suggestions ? parsed : null)
+    }
+    onFailedToStart: root.adviseLoaded(null)
+  }
+
+  function reviewSuggestion(id) {
+    if (adviseActionProc.running) return
+    adviseActionProc.action = "review:" + id
+    adviseActionProc.suggestionId = String(id)
+    adviseActionProc.out = ""
+    adviseActionProc.err = ""
+    adviseActionProc.launch([root.bin, "advise", "review", String(id), "--json"])
+  }
+
+  function applySuggestion(id) {
+    if (adviseActionProc.running) return
+    adviseActionProc.action = "apply:" + id
+    adviseActionProc.suggestionId = String(id)
+    adviseActionProc.out = ""
+    adviseActionProc.err = ""
+    adviseActionProc.launch([root.bin, "advise", "apply", String(id), "--yes", "--json"])
+  }
+
+  function dismissSuggestion(id, snoozeDays) {
+    if (adviseActionProc.running) return
+    adviseActionProc.action = "dismiss:" + id
+    adviseActionProc.suggestionId = String(id)
+    adviseActionProc.out = ""
+    adviseActionProc.err = ""
+    var args = [root.bin, "advise", "dismiss", String(id)]
+    if (snoozeDays > 0) args.push("--snooze-days", String(snoozeDays))
+    args.push("--json")
+    adviseActionProc.launch(args)
+  }
+
+  function undoSuggestion() {
+    if (adviseActionProc.running) return
+    adviseActionProc.action = "undo"
+    adviseActionProc.suggestionId = ""
+    adviseActionProc.out = ""
+    adviseActionProc.err = ""
+    adviseActionProc.launch([root.bin, "advise", "undo", "--json"])
+  }
+
+  function runBenchmark() {
+    if (adviseActionProc.running) return
+    adviseActionProc.action = "benchmark"
+    adviseActionProc.suggestionId = ""
+    adviseActionProc.out = ""
+    adviseActionProc.err = ""
+    adviseActionProc.launch([root.bin, "advise", "benchmark", "--consent", "--json"])
+  }
+
+  CliProcess {
+    id: adviseActionProc
+    property string action: ""
+    property string suggestionId: ""
+    property string out: ""
+    property string err: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: adviseActionProc.out = String(text || "")
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: adviseActionProc.err = String(text || "").trim()
+    }
+    onFailedToStart: root.adviseActionFinished(adviseActionProc.action, false, "Could not run " + root.bin, null)
+    onExited: function(exitCode) {
+      var parsed = null
+      try { parsed = JSON.parse(adviseActionProc.out) } catch (e) { parsed = null }
+      if (adviseActionProc.action.indexOf("review:") === 0) {
+        if (exitCode === 0 && parsed) root.advisePreviewLoaded(adviseActionProc.suggestionId, parsed)
+        root.adviseActionFinished(adviseActionProc.action, exitCode === 0,
+          exitCode === 0 ? "" : (adviseActionProc.err || "Preview failed"), parsed)
+        return
+      }
+      root.adviseActionFinished(adviseActionProc.action, exitCode === 0,
+        exitCode === 0 ? "" : (adviseActionProc.err || "Advisor action failed"), parsed)
+    }
   }
 
   CliProcess {
@@ -1995,7 +2193,7 @@ Item {
         root.keyRemoved(keyRemoveProc.target, true, "Key removed.")
         root.fetchKeyStatus()
         root.fetchEngines()
-        root.fetchPresets()
+        root.fetchSchema()
         root.fetchStatus()
       } else {
         root.keyRemoved(keyRemoveProc.target, false, keyRemoveProc.err || ("voxtype keys remove exited " + exitCode))
@@ -2132,6 +2330,10 @@ Item {
 
   function openTui() {
     launchInTerminal(quote(root.bin) + " configure")
+  }
+
+  function runCalibrateInTerminal() {
+    launchInTerminal(quote(root.bin) + " setup calibrate")
   }
 
   // Omarchy's installer is omarchy-install-dictation-voxtype. The older name is

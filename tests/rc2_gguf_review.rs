@@ -38,7 +38,6 @@ fn curated_runtime_overrides_seed_architecture_and_compatible_language() {
     .is_ok());
 }
 
-#[cfg(feature = "gguf")]
 #[test]
 fn cli_can_inspect_and_repair_invalid_saved_gguf_selection() {
     use std::process::Command;

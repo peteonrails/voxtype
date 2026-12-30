@@ -128,7 +128,7 @@ pub fn run_worker(config: &WhisperConfig) -> anyhow::Result<()> {
     eprintln!("[worker] Loading model: {}", config.model);
     let load_start = std::time::Instant::now();
 
-    let transcriber = match super::whisper::WhisperTranscriber::new(config) {
+    let transcriber = match super::local_whisper(config, None) {
         Ok(t) => t,
         Err(e) => {
             // Write error and exit - parent will see no READY signal
@@ -148,7 +148,11 @@ pub fn run_worker(config: &WhisperConfig) -> anyhow::Result<()> {
         load_start.elapsed().as_secs_f32()
     );
 
-    run_loaded_worker(&transcriber, &mut io::stdin().lock(), &mut stdout_lock)
+    run_loaded_worker(
+        transcriber.as_ref(),
+        &mut io::stdin().lock(),
+        &mut stdout_lock,
+    )
 }
 
 /// Loaded-engine protocol with injectable private IO for regression tests.

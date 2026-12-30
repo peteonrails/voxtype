@@ -1,0 +1,58 @@
+# Changelog
+
+All notable changes to Voxtype are documented in this file.
+
+## [2.0.0] - 2026-12-29
+
+### Architecture and packaging
+
+- Ship one unified Linux binary per architecture (`voxtype-2.0.0-linux-x86_64`, `voxtype-2.0.0-linux-aarch64`) backed by `voxasr`, plus single-binary AppImage packages for Fedora Silverblue, Bazzite, and other atomic Linux desktops (`#178`).
+- Ship per-architecture `.deb` (`voxtype_2.0.0-1_amd64.deb`, `voxtype_2.0.0-1_arm64.deb`) and cross-distro `.rpm` (`voxtype-2.0.0-1.x86_64.rpm`, `voxtype-2.0.0-1.aarch64.rpm`) packages using ELF soname dependencies (`libasound.so.2()(64bit)`) and weak `Recommends` so the RPM installs cleanly on Fedora, openSUSE, AlmaLinux/RHEL, and ALT Linux (`#1301`).
+- Cap the unified Linux binary at `GLIBC_2.34` (Ubuntu 22.04+, Debian 12+, AlmaLinux/RHEL 9+, openSUSE, Fedora) with runtime `dlopen` Vulkan (`#1019`, `#928`).
+- Publish NixOS binary cache closures at `https://voxtype.cachix.org` (`#753`) and Homebrew Linux/macOS CLI formulas via `peteonrails/homebrew-voxtype` (`#177`).
+- Install Arch/Omarchy AUR packages to `/usr/lib/voxtype/voxtype` with an atomic `/usr/bin/voxtype` symlink in `post_upgrade` so 1.x upgrades never hit a `pacman` file conflict.
+- Drop the 1.x multi-variant binary matrix (`baseline`, `avx2`, `avx512`, `vulkan`, `onnx-avx2`, `onnx-avx512`, `onnx-cuda-12`, `onnx-cuda-13`, `onnx-migraphx`), the CPUID wrapper script, ONNX Runtime companion libraries, and the separate `voxtype-gguf-worker` helper process.
+- Auto-detect hardware acceleration at startup: runtime-dispatched CPU SIMD (AVX-512, AVX2, ARM64 NEON / `FEAT_DotProd` / `FEAT_I8MM`), `dlopen` Vulkan GPU across AMD, NVIDIA, and Intel on both `x86_64` and `aarch64`, and Hexagon NPU detection on Snapdragon X.
+- Detect and guide cleanup of leftover 1.x multi-binary/shim/systemd overrides (`voxtype doctor`, `voxtype setup migrate --cleanup-binaries`) without touching companion binaries (`voxtype-osd*`, `voxtype-audio-bridge`, `voxtype-meetings-gtk4`).
+- Detect retired 1.x ONNX/OpenVINO models and unsupported exotic ggml weight types across top-level config, `[dictation] local_engine`, `[profiles.*]`, and `models_dir`, offering deterministic GGUF migration (`voxtype setup migrate`) without auto-deleting existing model files on disk.
+
+### Native GGUF engines and audio pipeline (`voxasr`)
+
+- Add NVIDIA Canary-1B-v2 (25 European languages with speech translation), Qwen3-ASR, Voxtral Mini, and Kyutai STT.
+- Port Paraformer, Moonshine, Omnilingual, and Dolphin to native in-process GGUF via `voxasr`, alongside Whisper, Parakeet (TDT, Ultra, Nemotron streaming), Cohere v1/v2, SenseVoice, and GigaAM v3/v4.
+- Restore native support for all standard 1.x Whisper ggml quantizations (`BF16`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `Q8_0`, `F16`, `F32`) and quantized model aliases (e.g. `base.en-q5_0`, `large-v3-turbo-q4_0`).
+- Add read-only `mmap` CPU panel caching (`VXPC0001`) for ~2 ms cold CPU model loads in `--oneshot` mode, native `Q5_K` across CPU and Vulkan, 12-row AVX-512 / 4-row AVX2 K-quant GEMM with vectorized activation quantization, and 3.5x faster Cohere v2 CPU decoding.
+- Wire NVIDIA Nemotron-3-Diarization (8 speakers, 10 ms offline + streaming, CPU + Vulkan) into meeting mode alongside Sortformer (`[meeting.diarization] remote = "nemotron3"`), scaling slot overflow notices and `CrowdPolicy` thresholds to the model's speaker capacity.
+- Run Sortformer / Nemotron-3 + ECAPA speaker diarization, GTCRN speech denoising, XLM-R punctuation restoration, and Silero VAD natively in-process.
+- Include `voxasr-quantize` support from `voxasr`.
+
+### Voxtype Cloud
+
+- Add canonical Voxtype Cloud plan lineup: Free / Early Tester (available now, 160 min/mo, 60 min/day, no account via `voxtype cloud trial`), Voxtype Cloud Pro (coming soon), and Voxtype Enterprise (coming soon).
+- Add `voxtype cloud plans` (with `--json`) and surface the plan lineup in `voxtype cloud status`, `voxtype cloud --help`, the TUI Cloud page, and `docs/VOXTYPE_CLOUD.md`.
+- Allow entering an issued Voxtype Cloud early-tester license key directly from the TUI via stdin.
+
+### Dictation, output, and UX
+
+- Add zero-daemon one-shot dictation via `voxtype --oneshot record start|stop|toggle|cancel` / `voxtype --oneshot status` (and `voxtype dictate`) with 0 MB idle RAM, crash-safe `flock()` locking (`dictate.lock`), FIFO spoken-order delivery (`dictate.turn`), concurrent mic capture and model loading, and an adaptive quiet-mic speech gate (`-68 dBFS`..`-50 dBFS` 10th-percentile floor) with 90th-percentile trailing-silence trimming to prevent ending hallucinations.
+- Make `voxtype transcribe` pipeable from stdin (`-`) with WAV auto-detection, `--raw` for 16 kHz mono s16le PCM, overlapped model loading, `--plain`, and `--output`.
+- Port ELECTRA int8 disfluency cleanup (`cleanup.bin`) natively into pure Rust with `u8 × i8` VNNI/AVX2 GEMM (~3.3 ms for 15 words), supporting both `DCL1` (English-only) and multilingual `DCL2` (14 languages, CJK spacing preservation, multi-script terminators) auto-detected alongside LARD under `text.lard_disfluency` / `text.lard_model_path`.
+- Add auto-English detection (`is_english_text` + ASR detected language) so `language = "auto"` safely applies English ITN and `DCL1` cleanup on English utterances without corrupting other languages.
+- Strengthen `[vocabulary]` matching with doubled-letter squashing, confusion-weighted phonetic edit distance, and 1–3 word span matching.
+- Add Configuration Advisor (`voxtype advise`, `review`, `apply`, `dismiss`, `undo`, `benchmark`) and surface Health recommendations in `voxtype configure` and graphical settings.
+- Add language-first hardware-matched model recommendations (`voxtype info recommend --language <lang>`, `voxtype setup first-run --language <lang>`).
+- Add Guided Voice Calibration (`voxtype setup calibrate`) to benchmark installed local models on your own microphone and voice.
+- Add `[cohere] transcript_mode` (`"clean"` or `"verbatim"`) for Cohere 2.0 disfluency control.
+- Add KDE Wayland `kwin-type` typing driver support, validated `output.driver_order` configuration, and `voxtype doctor` KDE Wayland diagnostics.
+- Add unified `[vocabulary]` (`terms`, `terms_file`, `VOXTYPE_VOCABULARY`) feeding all engines and profiles.
+- Add opt-in clipboard-free Linux `uinput`, `fcitx5`, and XDG Desktop Portal (`RemoteDesktop`) typing drivers, plus per-app auto-submit rules and non-ASCII paste fallback when keyboard typing fails.
+- Add `voxtype learn` to grow `[text] replacements` from edited dictations, `text.strip_model_punctuation`, and `[text]` processing on Parakeet streaming output.
+- Pace streaming revision backspaces with `type_delay_ms`, commit sliding-window streaming sentences on pause, and skip `max_duration` timeout for streaming sessions.
+- Add `record start/toggle --language` and hotkey modifier language picking, plus `min_hold_ms` and keyboard reopening on device change.
+- Gate recording-start cues and notifications on audio device warm-up.
+- Add `whisper.gpu_required` to refuse silent CPU fallback when requested.
+- Draw the macOS menu bar icon with SF Symbols instead of emoji.
+- Apply meeting energy gate to raw mic chunks before GTCRN and check soundcheck levels across events.
+- Pass `[inference]` settings through `ModelManager` and `RemoteFallbackTranscriber` so `device = "cpu"` is honored across daemon cached, on-demand, and fallback paths (`#1297`).
+- Use embedded PNG `icon_data` for Linux tray menu icons so hosts without a Qt platform theme render crisp icons instead of checkerboards (`#1281`).
+- Add Nix consumer overlay to build against downstream nixpkgs and list installed models across all local ASR engines.

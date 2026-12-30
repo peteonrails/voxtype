@@ -30,28 +30,29 @@ This guide covers installing Voxtype on Linux and macOS.
 - **macOS:** Apple Silicon (arm64), macOS 13 Ventura or later.
 - Architectures: x86_64 (x86-64-v2 or newer) and aarch64 on Linux; arm64 on macOS.
 
-### CPU (prebuilt Linux binaries)
+### CPU and architecture (prebuilt Linux binaries)
 
-The minimum for every prebuilt x86_64 binary is **x86-64-v2**: SSE4.2, POPCNT, SSSE3 and CMPXCHG16B. That means Intel Nehalem (2008) or newer, or AMD Bulldozer (2011) or newer. Intel Core 2 and older, and AMD CPUs before Bulldozer, are below this floor and no prebuilt binary runs on them, the OSD and audio bridge included.
+Voxtype 2.0 ships one unified Linux binary per architecture backed by `voxasr`:
 
-| Binaries | Built for | Runs on |
-|----------|-----------|---------|
-| `baseline` daemon, OSD (`voxtype-osd*`), GTK4 settings & meetings window, audio bridge | x86-64-v2 | Nehalem / Bulldozer and newer |
-| `avx2`, `vulkan`, `onnx-avx2` and the GPU ONNX variants | Haswell (AVX2, FMA, BMI1/2) | Intel Haswell (2013) and newer, AMD Excavator (2015), any Ryzen or EPYC |
-| `avx512`, `onnx-avx512` | AVX-512 | CPUs with AVX-512F |
+- `voxtype-2.0.0-linux-x86_64` (requires **x86-64-v2**: SSE4.2, POPCNT, SSSE3, CMPXCHG16B - Intel Nehalem 2008+ or AMD Bulldozer 2011+ and newer)
+- `voxtype-2.0.0-linux-aarch64` (ARM64 / Snapdragon X / Raspberry Pi 4 and 5 / Ampere / Graviton)
 
-Packages pick the right daemon variant for your CPU. On a CPU with SSE4.2 but no AVX2 (Ivy Bridge, Sandy Bridge, early Atom), that is the `baseline` build. Below x86-64-v2, [build from source](#build-from-source) with `-C target-cpu=native`. Voxtype installs a SIGILL handler at startup that prints which case you hit instead of a raw "Illegal instruction" crash.
+CPU SIMD kernels (AVX-512, AVX2, ARM64 NEON / `FEAT_DotProd` / `FEAT_I8MM`) and Vulkan GPU (`libvulkan` via `dlopen`) are detected at runtime. Hexagon NPU is detected automatically on Snapdragon X laptops. No separate `avx2`, `avx512`, `vulkan`, `onnx-cuda`, or `onnx-migraphx` binary variants are needed. Below x86-64-v2, [build from source](#build-from-source) with `-C target-cpu=native`. Voxtype installs a SIGILL handler at startup that prints which case you hit instead of a raw "Illegal instruction" crash.
 
-### glibc (Linux .deb and .rpm)
+### glibc (Linux prebuilt binaries, .deb, and .rpm)
 
-| Distro | Minimum version | glibc |
-|--------|----------------|-------|
-| Ubuntu | 24.04 (Noble) | 2.39 |
-| Debian | Trixie (13) | 2.41 |
-| Fedora | 40 | 2.39 |
+The unified `voxtype` binary (including runtime CPU SIMD and `dlopen` Vulkan GPU acceleration) requires **glibc 2.34+**:
+
+| Distro | Minimum version (core `voxtype`) | glibc |
+|--------|----------------------------------|-------|
+| Ubuntu | 22.04 (Jammy) | 2.35 |
+| Debian | Bookworm (12) | 2.36 |
+| Fedora | 39 | 2.38 |
+| AlmaLinux / RHEL | 9 | 2.34 |
+| openSUSE | Leap 16.0 / Tumbleweed | 2.38+ |
 | Arch Linux | Rolling | 2.40+ |
 
-Older distros (Ubuntu 22.04, Debian Bookworm, Fedora 39) can [build from source](#build-from-source) instead.
+Optional GTK4 companion binaries (`voxtype-osd-gtk4`, `voxtype-meetings-gtk4`) require glibc 2.39+ and GTK 4.14+ (Ubuntu 24.04+, Debian 13+, Fedora 40+, openSUSE Tumbleweed). On older distros you can run core `voxtype` natively or [build from source](#build-from-source).
 
 ### Runtime dependencies
 
@@ -60,6 +61,7 @@ Older distros (Ubuntu 22.04, Debian Bookworm, Fedora 39) can [build from source]
 | PipeWire (with `pipewire-alsa`) or PulseAudio | Yes | Audio capture |
 | `input` group membership | No (only for the built-in evdev hotkey) | Lets voxtype read the keyboard itself. It lets every program read every keystroke, so prefer compositor keybindings ([trade-off](USER_MANUAL.md#the-input-group-trade-off)) |
 | `wtype` | Recommended (Wayland) | Best Unicode/CJK typing support |
+| `kwin-type` / `kwtype` | Optional (KDE Plasma Wayland) | Native KWin typing via `driver_order` (no uinput needed) |
 | `dotool` | Recommended (KDE/GNOME Wayland) | Typing on compositors that don't speak the virtual-keyboard protocol |
 | `ydotool` | Fallback (X11/TTY) | Requires a daemon |
 | `wl-clipboard` | Recommended | Clipboard fallback |
@@ -88,12 +90,13 @@ For the GTK4 OSD frontend, additionally install `gtk4` + `gtk4-layer-shell`.
 Pick your distro from the list below. The fastest path on each:
 
 - **Arch:** `paru -S voxtype-bin`
-- **Debian/Ubuntu:** `sudo apt install ./voxtype_1.4.5-1_amd64.deb`
-- **Fedora:** `sudo dnf install ./voxtype-1.4.5-1.x86_64.rpm`
-- **macOS:** `brew install --cask peteonrails/voxtype/voxtype`
-- **NixOS:** `nix profile install github:peteonrails/voxtype/v1.4.5#vulkan`
-- **Snapdragon X / ARM64 Linux:** `voxtype-1.4.5-linux-aarch64-cpu` from [GitHub Releases](https://github.com/peteonrails/voxtype/releases/tag/v1.4.5) (built-in NEON `FEAT_DotProd` + `FEAT_I8MM` acceleration out of the box)
-- **AppImage:** not currently published; see [available alternatives](#appimage).
+- **Debian/Ubuntu:** `sudo apt install ./voxtype_2.0.0-1_amd64.deb` (or `voxtype_2.0.0-1_arm64.deb` on ARM64)
+- **Fedora / openSUSE / AlmaLinux / RHEL:** `sudo dnf install ./voxtype-2.0.0-1.x86_64.rpm` or `sudo zypper install ./voxtype-2.0.0-1.x86_64.rpm` (or `aarch64.rpm` on ARM64)
+- **Homebrew (Linux & macOS CLI):** `brew install peteonrails/voxtype/voxtype`
+- **macOS (App):** `brew install --cask peteonrails/voxtype/voxtype`
+- **NixOS:** `nix profile install github:peteonrails/voxtype/v2.0.0`
+- **Standalone Linux binaries:** `voxtype-2.0.0-linux-x86_64` and `voxtype-2.0.0-linux-aarch64` from [GitHub Releases](https://github.com/peteonrails/voxtype/releases/tag/v2.0.0)
+- **AppImage (Linux / Silverblue / Bazzite):** `voxtype-2.0.0-x86_64.AppImage` or `voxtype-2.0.0-aarch64.AppImage` from [GitHub Releases](https://github.com/peteonrails/voxtype/releases/tag/v2.0.0); see [AppImage](#appimage)
 
 After install, see [Post-Install Setup](#post-install-setup) for the model download, hotkey, and systemd-service steps.
 
@@ -105,9 +108,9 @@ After install, see [Post-Install Setup](#post-install-setup) for the model downl
 
 Three AUR packages, two prebuilt channels plus a from-source option:
 
-- **`voxtype-bin`** — prebuilt binaries from the latest stable release. **Recommended for most users.**
-- **`voxtype-bin-rc`** — prebuilt binaries from the latest GitHub *pre-release* (e.g., `v0.7.3-rc1`). Use this if you want to help test upcoming features (streaming, new engines, etc.) before they ship to stable. Otherwise stay on `voxtype-bin`.
-- **`voxtype`** — builds from source via cargo, 20+ minutes.
+- **`voxtype-bin`** - prebuilt unified binary from the latest stable release. **Recommended for most users.**
+- **`voxtype-bin-rc`** - prebuilt unified binary from the latest GitHub *pre-release* (e.g., `v2.0.0-rc.5`). Use this if you want to help test upcoming features before they ship to stable. Otherwise stay on `voxtype-bin`.
+- **`voxtype`** - builds from source via cargo.
 
 ```bash
 # Recommended: stable prebuilt binaries
@@ -140,29 +143,7 @@ Recommended optional packages:
 sudo pacman -S wtype wl-clipboard libnotify gtk4-layer-shell pipewire-alsa
 ```
 
-The post-install hook auto-picks the right CUDA variant (`cuda-12` vs `cuda-13`) based on your installed libcudart, and sets up `/usr/bin/voxtype` as a wrapper that dispatches to the matching binary.
-
-`voxtype-bin` downloads only the variants your machine uses: the CPU build for
-your processor, the baseline build, the Vulkan build, and whichever variant
-`/usr/bin/voxtype` runs now. That is about 170 MB instead of 914 MB. Variants
-you ask for are remembered for later upgrades in
-`/usr/lib/voxtype/package-variants`. To add one, set `VOXTYPE_VARIANTS` when
-you build:
-
-```bash
-VOXTYPE_VARIANTS=onnx-cuda-13 yay -S --rebuild voxtype-bin
-VOXTYPE_VARIANTS=onnx-migraphx paru -S --rebuild voxtype-bin
-VOXTYPE_VARIANTS=onnx-avx2 makepkg -si      # from a clone of the AUR repo
-```
-
-Names: `baseline`, `avx2`, `avx512`, `vulkan`, `onnx-avx2`, `onnx-avx512`,
-`onnx-cuda-12`, `onnx-cuda-13`, `onnx-migraphx` (aarch64: `cpu`, `onnx`).
-Separate several with commas. `all` downloads every variant, as before 1.2.1;
-`default` forgets the variants you asked for earlier. Clean-chroot builds
-(`makechrootpkg`, `pkgctl build`, `paru --chroot`, `aurutils --chroot`) pass no
-environment and cannot see your current backend, so they build the default
-set. Build on the host, or set the variable in your helper's chroot
-environment. Repackagers should build with `VOXTYPE_VARIANTS=all`.
+`voxtype-bin` installs the single unified `/usr/bin/voxtype` binary directly with no wrapper script and no variant selection flags needed.
 
 The deb, rpm and AUR packages also install the Omarchy Settings panel at
 `/usr/share/voxtype/omarchy-plugin/io.voxtype.settings`. On Omarchy the daemon
@@ -172,11 +153,8 @@ links it into `~/.config/omarchy/plugins` on first start, or run
 #### Development source package
 
 For unreleased fixes, the repository includes a [`voxtype-git` PKGBUILD](https://github.com/peteonrails/voxtype/blob/dev/packaging/arch-git/README.md)
-that builds the latest `dev` branch: the Whisper CPU and Vulkan builds, an ONNX
-build that uses the system ONNX Runtime, the GGUF workers, the OSD frontends
-and, from 1.3.0, the GTK4 meetings window. It is prepared for AUR publication
-by the upstream maintainer; until it is published, build it locally from a
-repository checkout:
+that builds the latest `dev` branch along with the OSD frontends and the GTK4
+meetings window. Build it locally from a repository checkout:
 
 ```bash
 cd packaging/arch-git
@@ -191,41 +169,54 @@ tuning, and rebuild instructions.
 
 ### Debian / Ubuntu
 
-Requires Ubuntu 24.04+ or Debian Trixie+ (glibc 2.39+). Older versions: [build from source](#build-from-source).
+Core `voxtype` runs on Ubuntu 22.04+ and Debian 12+ (glibc 2.34+). Optional GTK4 companions (`voxtype-osd-gtk4`, `voxtype-meetings-gtk4`) need Ubuntu 24.04+ or Debian 13+.
 
 ```bash
-wget https://github.com/peteonrails/voxtype/releases/download/v1.4.5/voxtype_1.4.5-1_amd64.deb
-sudo apt install ./voxtype_1.4.5-1_amd64.deb
+# x86_64
+wget https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype_2.0.0-1_amd64.deb
+sudo apt install ./voxtype_2.0.0-1_amd64.deb
+
+# ARM64 / Snapdragon X
+wget https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype_2.0.0-1_arm64.deb
+sudo apt install ./voxtype_2.0.0-1_arm64.deb
 ```
 
 Recommended optional packages:
 
 ```bash
-sudo apt install wtype wl-clipboard libnotify-bin pipewire-alsa
+sudo apt install wtype wl-clipboard libnotify-bin pipewire-alsa libvulkan1
 ```
 
-The .deb ships every Linux binary variant (baseline for pre-AVX2 CPUs, avx2, avx512, vulkan, plus ONNX CPU/CUDA/MIGraphX) under `/usr/lib/voxtype/`. Run `sudo voxtype setup gpu --enable` after install to pick a GPU binary.
+The `.deb` installs the unified `/usr/bin/voxtype` binary directly. CPU SIMD, Vulkan GPU (`libvulkan1`), and Snapdragon X Hexagon NPU are detected automatically at runtime.
 
-### Fedora / RHEL
+### Fedora / openSUSE / AlmaLinux / RHEL
 
-Requires Fedora 40+ (glibc 2.39+).
+The `.rpm` uses ELF soname dependencies and weak `Recommends`, so it installs cleanly on Fedora 39+, openSUSE Tumbleweed / Leap 16.0, AlmaLinux / RHEL 9+, and ALT Linux (glibc 2.34+ for core `voxtype`).
 
 ```bash
-wget https://github.com/peteonrails/voxtype/releases/download/v1.4.5/voxtype-1.4.5-1.x86_64.rpm
-sudo dnf install ./voxtype-1.4.5-1.x86_64.rpm
+# x86_64 (Fedora / AlmaLinux / RHEL)
+wget https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-1.x86_64.rpm
+sudo dnf install ./voxtype-2.0.0-1.x86_64.rpm
+
+# x86_64 (openSUSE Tumbleweed / Leap)
+sudo zypper install --allow-unsigned-rpm ./voxtype-2.0.0-1.x86_64.rpm
+
+# ARM64 / Snapdragon X
+wget https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-1.aarch64.rpm
+sudo dnf install ./voxtype-2.0.0-1.aarch64.rpm
 ```
 
 Recommended optional packages:
 
 ```bash
-sudo dnf install wtype wl-clipboard libnotify pipewire-alsa
+sudo dnf install wtype wl-clipboard libnotify pipewire-alsa vulkan-loader
 ```
 
-Fedora's ydotool ships as a system service that needs extra setup. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#ydotool-daemon-not-running) if you need ydotool specifically; otherwise `wtype` (Wayland) or `dotool` (KDE/GNOME Wayland) is the better default.
+Fedora's ydotool ships as a system service that needs extra setup. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#ydotool-daemon-not-running) if you need ydotool specifically. Otherwise `wtype` (Wayland) or `dotool` (KDE/GNOME Wayland) is the better default.
 
 ### macOS
 
-Universal binary: Apple Silicon and Intel. The macOS build includes Whisper (local with Metal acceleration, or remote Whisper), Parakeet (native GGUF), and the cloud engines (Soniox, Deepgram, xAI, AssemblyAI, ElevenLabs, Voxtype Cloud). Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual, Cohere, the GGUF worker engine and OpenVINO are Linux-only for now.
+Universal binary: Apple Silicon and Intel. Runs every local GGUF engine in-process via `voxasr` with no ONNX Runtime companion libraries.
 
 ```bash
 brew install --cask peteonrails/voxtype/voxtype
@@ -236,84 +227,170 @@ voxtype configure
 
 Installing downloads no speech model. Until there is a model or a cloud engine, Voxtype asks how to transcribe in a dialog: **Download a model** (the recommended one for this Mac, with progress notifications), **Use the cloud** (opens `voxtype configure` in Terminal) or **Later**, which leaves a notification naming the two commands above. `voxtype setup first-run` on its own shows the recommended model and why.
 
-Or download the universal macOS disk image (`voxtype-<version>-macos-universal.dmg`) from the [latest release](https://github.com/peteonrails/voxtype/releases/latest). First launch opens a setup wizard that walks you through accessibility permissions and the FN-key hotkey; run `voxtype setup first-run --download` (or `voxtype configure` for the cloud) to choose how to transcribe.
+Or download the universal macOS disk image (`voxtype-2.0.0-macos-universal.dmg`) from the [latest release](https://github.com/peteonrails/voxtype/releases/latest). First launch opens a setup wizard that walks you through accessibility permissions and the FN-key hotkey. Run `voxtype setup first-run --download` (or `voxtype configure` for the cloud) to choose how to transcribe.
 
 ### Snapdragon X and ARM64 Linux
 
-Starting in v1.4.0, the built-in `voxasr` engine ships runtime-dispatched ARM64 NEON, `FEAT_DotProd`, and `FEAT_I8MM` kernels (`voxasr-arm`). On Qualcomm Snapdragon X laptops (like the Asus Zenbook 14 / Oryon) and other ARM64 Linux machines, install the standard `voxtype-1.4.5-linux-aarch64-cpu` binary:
+Voxtype 2.0 ships first-class ARM64 packages (`voxtype_2.0.0-1_arm64.deb`, `voxtype-2.0.0-1.aarch64.rpm`) and a standalone unified binary (`voxtype-2.0.0-linux-aarch64`):
 
-- No Vulkan driver or NPU setup is required.
+- Runtime-dispatched ARM64 NEON, `FEAT_DotProd`, and `FEAT_I8MM` kernels (`voxasr-arm`) run out of the box.
+- Runtime `dlopen` Vulkan GPU support and Hexagon NPU detection on Snapdragon X laptops.
 - Cohere Transcribe and Parakeet run at 14-15x real-time on CPU out of the box.
-- Settings displays `CPU · NEON i8mm` (or `CPU · NEON dotprod` / `CPU · NEON`) in the hardware acceleration badge, backed by `voxtype info accel --json`.
+- Settings displays the active backend in the hardware acceleration badge, backed by `voxtype info accel --json`.
 
 ### NixOS
 
-A flake ships every variant, with the native `voxasr` engine and runtime `vulkan-loader` support built in:
+A flake ships the unified `voxasr` binary with runtime `vulkan-loader` support built in:
 
 ```bash
 # Imperative install
-nix profile install github:peteonrails/voxtype/v1.4.5#vulkan
+nix profile install github:peteonrails/voxtype/v2.0.0
 
-# Available outputs: default, vulkan, rocm, onnx, onnx-cuda, onnx-migraphx,
-# osd-gtk4, osd-native, meetings-gtk4
-nix build github:peteonrails/voxtype/v1.4.5#meetings-gtk4
+# Optional GTK4 companion
+nix build github:peteonrails/voxtype/v2.0.0#meetings-gtk4
 
 # Or pin in your flake inputs
-inputs.voxtype.url = "github:peteonrails/voxtype/v1.4.5";
+inputs.voxtype.url = "github:peteonrails/voxtype/v2.0.0";
 ```
 
-Pick the backend by installing its output. `voxtype setup gpu --enable`, `setup onnx --enable` and `setup variant` switch binaries under `/usr/lib/voxtype` on deb, rpm and AUR installs only; on Nix they name the output to install instead.
+#### Binary Cache (Cachix)
 
-Each voxtype package includes the GGUF worker, the Quickshell QML tree (the OSD and the Voxtype Meetings view), the Voxtype Configuration and Voxtype Meetings desktop entries, and the `voxtype` icon. The GTK4 companion (`voxtype-meetings-gtk4`), which provides both `voxtype settings` on desktops without the Omarchy panel and `voxtype meeting view` on desktops without Quickshell, is its own output, `meetings-gtk4`; install it beside the voxtype package so the daemon finds it on `PATH`. The wrapper puts the typing and clipboard tools on `PATH`, and appends ffmpeg, the PulseAudio client tools (`parec`, `pactl`, `paplay`), xdg-utils and bubblewrap for the meeting features, plus curl for model downloads and `which` for the output driver probes, so the system's own copies take precedence when present.
+Pre-built NixOS closures for `x86_64-linux` and `aarch64-linux` are published to Cachix (`https://voxtype.cachix.org`) so you don't have to compile from source. `flake.nix` declares the cache via `nixConfig` (used automatically with `--accept-flake-config`), or you can add it permanently in `configuration.nix`:
+
+```nix
+nix.settings = {
+  extra-substituters = [ "https://voxtype.cachix.org" ];
+  extra-trusted-public-keys = [
+    "voxtype.cachix.org-1:HCgWuyuRjPY4M1bb/gVJn2FLKDxmIfrE0/C4iNbXcMc="
+  ];
+};
+```
+
+Each voxtype package includes the unified binary, the Quickshell QML tree (the OSD and the Voxtype Meetings view), the Voxtype Configuration and Voxtype Meetings desktop entries, and the `voxtype` icon. The GTK4 companion (`voxtype-meetings-gtk4`), which provides both `voxtype settings` on desktops without the Omarchy panel and `voxtype meeting view` on desktops without Quickshell, is its own output, `meetings-gtk4`. Install it beside the voxtype package so the daemon finds it on `PATH`. The wrapper puts the typing and clipboard tools on `PATH`, and appends ffmpeg, the PulseAudio client tools (`parec`, `pactl`, `paplay`), xdg-utils and bubblewrap for the meeting features, plus curl for model downloads and `which` for the output driver probes, so the system's own copies take precedence when present.
 
 Two things the meeting features use are not included:
 
 - **PipeWire tools** (`pw-dump` for call detection, `pw-play` for playback). They only work against a running PipeWire, and `services.pipewire.enable = true` already installs them.
 - **Quickshell.** The meeting view and the Quickshell OSD need it, so add `pkgs.quickshell` to your packages to use them.
 
-### Linux arm64 (aarch64) — manual install
+### Standalone Linux binaries (manual install)
 
-Each release ships two experimental arm64 Linux binaries for
-Raspberry Pi 4/5, Ampere servers, Snapdragon X laptops, and AWS
-Graviton instances. They are not yet wired into the .deb / .rpm / AUR
-packages, so install is manual:
+If you prefer a standalone binary over `.deb`, `.rpm`, or AUR, grab the unified binary for your architecture:
 
 ```bash
-# Whisper engine, CPU-only
-curl -L https://github.com/peteonrails/voxtype/releases/download/v1.4.5/voxtype-1.4.5-linux-aarch64-cpu \
+# x86_64
+curl -L https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-linux-x86_64 \
   -o /tmp/voxtype
 chmod 755 /tmp/voxtype
 sudo mv /tmp/voxtype /usr/local/bin/voxtype
 voxtype --version
 
-# Or, for the ONNX engines (Parakeet, Moonshine, SenseVoice, Paraformer, etc.)
-curl -L https://github.com/peteonrails/voxtype/releases/download/v1.4.5/voxtype-1.4.5-linux-aarch64-onnx \
+# aarch64 (Snapdragon X, Raspberry Pi 4/5, Ampere, AWS Graviton)
+curl -L https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-linux-aarch64 \
   -o /tmp/voxtype
 chmod 755 /tmp/voxtype
 sudo mv /tmp/voxtype /usr/local/bin/voxtype
+voxtype --version
 ```
 
-These binaries are CPU-only. No CUDA, MIGraphX, or Vulkan support on
-arm64 because the Jetson CUDA toolchain is awkward and there
-is no mainstream consumer arm64 hardware with Vulkan GPUs yet.
-
-Once installed, the rest of the setup (models, keybinding)
-is the same as on x86_64. Skip to [Post-Install Setup](#post-install-setup).
-
-If you run into issues, please file a GitHub issue with your hardware
-details (CPU, distro, kernel). Real-world reports from arm64 users
-inform the v0.7.3 work that will integrate arm64 into the package
-tooling.
+Once installed, the rest of the setup (models, keybinding) is the same on both architectures. Skip to [Post-Install Setup](#post-install-setup).
 
 ### AppImage
 
-AppImage builds are not currently published. The download commands in older
-versions of this guide point to assets that do not exist.
+Official GPG-signed Voxtype 2.0 single-binary AppImages ship for both `x86_64` and `aarch64`:
 
-For now, use one of the packaged installation methods above or
-[build from source](#build-from-source). Check the release's asset list before
-following any AppImage download instructions; do not construct a filename from
-the version number.
+- `voxtype-2.0.0-x86_64.AppImage` (x86-64-v2+ Linux)
+- `voxtype-2.0.0-aarch64.AppImage` (ARM64 / Snapdragon X / Raspberry Pi 4 and 5)
+
+Each AppImage uses the static-FUSE3 `type2-runtime` (works out of the box with `fuse3`—no `libfuse.so.2` or `fuse-libs` package required), detects CPU SIMD, Vulkan GPU, and Hexagon NPU at runtime with no variant suffix selection, and embeds `.zsync` update metadata (`voxtype-2.0.0-x86_64.AppImage.zsync` / `voxtype-2.0.0-aarch64.AppImage.zsync`).
+
+#### Download and verify (GPG + SHA-256)
+
+```bash
+# x86_64:
+curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-x86_64.AppImage
+curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-x86_64.AppImage.asc
+
+# aarch64 (uncomment instead of x86_64 on ARM64):
+# curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-aarch64.AppImage
+# curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-aarch64.AppImage.asc
+
+curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/SHA256SUMS.txt
+curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/SHA256SUMS.txt.asc
+
+# Verify the GPG signatures and SHA-256 checksum
+gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
+gpg --verify voxtype-2.0.0-x86_64.AppImage.asc voxtype-2.0.0-x86_64.AppImage
+sha256sum -c --ignore-missing SHA256SUMS.txt
+```
+
+#### Install to `~/.local/bin` (or Gear Lever)
+
+```bash
+mkdir -p ~/.local/bin
+chmod +x voxtype-2.0.0-x86_64.AppImage
+mv voxtype-2.0.0-x86_64.AppImage ~/.local/bin/voxtype.AppImage
+ln -sf ~/.local/bin/voxtype.AppImage ~/.local/bin/voxtype
+voxtype --version
+```
+
+Ensure `~/.local/bin` is in your `PATH`. To manage desktop integration and delta updates via the embedded `.zsync` metadata (`voxtype-2.0.0-x86_64.AppImage.zsync` or `voxtype-2.0.0-aarch64.AppImage.zsync`), open the `.AppImage` file in **Gear Lever** instead of moving it manually, or update later with `appimageupdatetool`.
+
+#### Fedora Silverblue / Bluefin / Bazzite / Aurora
+
+Voxtype 2.0 AppImages run on immutable ostree/bootc desktops without `rpm-ostree` layering or `fuse-libs`:
+
+1. **Place the AppImage in `~/.local/bin` and restore its SELinux label** (or integrate with **Gear Lever**):
+
+   ```bash
+   mkdir -p ~/.local/bin
+   chmod +x voxtype-2.0.0-x86_64.AppImage
+   mv voxtype-2.0.0-x86_64.AppImage ~/.local/bin/voxtype.AppImage
+   ln -sf ~/.local/bin/voxtype.AppImage ~/.local/bin/voxtype
+   restorecon -v ~/.local/bin/voxtype.AppImage
+   ```
+
+   SELinux enforces execution labels for `systemd --user` services; keeping the AppImage inside `~/.local/bin` and running `restorecon` prevents `status=203/EXEC` startup failures.
+
+2. **Initialize your config and RemoteDesktop portal output (`[output] driver_order = ["portal"]`):**
+
+   ```bash
+   ~/.local/bin/voxtype setup first-run --download
+   ```
+
+   On GNOME (Silverblue, Bluefin) and KDE Plasma (Kinoite, Bazzite, Aurora) Wayland with no CLI typing tools installed, `voxtype setup` automatically sets `[output] driver_order = ["portal"]` in new configs so Voxtype types via the persistent XDG RemoteDesktop portal with zero host package layering. On an existing `~/.config/voxtype/config.toml`, add or update:
+
+   ```toml
+   [output]
+   driver_order = ["portal"]
+   ```
+
+   (On wlroots atomic spins such as Sway Atomic / Sericea, you can layer `wtype` with `rpm-ostree install wtype`.)
+
+3. **Bind a desktop keyboard shortcut to `voxtype record toggle`:**
+
+   Disable the built-in evdev hotkey in `~/.config/voxtype/config.toml`:
+
+   ```toml
+   [hotkey]
+   enabled = false
+   ```
+
+   Then add a custom shortcut in GNOME Settings → Keyboard → Custom Shortcuts or KDE System Settings → Shortcuts → Custom Shortcuts running `~/.local/bin/voxtype record toggle` (or `voxtype record toggle` if `~/.local/bin` is on your session `PATH`).
+
+4. **Install and start the `systemd --user` service:**
+
+   ```bash
+   ~/.local/bin/voxtype.AppImage setup systemd
+   # Or, with ~/.local/bin on PATH:
+   # voxtype setup systemd
+   ```
+
+   This writes `~/.config/systemd/user/voxtype.service` pointing to `~/.local/bin/voxtype.AppImage` and enables it. On your first dictation with `driver_order = ["portal"]`, approve the desktop's one-time RemoteDesktop permission dialog.
+
+5. **Optional `input` group (`nss-altfiles`) if you want built-in evdev hotkeys:**
+
+   Most users should keep desktop shortcuts (`voxtype record toggle`) and skip the `input` group. If you intentionally enable `[hotkey] enabled = true` on Silverblue, Bluefin, Bazzite, or Aurora, note that base groups live in `/usr/lib/group` via `nss-altfiles` rather than `/etc/group`. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#nss-altfiles-input-group-missing-on-silverblue-or-atomic-fedora) before running `usermod -aG input "$USER"`.
 
 ### Build from Source
 
@@ -342,24 +419,13 @@ sudo install -Dm755 target/release/voxtype /usr/local/bin/voxtype
 
 #### Feature flags
 
+A default `cargo build --release` includes the full native `voxasr` GGUF engine lineup (Whisper, Parakeet, Cohere, Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai STT, Paraformer, Moonshine, SenseVoice, GigaAM, Omnilingual, Dolphin, Sortformer + ECAPA diarization, GTCRN, XLM-R punctuation, and Silero VAD), runtime CPU SIMD dispatch, and `dlopen` Vulkan loading. Optional companion features:
+
 | Feature | What it adds |
 |---------|--------------|
-| `gpu-vulkan` | Vulkan GPU for Whisper (NVIDIA/AMD/Intel) |
-| `gpu-cuda` | CUDA GPU for Whisper (NVIDIA) |
-| `gpu-hipblas` | ROCm/HIP for Whisper (AMD) |
-| `parakeet` | Parakeet ASR engine (ONNX-based) |
-| `parakeet-migraphx` | Parakeet on AMD MIGraphX |
-| `parakeet-cuda` | Parakeet on NVIDIA CUDA |
-| `moonshine`, `sensevoice`, `paraformer`, `dolphin`, `omnilingual`, `cohere` | Additional ONNX engines |
 | `osd-gtk4` | GTK4 on-screen visualizer |
 | `osd-native` | wgpu + egui on-screen visualizer |
 | `meetings-gtk4` | GTK4 meetings window (`voxtype-meetings-gtk4`) |
-
-Example: full ONNX engine set with MIGraphX:
-
-```bash
-cargo build --release --features parakeet-migraphx,moonshine,sensevoice,paraformer,dolphin,omnilingual,cohere,ml-diarization
-```
 
 #### Pre-Haswell CPUs
 
@@ -389,8 +455,9 @@ Installing Voxtype does not automatically download a speech model. On first run 
 - **Use the cloud** (no download): start the **Voxtype Cloud** free tier with `voxtype cloud trial` or pick a provider in `voxtype settings` / `voxtype configure` under **Cloud**.
 
 ```bash
-# Inspect the recommended local model for this machine
-voxtype setup first-run
+# Inspect the recommended local model for a language and this machine's hardware
+voxtype info recommend --language en
+voxtype setup first-run --language en
 
 # Download the recommended model
 voxtype setup first-run --download
@@ -399,9 +466,12 @@ voxtype setup first-run --download
 voxtype settings
 voxtype configure
 
-# Or pick any model manually
+# Or pick any model manually, or calibrate installed models on your voice
 voxtype setup model
+voxtype setup calibrate
 ```
+
+Upgrading from Voxtype 1.x? Run `voxtype setup migrate` to map retired ONNX or deprecated Whisper quantizations (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q6_K`) to 2.0 GGUF equivalents (existing model files are never auto-deleted) and `voxtype setup migrate --cleanup-binaries` to clean up leftover 1.x variant shims or systemd overrides.
 
 | Model | Size | Speed (CPU) | Best for |
 |-------|------|-------------|----------|
@@ -481,50 +551,37 @@ See [USER_MANUAL.md](USER_MANUAL.md#voxtype-history) for searching, copying and 
 
 ## GPU Acceleration
 
-Linux packages ship a Vulkan Whisper binary and per-vendor ONNX engine binaries. After install, point the wrapper at the right one:
+Voxtype 2.0 auto-detects GPU and NPU hardware inside the single unified binary. No wrapper switching, no ONNX Runtime, and no CUDA or ROCm companion libraries.
+
+- **Vulkan GPU (AMD, NVIDIA, Intel):** `voxasr` loads `libvulkan` at runtime via `dlopen` on both `x86_64` and `aarch64`. Install your distro's Vulkan loader (`vulkan-icd-loader` on Arch, `libvulkan1` on Debian/Ubuntu, `vulkan-loader` on Fedora) plus your GPU's Vulkan ICD driver.
+- **CPU SIMD:** Automatic runtime dispatch to AVX-512, AVX2, or ARM64 NEON / `FEAT_DotProd` / `FEAT_I8MM`.
+- **Snapdragon X Hexagon NPU:** Detected automatically on `aarch64` Snapdragon X laptops.
+
+Verify what your machine picked:
 
 ```bash
-sudo voxtype setup gpu --enable
+voxtype info accel
 ```
 
-The command auto-detects your GPU and installs the matching runtime symlinks. To override:
-
-```bash
-sudo voxtype setup gpu --enable --backend vulkan      # Whisper on Vulkan
-sudo voxtype setup gpu --enable --backend onnx-cuda   # ONNX engines on NVIDIA
-sudo voxtype setup gpu --enable --backend onnx-migraphx  # ONNX engines on AMD
-```
-
-### Runtime packages
-
-| Vendor | Whisper (Vulkan) | ONNX (engine-specific) |
-|--------|------------------|------------------------|
-| NVIDIA | `vulkan-icd-loader` (Arch) / `libvulkan1` (Debian) / `vulkan-loader` (Fedora) | `cuda` (CUDA 13, driver 580+) or `cuda12.6` (CUDA 12, driver 525+) |
-| AMD | same Vulkan loader | `rocm-hip-runtime` 7.x for MIGraphX |
-| Intel | same Vulkan loader | n/a (CPU only) |
-
-NVIDIA users: the AUR `voxtype-bin` post-install hook auto-picks `voxtype-onnx-cuda-12` or `-13` based on your installed libcudart. The .deb/.rpm don't have that hook; run `voxtype setup gpu --enable` after install.
-
-AMD users on ROCm < 7.x will silently fall back to CPU when the MIGraphX EP fails to register. First MIGraphX inference compiles the model graph (~30-60s on Radeon RX 7000-class); subsequent runs are fast.
-
-For details on what each ONNX engine supports per GPU, see the matrix in [CONFIGURATION.md](CONFIGURATION.md#engine-and-backend-matrix).
+To force CPU or pick a specific Vulkan device, set `[inference]` in `~/.config/voxtype/config.toml` (see [CONFIGURATION.md](CONFIGURATION.md)).
 
 ---
 
 ## Verifying the Install
 
 ```bash
-voxtype setup
+voxtype doctor
 ```
 
 Checks:
 
+- [x] Leftover 1.x multi-binary/shim/systemd artifacts and retired ONNX/quant models
 - [x] Keyboard access for the built-in hotkey (only if it is enabled)
 - [x] Audio source accessible
-- [x] Typing backend present (`wtype` / `dotool` / `ydotool` / clipboard)
-- [x] Whisper model downloaded
+- [x] Typing backend present (`wtype` / `kwin-type` / `dotool` / `ydotool` / clipboard)
+- [x] Configured speech model downloaded and valid
 - [x] Configuration parses cleanly
-- [x] GPU backend is registering (for variants with GPU support)
+- [x] Hardware acceleration status (CPU SIMD, Vulkan GPU, or Hexagon NPU)
 
 Test transcription against a WAV file:
 
@@ -579,25 +636,25 @@ For the full troubleshooting guide see [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 **"Cannot open input device"** or "built-in hotkey unavailable": the built-in evdev hotkey can't read the keyboard. Bind `voxtype record start/stop` in your compositor instead and set `[hotkey] enabled = false` ([how](USER_MANUAL.md#compositor-keybindings)). Granting the `input` group fixes the message too, but lets every program read every keystroke; see [the trade-off](USER_MANUAL.md#the-input-group-trade-off).
 
-**Text isn't typing (Wayland)** — Install `wtype` for wlroots compositors, or `dotool` for KDE/GNOME:
+**Text isn't typing (Wayland)** - Install `wtype` for wlroots compositors, or `dotool` for KDE/GNOME:
 
 ```bash
 sudo apt install wtype     # or pacman -S / dnf install
 ```
 
-**No audio captured / "device not available"** — PipeWire users need the ALSA bridge:
+**No audio captured / "device not available"** - PipeWire users need the ALSA bridge:
 
 ```bash
 sudo apt install pipewire-alsa
 ```
 
-**Daemon shows "CPU (native)" but I installed the GPU binary** — Run the wrapper setup so `/usr/bin/voxtype` points at the right variant:
+**Daemon shows CPU instead of Vulkan GPU** - Check that `libvulkan` and your GPU Vulkan ICD are installed, then inspect with:
 
 ```bash
-sudo voxtype setup gpu --enable
+voxtype info accel
 ```
 
-**SIGILL ("Illegal instruction") on startup**: the message says which case you hit. If the CPU has no AVX2, switch to the baseline build with `sudo voxtype setup variant --to voxtype-baseline`. If it says the CPU is below x86-64-v2 (no SSE4.2 or POPCNT, such as a Core 2), no prebuilt binary runs on it: build from source with `RUSTFLAGS="-C target-cpu=native"`, or open an issue with your `lscpu` output. See [CPU](#cpu-prebuilt-linux-binaries).
+**SIGILL ("Illegal instruction") on startup**: the message says which case you hit. If the CPU is below x86-64-v2 (no SSE4.2 or POPCNT, such as a Core 2), no prebuilt binary runs on it: build from source with `RUSTFLAGS="-C target-cpu=native"`, or open an issue with your `lscpu` output. See [CPU and architecture](#cpu-and-architecture-prebuilt-linux-binaries).
 
 ---
 

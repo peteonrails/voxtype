@@ -156,6 +156,8 @@ pub(crate) fn shared_model(
     let (device, pinned) = match &selected {
         Selected::Cpu => ("cpu".to_string(), Choice::Cpu),
         Selected::Vulkan(d) => (format!("vulkan:{}", d.index), Choice::Vulkan(Some(d.index))),
+        Selected::Hexagon(_) => ("hexagon".to_string(), Choice::Hexagon),
+        Selected::Metal(_) => ("metal".to_string(), Choice::Metal),
     };
     let key = ModelKey {
         path: path.to_string(),
@@ -171,7 +173,7 @@ pub(crate) fn shared_model(
             &format!("vulkan:{} ({})", d.index, d.name),
             "load",
         )),
-        Selected::Cpu => None,
+        Selected::Cpu | Selected::Hexagon(_) | Selected::Metal(_) => None,
     };
     let model = runtime
         .load(path, &pinned)
@@ -199,7 +201,7 @@ fn device_choice(family_backend: &str, inference: &InferenceConfig) -> Choice {
     voxasr::device::parse_choice(value).unwrap_or_else(|_| {
         tracing::warn!(
             "{source} = {raw:?} is not a device the native engine has (auto, cpu, gpu, \
-             vulkan, vulkan:N); picking the best one"
+             vulkan, vulkan:N, hexagon, npu); picking the best one"
         );
         Choice::Auto
     })
@@ -274,6 +276,7 @@ struct Inner {
     /// SenseVoice's language query, Cohere's decoder prompt); `None` is
     /// automatic. Other models ignore it.
     language: Option<String>,
+    transcript_style: Option<String>,
     /// SenseVoice's text normalization; `false` matches the GGUF worker,
     /// whose transcribe.cpp (0.2.3) runs it off. Other models ignore it.
     text_normalization: bool,
@@ -302,6 +305,7 @@ struct Stop {
 pub struct NativeTranscriber {
     inner: Arc<Inner>,
     short_clips_are_cheap: bool,
+    parakeet_stream: Option<voxasr::ParakeetStreamConfig>,
     reaper: Option<Arc<Stop>>,
 }
 
@@ -320,14 +324,21 @@ impl NativeTranscriber {
         config: &ParakeetConfig,
         inference: &InferenceConfig,
     ) -> Result<Self, TranscribeError> {
-        if config.streaming {
-            return Err(TranscribeError::ConfigError(
-                "[parakeet] streaming = true needs an ONNX streaming model; GGUF models \
-                 run in batch mode only. Set streaming = false, or use an ONNX model \
-                 such as parakeet-unified-en-0.6b"
-                    .to_string(),
-            ));
-        }
+        let parakeet_stream = if config.streaming {
+            Some(
+                voxasr::ParakeetStreamConfig {
+                    chunk_secs: config.streaming_chunk_secs,
+                    left_context_secs: config.streaming_left_context_secs,
+                    right_context_secs: config.streaming_right_context_secs,
+                }
+                .validate()
+                .map_err(|e| {
+                    TranscribeError::ConfigError(format!("Invalid Parakeet streaming config: {e}"))
+                })?,
+            )
+        } else {
+            None
+        };
         let path = resolve_model(&config.model)?;
         let info = voxasr::Runtime::inspect(&path).map_err(|e| {
             TranscribeError::InitFailed(format!("Cannot read {path} as a GGUF model: {e}"))
@@ -352,10 +363,12 @@ impl NativeTranscriber {
             max_window: (config.max_window_secs.max(0.0) * SAMPLE_RATE as f32) as usize,
             window_overlap: (config.window_overlap_secs.max(0.0) * SAMPLE_RATE as f32) as usize,
             chunking: None,
+            transcript_style: None,
             runtime: registry().runtime(threads)?,
             state: Mutex::new(State::default()),
         };
-        let this = Self::start(inner, true);
+        let mut this = Self::start(inner, true);
+        this.parakeet_stream = parakeet_stream;
         // Load now, like the other engines: a bad file fails at startup
         // rather than mid-recording.
         this.inner.ensure_loaded(&mut lock(&this.inner.state))?;
@@ -374,6 +387,14 @@ impl NativeTranscriber {
                 "Unsupported Cohere language '{}'. Supported: auto (2.0 models), {}",
                 config.language,
                 crate::config::COHERE_LANGUAGES.join(", ")
+            )));
+        }
+        let transcript_mode = config.transcript_mode.trim().to_ascii_lowercase();
+        if !crate::config::COHERE_TRANSCRIPT_MODES.contains(&transcript_mode.as_str()) {
+            return Err(TranscribeError::ConfigError(format!(
+                "Unsupported Cohere transcript_mode '{}'. Supported: {}",
+                config.transcript_mode,
+                crate::config::COHERE_TRANSCRIPT_MODES.join(", ")
             )));
         }
         let path = resolve_model(&config.model)?;
@@ -409,6 +430,7 @@ impl NativeTranscriber {
             window_overlap: 0,
             chunking: Some(chunking),
             language,
+            transcript_style: Some(transcript_mode),
             runtime: registry().runtime(threads)?,
             state: Mutex::new(State::default()),
         };
@@ -433,7 +455,7 @@ impl NativeTranscriber {
         let info = voxasr::Runtime::inspect(&path).map_err(|e| {
             TranscribeError::InitFailed(format!("Cannot read {path} as a GGUF model: {e}"))
         })?;
-        if info.architecture != config.architecture {
+        if !config.architecture.trim().is_empty() && info.architecture != config.architecture {
             return Err(TranscribeError::InitFailed(format!(
                 "{path} is a '{}' GGUF, not the configured '{}' architecture",
                 info.architecture, config.architecture
@@ -455,6 +477,14 @@ impl NativeTranscriber {
                 "gigaam" => "GigaAM",
                 "parakeet" => "Nemotron",
                 "sensevoice" => "SenseVoice",
+                "moonshine" | "moonshine_streaming" => "Moonshine",
+                "paraformer" => "Paraformer",
+                "dolphin" => "Dolphin",
+                "omnilingual" => "Omnilingual",
+                "qwen3_asr" => "Qwen3-ASR",
+                "canary" => "Canary",
+                "voxtral" => "Voxtral",
+                "kyutai" => "Kyutai",
                 _ => "GGUF",
             },
             path,
@@ -469,6 +499,7 @@ impl NativeTranscriber {
             // The GGUF worker sends the whole clip through these models.
             max_window: 0,
             window_overlap: 0,
+            transcript_style: None,
             runtime: registry().runtime(threads)?,
             state: Mutex::new(State::default()),
         };
@@ -502,6 +533,7 @@ impl NativeTranscriber {
             // Parakeet's encoder runs on the clip's own length (no 30 s
             // padding), so a short clip costs proportionally less.
             short_clips_are_cheap,
+            parakeet_stream: None,
             reaper,
         }
     }
@@ -538,6 +570,7 @@ impl Inner {
     fn new_session(&self, model: &Arc<voxasr::Model>) -> Result<voxasr::Session, voxasr::Error> {
         let mut session = model.session()?;
         session.set_language(self.language.as_deref())?;
+        session.set_transcript_style(self.transcript_style.as_deref())?;
         session.set_text_normalization(self.text_normalization);
         Ok(session)
     }
@@ -602,6 +635,8 @@ impl Inner {
                 format!("vulkan:{}", d.index),
                 Some(format!("vulkan:{} ({})", d.index, d.name)),
             ),
+            Selected::Hexagon(_) => ("hexagon".to_string(), None),
+            Selected::Metal(_) => ("metal".to_string(), None),
         };
         let key = ModelKey {
             path: self.path.clone(),
@@ -615,6 +650,8 @@ impl Inner {
                 let pinned = match &selected {
                     Selected::Cpu => Choice::Cpu,
                     Selected::Vulkan(d) => Choice::Vulkan(Some(d.index)),
+                    Selected::Hexagon(_) => Choice::Hexagon,
+                    Selected::Metal(_) => Choice::Metal,
                 };
                 let _phase = gpu
                     .as_deref()
@@ -638,7 +675,7 @@ impl Inner {
             self.name,
             &model.device,
             state.quarantined,
-            matches!(self.choice, Choice::Vulkan(_)),
+            matches!(self.choice, Choice::Vulkan(_) | Choice::Hexagon),
         );
         state.self_segments = model.self_segments().is_some();
         state.metadata = RuntimeMetadata {
@@ -935,8 +972,139 @@ impl Transcriber for NativeTranscriber {
         }
     }
 
+    fn as_streaming(&self) -> Option<&dyn super::StreamingTranscriber> {
+        self.parakeet_stream
+            .is_some()
+            .then_some(self as &dyn super::StreamingTranscriber)
+    }
+
     fn runtime_metadata(&self) -> RuntimeMetadata {
         lock(&self.inner.state).metadata.clone()
+    }
+}
+
+/// Diff two cumulative transcripts and return `(backspace_chars, suffix)` for
+/// streaming revision/delta emission.
+fn diff_cumulative(prev: &str, next: &str) -> (usize, String) {
+    let common_bytes = prev
+        .char_indices()
+        .zip(next.char_indices())
+        .take_while(|((_, a), (_, b))| a == b)
+        .last()
+        .map(|((idx, ch), _)| idx + ch.len_utf8())
+        .unwrap_or(0);
+    let backspace = prev[common_bytes..].chars().count();
+    let suffix = next[common_bytes..].to_string();
+    (backspace, suffix)
+}
+
+impl super::StreamingTranscriber for NativeTranscriber {
+    fn start_stream(
+        &self,
+        mut samples_rx: tokio::sync::mpsc::Receiver<Vec<f32>>,
+    ) -> Result<super::StreamHandle, TranscribeError> {
+        let stream_cfg = self.parakeet_stream.ok_or_else(|| {
+            TranscribeError::ConfigError("Streaming is not enabled on this transcriber".into())
+        })?;
+        let model = {
+            let mut state = lock(&self.inner.state);
+            self.inner.ensure_loaded(&mut state)?;
+            state.last_use = Some(Instant::now());
+            state.loaded.as_ref().expect("loaded above").model.clone()
+        };
+        let mut stream = model.parakeet_stream(stream_cfg).map_err(|e| {
+            TranscribeError::InitFailed(format!("Failed to start Parakeet stream: {e}"))
+        })?;
+        if let Some(ref lang) = self.inner.language {
+            stream.set_language(Some(lang)).map_err(|e| {
+                TranscribeError::ConfigError(format!("Invalid stream language: {e}"))
+            })?;
+        }
+
+        let (events_tx, events_rx) = tokio::sync::mpsc::channel(64);
+        let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel();
+        let inner = self.inner.clone();
+
+        let task = tokio::task::spawn_blocking(move || {
+            let mut emitted = String::new();
+            let mut cancelled = false;
+            while let Some(chunk) = samples_rx.blocking_recv() {
+                if cancel_rx.try_recv().is_ok() {
+                    cancelled = true;
+                    break;
+                }
+                match stream.feed(&chunk) {
+                    Ok(Some(cumulative)) => {
+                        let (bs, suffix) = diff_cumulative(&emitted, &cumulative);
+                        if bs > 0 || !suffix.is_empty() {
+                            let ev = if bs == 0 {
+                                super::StreamingEvent::Partial {
+                                    text: suffix,
+                                    segment_id: 1,
+                                }
+                            } else {
+                                super::StreamingEvent::RevisePartial {
+                                    backspace: bs,
+                                    text: suffix,
+                                    segment_id: 1,
+                                }
+                            };
+                            emitted = cumulative;
+                            if events_tx.blocking_send(ev).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        let _ = events_tx.blocking_send(super::StreamingEvent::Error(
+                            TranscribeError::InferenceFailed(e.to_string()),
+                        ));
+                        let _ = events_tx.blocking_send(super::StreamingEvent::Ended);
+                        return Err(TranscribeError::InferenceFailed(e.to_string()));
+                    }
+                }
+            }
+            if !cancelled {
+                match stream.flush() {
+                    Ok(tr) => {
+                        let final_text = tr.text.trim().to_string();
+                        let (bs, suffix) = diff_cumulative(&emitted, &final_text);
+                        let ev = if bs == 0 {
+                            super::StreamingEvent::Final {
+                                text: suffix,
+                                segment_id: 1,
+                            }
+                        } else {
+                            super::StreamingEvent::Replace {
+                                backspace: bs,
+                                text: suffix,
+                                segment_id: 1,
+                            }
+                        };
+                        let _ = events_tx.blocking_send(ev);
+                    }
+                    Err(e) => {
+                        let _ = events_tx.blocking_send(super::StreamingEvent::Error(
+                            TranscribeError::InferenceFailed(e.to_string()),
+                        ));
+                    }
+                }
+            }
+            lock(&inner.state).last_use = Some(Instant::now());
+            let _ = events_tx.blocking_send(super::StreamingEvent::Ended);
+            Ok(())
+        });
+
+        Ok(super::StreamHandle {
+            events: events_rx,
+            cancel: cancel_tx,
+            task,
+        })
+    }
+
+    fn revises_typed_partials(&self) -> Option<&'static str> {
+        Some("[parakeet] streaming = false")
     }
 }
 
@@ -974,14 +1142,57 @@ impl Drop for NativeWhisper {
     }
 }
 
-/// Weight types the engine reads from a ggml `.bin` (F32, F16, Q8_0);
-/// whisper.cpp's other quantizations stay on whisper.cpp.
-const NATIVE_WHISPER_FTYPES: [i32; 3] = [0, 1, 7];
+/// Weight types the native 2.0 Whisper engine reads from a ggml `.bin`
+/// (F32, F16, Q4_0, Q4_1, Q4_1_SOME_F16, Q8_0, Q5_0, Q5_1, Q2_K, Q3_K,
+/// Q4_K, Q5_K, Q6_K, BF16 — matching `voxasr::whisper::Runtime::load_whisper`).
+pub const NATIVE_WHISPER_FTYPES: [i32; 14] = [0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 24];
+
+/// Deprecated 1.x GGML quantization suffixes that `voxasr` does not support.
+/// Empty since `voxasr` natively loads `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q2_K`,
+/// `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `Q8_0`, `BF16`, `F16`, and `F32`; files
+/// using unsupported exotic ggml weight types are still caught by
+/// [`deprecated_whisper_quant_ftype`].
+const DEPRECATED_WHISPER_QUANT_SUFFIXES: &[&str] = &[];
+
+/// If `name` carries a deprecated 1.x Whisper quantization suffix, return the
+/// stripped base model name (e.g. `"ggml-base.en-q5_0.bin"` -> `Some("base.en")`).
+pub fn strip_deprecated_whisper_quant_name(name: &str) -> Option<String> {
+    let base_file = std::path::Path::new(name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(name);
+    let stem = base_file
+        .strip_suffix(".bin")
+        .unwrap_or(base_file)
+        .strip_prefix("ggml-")
+        .unwrap_or_else(|| base_file.strip_suffix(".bin").unwrap_or(base_file));
+    let lower = stem.to_ascii_lowercase();
+    for suffix in DEPRECATED_WHISPER_QUANT_SUFFIXES {
+        if lower.ends_with(suffix) {
+            let cut = stem.len() - suffix.len();
+            return Some(stem[..cut].to_string());
+        }
+    }
+    None
+}
+
+/// Inspect a Whisper ggml `.bin` header (`lmgg`, LE `i32` `ftype` at offset 44..48).
+/// Returns `Some(ftype % 1000)` when the file is a valid `lmgg` binary whose weight
+/// type is outside [`NATIVE_WHISPER_FTYPES`].
+pub fn deprecated_whisper_quant_ftype(path: &std::path::Path) -> Option<i32> {
+    let mut head = [0u8; 48];
+    let mut f = std::fs::File::open(path).ok()?;
+    std::io::Read::read_exact(&mut f, &mut head).ok()?;
+    if &head[..4] != b"lmgg" {
+        return None;
+    }
+    let ftype = i32::from_le_bytes([head[44], head[45], head[46], head[47]]) % 1000;
+    (!NATIVE_WHISPER_FTYPES.contains(&ftype)).then_some(ftype)
+}
 
 impl NativeWhisper {
-    /// Why this configuration has to stay on whisper.cpp, if it does: the
-    /// engine honours every setting voxtype's whisper-rs path does except
-    /// these.
+    /// Why this Whisper configuration cannot run on voxtype 2.0's native
+    /// `voxasr` engine, if it cannot.
     pub fn unsupported(config: &WhisperConfig) -> Option<String> {
         let path = match super::whisper::resolve_model_path_in(&Config::models_dir(), &config.model)
         {
@@ -1001,7 +1212,7 @@ impl NativeWhisper {
         let ftype = i32::from_le_bytes([head[44], head[45], head[46], head[47]]) % 1000;
         if !NATIVE_WHISPER_FTYPES.contains(&ftype) {
             return Some(format!(
-                "{} uses weight type {ftype}; the native engine reads F32, F16 and Q8_0",
+                "{} uses unsupported ggml weight type {ftype}; run `voxtype setup migrate` to switch to a supported Whisper or Parakeet GGUF model",
                 path.display()
             ));
         }
@@ -1099,7 +1310,9 @@ impl NativeWhisper {
                 }
                 Ok(())
             }
-            Err(_) => super::whisper::WhisperTranscriber::check_gpu(config),
+            Err(why) => Err(TranscribeError::GpuUnavailable(format!(
+                "native engine: {why}"
+            ))),
         }
     }
 
@@ -1128,6 +1341,7 @@ impl NativeWhisper {
             window_overlap: 0,
             chunking: None,
             language: None,
+            transcript_style: None,
             text_normalization: false,
             runtime: registry().runtime(threads)?,
             state: Mutex::new(State::default()),
@@ -1402,6 +1616,7 @@ fn lines(text: &str, words: &[TimedWord], duration_secs: f32) -> Vec<TimedSegmen
 /// Whether the native engine transcribes `model` (a `[gguf]` model name or
 /// path): its architecture and head are ones voxasr has. An unreadable file
 /// is not, so it goes where it went before, the GGUF worker.
+#[cfg(test)]
 pub(crate) fn transcribes(model: &str) -> bool {
     resolve_model(model)
         .ok()
@@ -1427,12 +1642,14 @@ fn unix_now() -> u64 {
 /// or `None` when a Vulkan GPU was selected.
 fn native_cpu_fallback_reason(choice: &Choice, selected: &Selected) -> Option<String> {
     match selected {
-        Selected::Vulkan(_) => None,
+        Selected::Vulkan(_) | Selected::Hexagon(_) | Selected::Metal(_) => None,
         Selected::Cpu => Some(match choice {
             Choice::Cpu => "Device selection resolved to CPU (no Vulkan GPU selected)".to_string(),
             Choice::Vulkan(Some(index)) => {
                 format!("GPU device {index} not found: Vulkan backend selected CPU")
             }
+            Choice::Hexagon => "Hexagon NPU selected, but backend fell back to CPU".to_string(),
+            Choice::Metal => "Metal GPU selected, but backend fell back to CPU".to_string(),
             Choice::Auto | Choice::Vulkan(None) => {
                 "No GPU found: the native engine Vulkan backend enumerated no usable GPU"
                     .to_string()
@@ -1555,6 +1772,16 @@ mod tests {
         assert!(matches!(err, TranscribeError::ConfigError(_)), "{err}");
         let cfg = CohereConfig {
             model: "/nonexistent/voxtype/cohere.gguf".into(),
+            transcript_mode: "formal".into(),
+            ..Default::default()
+        };
+        let err = NativeTranscriber::cohere(&cfg, &InferenceConfig::default())
+            .err()
+            .unwrap();
+        assert!(matches!(err, TranscribeError::ConfigError(_)), "{err}");
+        let cfg = CohereConfig {
+            model: "/nonexistent/voxtype/cohere.gguf".into(),
+            transcript_mode: "clean".into(),
             ..Default::default()
         };
         let err = NativeTranscriber::cohere(&cfg, &InferenceConfig::default())
@@ -1595,14 +1822,21 @@ mod tests {
         ] {
             assert_eq!(NativeWhisper::unsupported(&cfg), None);
         }
-        // A quantization the engine does not read.
+        // Q5_0 (ftype 8, with quantization version 1000) is natively supported now.
         let q5 = WhisperConfig {
             model: ggml_header(&t, 1008),
             ..Default::default()
         };
-        assert!(NativeWhisper::unsupported(&q5)
+        assert_eq!(NativeWhisper::unsupported(&q5), None);
+
+        // An unsupported exotic quantization (ftype 6 = legacy Q4_2) is rejected.
+        let legacy_q4_2 = WhisperConfig {
+            model: ggml_header(&t, 1006),
+            ..Default::default()
+        };
+        assert!(NativeWhisper::unsupported(&legacy_q4_2)
             .unwrap()
-            .contains("weight type 8"));
+            .contains("weight type 6"));
     }
 
     #[test]
@@ -1626,16 +1860,13 @@ mod tests {
         );
     }
 
-    /// voxtype's language menu and constrained detection use whisper-rs's
-    /// table; the engine's must give every code and name the same id.
+    /// Every code and name in voxasr's Whisper language table resolves cleanly.
     #[test]
-    fn whisper_language_table_matches_whisper_rs() {
-        for id in 0..=whisper_rs::get_lang_max_id() {
-            let code = whisper_rs::get_lang_str(id).unwrap();
-            let name = whisper_rs::get_lang_str_full(id).unwrap();
-            assert_eq!(voxasr::whisper::lang_id(code), Some(id as usize), "{code}");
-            assert_eq!(voxasr::whisper::lang_id(name), Some(id as usize), "{name}");
-            assert_eq!(voxasr::whisper::lang_str(id as usize), Some(code));
+    fn whisper_language_table_roundtrips() {
+        for &(code, id, name) in voxasr::whisper_model::LANGUAGES.iter() {
+            assert_eq!(voxasr::whisper::lang_id(code), Some(id), "{code}");
+            assert_eq!(voxasr::whisper::lang_id(name), Some(id), "{name}");
+            assert_eq!(voxasr::whisper::lang_str(id), Some(code));
         }
         assert_eq!(voxasr::whisper::lang_id("xx"), None);
     }
@@ -1659,16 +1890,129 @@ mod tests {
     }
 
     #[test]
-    fn streaming_is_a_config_error() {
-        let cfg = ParakeetConfig {
+    fn parakeet_streaming_validates_config_and_resolves_model() {
+        let valid = ParakeetConfig {
             model: "/nonexistent/x.gguf".into(),
             streaming: true,
             ..Default::default()
         };
-        let err = NativeTranscriber::parakeet(&cfg, &InferenceConfig::default())
+        let err = NativeTranscriber::parakeet(&valid, &InferenceConfig::default())
+            .err()
+            .unwrap();
+        assert!(matches!(err, TranscribeError::ModelNotFound(_)), "{err}");
+
+        let invalid = ParakeetConfig {
+            model: "/nonexistent/x.gguf".into(),
+            streaming: true,
+            streaming_chunk_secs: 0.0,
+            ..Default::default()
+        };
+        let err = NativeTranscriber::parakeet(&invalid, &InferenceConfig::default())
             .err()
             .unwrap();
         assert!(matches!(err, TranscribeError::ConfigError(_)), "{err}");
+    }
+
+    #[test]
+    fn diff_cumulative_handles_append_and_revision() {
+        assert_eq!(diff_cumulative("", "Hello"), (0, "Hello".to_string()));
+        assert_eq!(
+            diff_cumulative("Hello", "Hello world"),
+            (0, " world".to_string())
+        );
+        assert_eq!(
+            diff_cumulative("Hello wrld", "Hello world"),
+            (3, "orld".to_string())
+        );
+    }
+
+    #[test]
+    fn diff_cumulative_handles_empty_identical_shrink_and_multibyte_utf8() {
+        assert_eq!(diff_cumulative("", ""), (0, String::new()));
+        assert_eq!(diff_cumulative("Hello", "Hello"), (0, String::new()));
+        assert_eq!(diff_cumulative("Hello", ""), (5, String::new()));
+        // Multi-byte Latin: "é" is 2 bytes, 1 char.
+        assert_eq!(
+            diff_cumulative("café", "café latte"),
+            (0, " latte".to_string())
+        );
+        assert_eq!(diff_cumulative("café", "cafe"), (1, "e".to_string()));
+        // CJK: 3-byte chars, backspace count must be chars, not bytes.
+        assert_eq!(
+            diff_cumulative("日本語テスト", "日本語です"),
+            (3, "です".to_string())
+        );
+        // 4-byte emoji:
+        assert_eq!(
+            diff_cumulative("hi 👋 world", "hi 🎉 world"),
+            (7, "🎉 world".to_string())
+        );
+    }
+
+    #[test]
+    fn device_choice_parses_hexagon_and_npu() {
+        assert_eq!(
+            device_choice("auto", &inference(Some("hexagon"))),
+            Choice::Hexagon
+        );
+        assert_eq!(
+            device_choice("auto", &inference(Some("NPU"))),
+            Choice::Hexagon
+        );
+        assert_eq!(device_choice("hexagon", &inference(None)), Choice::Hexagon);
+    }
+
+    #[test]
+    fn hexagon_selected_satisfies_gpu_required_and_cpu_fallback_reports_reason() {
+        let hex = Selected::Hexagon(voxasr::device::HexagonDevice {
+            name: "Qualcomm Hexagon NPU".to_string(),
+            soc: Some("Snapdragon X Elite".to_string()),
+            caps: voxasr::device::HexagonCaps::default(),
+            missing: None,
+        });
+        assert_eq!(native_cpu_fallback_reason(&Choice::Hexagon, &hex), None);
+        assert_eq!(native_cpu_fallback_reason(&Choice::Auto, &hex), None);
+
+        let fallback = native_cpu_fallback_reason(&Choice::Hexagon, &Selected::Cpu)
+            .expect("Hexagon fallback to CPU must be reported");
+        assert!(fallback.contains("Hexagon NPU"), "{fallback}");
+    }
+
+    #[test]
+    fn gguf_with_empty_architecture_does_not_reject_valid_gguf_header_on_arch_mismatch() {
+        // Minimal GGUF v3 header with general.architecture = "sensevoice".
+        // Previously, empty GgufConfig.architecture ("") caused an immediate
+        // "is a 'sensevoice' GGUF, not the configured '' architecture" error.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sensevoice-stub.gguf");
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"GGUF");
+        buf.extend_from_slice(&3u32.to_le_bytes()); // version 3
+        buf.extend_from_slice(&0u64.to_le_bytes()); // n_tensors = 0
+        buf.extend_from_slice(&1u64.to_le_bytes()); // n_kv = 1
+                                                    // key: "general.architecture"
+        let key = b"general.architecture";
+        buf.extend_from_slice(&(key.len() as u64).to_le_bytes());
+        buf.extend_from_slice(key);
+        buf.extend_from_slice(&8u32.to_le_bytes()); // GGUF_TYPE_STRING
+        let val = b"sensevoice";
+        buf.extend_from_slice(&(val.len() as u64).to_le_bytes());
+        buf.extend_from_slice(val);
+        std::fs::write(&path, &buf).unwrap();
+
+        let cfg = GgufConfig {
+            model: path.to_string_lossy().into_owned(),
+            architecture: String::new(),
+            ..Default::default()
+        };
+        let err = NativeTranscriber::gguf(&cfg, &InferenceConfig::default())
+            .err()
+            .expect("stub GGUF without weights cannot load")
+            .to_string();
+        assert!(
+            !err.contains("not the configured '' architecture"),
+            "empty architecture should accept file's own arch, got: {err}"
+        );
     }
 
     #[test]

@@ -400,26 +400,26 @@
                 </h2>
                 <p class="description">For Omarchy, Arch, NixOS, Ubuntu, Debian, Fedora, and more</p>
                 <div class="download-buttons">
-                    <a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.5/voxtype_1.4.5-1_amd64.deb" class="download-btn">
+                    <a href="https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype_2.0.0-1_amd64.deb" class="download-btn">
                         <!-- Package icon with Debian red -->
                         <svg class="pkg-icon" viewBox="0 0 24 24" fill="none">
                             <path d="M4 8l8-4 8 4v8l-8 4-8-4V8z" fill="#A80030"/>
                             <path d="M4 8l8 4 8-4M12 12v8" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
                             <path d="M12 4l8 4-8 4-8-4 8-4z" fill="#d4264a"/>
                         </svg>
-                        Download .deb
+                        Download .deb (amd64)
                     </a>
-                    <a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.5/voxtype-1.4.5-1.x86_64.rpm" class="download-btn secondary">
+                    <a href="https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-1.x86_64.rpm" class="download-btn secondary">
                         <!-- Package icon with Fedora blue -->
                         <svg class="pkg-icon" viewBox="0 0 24 24" fill="none">
                             <path d="M4 8l8-4 8 4v8l-8 4-8-4V8z" fill="#3c6eb4"/>
                             <path d="M4 8l8 4 8-4M12 12v8" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
                             <path d="M12 4l8 4-8 4-8-4 8-4z" fill="#51A2DA"/>
                         </svg>
-                        Download .rpm
+                        Download .rpm (x86_64)
                     </a>
                 </div>
-                <span class="version-badge">v1.4.5</span>
+                <span class="version-badge">v2.0.0</span>
             </div>
 
             <!-- macOS -->
@@ -448,7 +448,7 @@
                         Install via Homebrew
                     </a>
                 </div>
-                <span class="version-badge">v1.4.5</span>
+                <span class="version-badge">v2.0.0</span>
             </div>
         </div>
     </section>
@@ -533,9 +533,8 @@
                     <li>Omarchy</li>
                     <li>Arch Linux (via AUR)</li>
                     <li>NixOS</li>
-                    <li>Ubuntu 24.04+ or Debian Trixie+</li>
-                    <li>Fedora 39+</li>
-                    <li>glibc 2.39 or later (Ubuntu 24.04+, Debian Trixie+, Fedora 40+)</li>
+                    <li>Ubuntu 22.04+, Debian 12+, Fedora 39+, openSUSE, AlmaLinux 9+</li>
+                    <li>glibc 2.34+ for core voxtype (2.39+ for optional GTK4 companions)</li>
                     <li>PipeWire or PulseAudio</li>
                     <li>Wayland or X11</li>
                 </ul>
@@ -556,7 +555,7 @@
     <!-- Alternative Downloads -->
     <section class="alt-downloads">
         <h2>Other Options</h2>
-        <p>Choose Linux binary variants (x86_64 Vulkan/AVX-512/AVX2/baseline and ARM64/Snapdragon X <code>aarch64-cpu</code>) from the <a href="https://github.com/peteonrails/voxtype/releases/tag/v1.4.0">v1.4.0 release assets</a>. Local GGUF models run in-process via <code>voxasr</code> by default with no separate worker required. Distribution repositories and Homebrew may update on their own schedules.</p>
+        <p>Voxtype 2.0 ships one unified Linux binary per architecture backed by <code>voxasr</code>: runtime-dispatched CPU SIMD plus <code>dlopen</code> Vulkan GPU acceleration on both <code>x86_64</code> and <code>aarch64</code>, with Hexagon NPU detection on Snapdragon X and no ONNX Runtime, CUDA, or ROCm companion libraries. Grab <code>voxtype-2.0.0-linux-x86_64</code>, <code>voxtype-2.0.0-linux-aarch64</code>, <code>voxtype_2.0.0-1_arm64.deb</code>, <code>voxtype-2.0.0-1.aarch64.rpm</code>, or FUSE3 AppImages (<code>voxtype-2.0.0-x86_64.AppImage</code>, <code>voxtype-2.0.0-aarch64.AppImage</code>) from the <a href="https://github.com/peteonrails/voxtype/releases/tag/v2.0.0">v2.0.0 release assets</a>, or install on Linux via Homebrew (<code>brew install peteonrails/voxtype/voxtype</code>).</p>
         <div class="alt-links">
             <a href="https://github.com/peteonrails/voxtype/releases">All Releases on GitHub</a>
             <a href="https://aur.archlinux.org/packages/voxtype-bin">Pre-built Binaries (AUR)</a>

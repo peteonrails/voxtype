@@ -41,10 +41,18 @@ Item {
   property bool declinedHere: false
   property string actionError: ""
 
+  // R2 legacy 1.x multi-binary/shim/systemd artifacts from `setup migrate --json`
+  property var legacyArtifacts: []
+  property string busyProfile: ""
+  property bool cleaningUpBinaries: false
+  property var binaryCleanupResult: null
+
   signal acceptRequested(string offerId)
+  signal acceptProfileRequested(string profile, string offerId)
   signal cancelRequested()
   signal declineRequested()
   signal cleanupRequested()
+  signal cleanupBinariesRequested()
 
   readonly property color dim: Qt.darker(ShellTheme.Color.foreground, 1.5)
 
@@ -97,15 +105,79 @@ Item {
     return true
   }
 
+  readonly property var profileOffers: {
+    var raw = root.status ? root.status.profile_offers : null
+    if (!raw || raw.length === undefined) return []
+    var out = []
+    for (var i = 0; i < raw.length; i++) {
+      var p = raw[i]
+      if (!p || !p.profile || !p.offers || p.offers.length === undefined || p.offers.length === 0) continue
+      var offerList = []
+      for (var j = 0; j < p.offers.length; j++) {
+        var o = p.offers[j]
+        if (o && o.id) offerList.push({
+          id: String(o.id),
+          engine: String(o.engine || ""),
+          model: String(o.model || ""),
+          title: String(o.title || o.model || o.id),
+          detail: String(o.detail || ""),
+          bytes: Number(o.download_bytes)
+        })
+      }
+      if (offerList.length > 0) {
+        out.push({
+          profile: String(p.profile),
+          currentEngine: p.current ? String(p.current.engine || "") : "",
+          currentModel: p.current ? String(p.current.model || "") : "",
+          offers: offerList
+        })
+      }
+    }
+    return out
+  }
+
+  readonly property int orphanArtifactCount: {
+    var raw = root.status ? root.status.models_dir_artifacts : null
+    return (raw && raw.length !== undefined) ? raw.length : 0
+  }
+
+  readonly property var legacyArtifactList: {
+    var raw = root.legacyArtifacts
+    if (!raw || raw.length === undefined) return []
+    var out = []
+    for (var i = 0; i < raw.length; i++) {
+      if (raw[i]) out.push(raw[i])
+    }
+    return out
+  }
+
+  readonly property bool hasUserFixableLegacy: {
+    for (var i = 0; i < root.legacyArtifactList.length; i++) {
+      var item = root.legacyArtifactList[i]
+      if (item.writable_by_user === true && item.safe_auto_fix === true && !item.owned_by_package) return true
+    }
+    return false
+  }
+  readonly property bool hasElevatedFixableLegacy: {
+    for (var i = 0; i < root.legacyArtifactList.length; i++) {
+      var item = root.legacyArtifactList[i]
+      if (item.writable_by_user !== true && item.safe_auto_fix === true && !item.owned_by_package) return true
+    }
+    return false
+  }
+  readonly property bool hasCleanableLegacy: hasUserFixableLegacy || hasElevatedFixableLegacy
+
   readonly property bool hasOffers: offers.length > 0
-  readonly property bool active: hasOffers || cleanup !== null
+  readonly property bool hasProfileOffers: profileOffers.length > 0
+  readonly property bool hasLegacyArtifacts: legacyArtifactList.length > 0
+  readonly property bool active: hasOffers || cleanup !== null || hasProfileOffers || hasLegacyArtifacts
   readonly property bool showKeep: hasOffers && !allDeclined && !declinedHere
   readonly property bool showNotice: hasOffers && removalNotice !== null
     && removalNotice.message !== "" && (declinedHere || anyDeclined)
   readonly property bool accepting: busyOfferId !== ""
   // Nothing else may start while an accept, a decline or a cleanup is running,
   // or while a plain model download holds the one download slot.
-  readonly property bool locked: downloadBusy || declining || cleaningUp
+  readonly property bool locked: downloadBusy || declining || cleaningUp || cleaningUpBinaries
 
   function formatBytes(bytes) {
     var n = Number(bytes)
@@ -278,7 +350,7 @@ Item {
           visible: root.removalNotice !== null
           width: parent.width - keepButton.width - parent.spacing
           anchors.verticalCenter: keepButton.verticalCenter
-          text: "Keeping this model means you can't upgrade to voxtype 2.0."
+          text: "This 1.x model is no longer supported in voxtype 2.0; migrate to a 2.0 model for local dictation."
           color: root.dim
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
@@ -361,6 +433,174 @@ Item {
           tooltipText: root.cleanup ? "Delete the files of " + root.cleanup.model : ""
           bordered: true
           onClicked: root.cleanupRequested()
+        }
+      }
+
+      // R3 profile migrations
+      Column {
+        objectName: "upgradeProfileOffers"
+        visible: root.hasProfileOffers
+        width: parent.width
+        spacing: Style.spacing.md
+
+        PanelSectionHeader { text: "PROFILE MIGRATIONS" }
+
+        Repeater {
+          model: root.profileOffers
+
+          Column {
+            id: profEntry
+            required property var modelData
+            width: parent.width
+            spacing: Style.spacing.xs
+
+            Text {
+              width: parent.width
+              text: "[profiles." + profEntry.modelData.profile + "]  ·  "
+                + profEntry.modelData.currentEngine + " / " + profEntry.modelData.currentModel
+              color: ShellTheme.Color.foreground
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+              wrapMode: Text.WordWrap
+            }
+
+            Repeater {
+              model: profEntry.modelData.offers
+
+              Item {
+                id: profOffer
+                required property var modelData
+                readonly property bool running: root.busyProfile === profEntry.modelData.profile
+                  && root.busyOfferId === profOffer.modelData.id
+                width: parent.width
+                implicitHeight: Math.max(profOfferText.implicitHeight, profAcceptBtn.implicitHeight)
+                height: implicitHeight
+
+                Text {
+                  id: profOfferText
+                  anchors.left: parent.left
+                  anchors.right: profAcceptBtn.left
+                  anchors.rightMargin: Style.spacing.controlGap
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: "→ " + profOffer.modelData.engine + " / " + profOffer.modelData.model
+                  color: root.dim
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.WordWrap
+                }
+
+                Button {
+                  id: profAcceptBtn
+                  objectName: "upgradeProfileAccept:" + profEntry.modelData.profile + ":" + profOffer.modelData.id
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  visible: !profOffer.running
+                  enabled: !root.locked
+                  opacity: root.locked ? 0.45 : 1.0
+                  text: "Migrate"
+                  bordered: true
+                  onClicked: root.acceptProfileRequested(profEntry.modelData.profile, profOffer.modelData.id)
+                }
+
+                DownloadProgress {
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  visible: profOffer.running
+                  pct: root.downloadPct
+                  file: root.downloadFile
+                  cancelling: root.downloadCancelling
+                  onCancelRequested: root.cancelRequested()
+                }
+              }
+            }
+          }
+        }
+      }
+
+      Text {
+        objectName: "upgradeOrphanNotice"
+        visible: root.orphanArtifactCount > 0 && root.cleanup === null
+        width: parent.width
+        text: root.orphanArtifactCount
+          + " legacy 1.x model artifact(s) remain in your models folder (never deleted automatically). "
+          + "Migrate to a 2.0 model and run Remove old model files when ready."
+        color: root.dim
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        wrapMode: Text.WordWrap
+      }
+
+      // R2 legacy 1.x binary/shim/systemd artifacts
+      Column {
+        objectName: "upgradeLegacyBinaries"
+        visible: root.hasLegacyArtifacts
+        width: parent.width
+        spacing: Style.spacing.sm
+
+        PanelSectionHeader { text: "1.X MULTI-BINARY / SHIM ARTIFACTS" }
+
+        Repeater {
+          model: root.legacyArtifactList
+
+          Column {
+            required property var modelData
+            width: parent.width
+            spacing: Style.spacing.xxs
+
+            Text {
+              width: parent.width
+              text: {
+                var scope = modelData.owned_by_package
+                  ? ("package: " + String(modelData.owned_by_package))
+                  : (modelData.writable_by_user && modelData.safe_auto_fix)
+                    ? "user-fixable"
+                    : modelData.safe_auto_fix
+                      ? "root-unowned"
+                      : "manual"
+                return "[" + scope + "] " + String(modelData.detail || "")
+              }
+              color: ShellTheme.Color.foreground
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            Text {
+              visible: !!modelData.owned_by_package
+              width: parent.width
+              text: modelData.owned_by_package
+                ? ("Owned by installed package " + String(modelData.owned_by_package) + " — upgrade to voxtype 2.0 or remove with your package manager rather than deleting files directly.")
+                : ""
+              color: root.dim
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            TextEdit {
+              visible: !(modelData.writable_by_user && modelData.safe_auto_fix) && text !== ""
+              width: parent.width
+              readOnly: true
+              selectByMouse: true
+              text: modelData.remediation_command ? String(modelData.remediation_command) : ""
+              color: ShellTheme.Color.accent
+              selectionColor: Util.alpha(ShellTheme.Color.accent, 0.45)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              wrapMode: TextEdit.Wrap
+            }
+          }
+        }
+
+        Button {
+          objectName: "upgradeCleanupBinariesButton"
+          visible: root.hasCleanableLegacy
+          enabled: !root.locked
+          opacity: root.locked ? 0.45 : 1.0
+          text: root.cleaningUpBinaries ? "Cleaning up…" : "Clean up 1.x artifacts"
+          bordered: true
+          onClicked: root.cleanupBinariesRequested()
         }
       }
 

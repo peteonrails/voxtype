@@ -1,6 +1,6 @@
 ---
 name: update-docs
-description: Update voxtype documentation for releases and features. Use when adding features, fixing bugs, or preparing releases. Covers user manual, troubleshooting, website, release notes, and contributor credits.
+description: Update voxtype documentation for releases and features. Use when adding features, fixing bugs, or preparing releases. Covers user manual, install guides across every supported artifact (deb, rpm, AUR, Homebrew, AppImage, Nix/Cachix, macOS), troubleshooting, website, release notes, and contributor credits.
 user-invocable: true
 allowed-tools:
   - Read
@@ -16,29 +16,56 @@ allowed-tools:
 
 Guide for updating voxtype documentation across all locations.
 
+**Core release rule — Artifact & Doc Parity:** Every release must update documentation for **every supported distribution artifact** alongside the binaries themselves. Never ship a binary/package update without checking its install docs, download URLs, caveats, and version pins, and never document or link to an artifact (such as AppImage or macOS `.dmg`) that was not actually built and uploaded to the release.
+
 ## Documentation Locations
 
 | Document | Location | When to Update |
 |----------|----------|----------------|
+| Install Guide (Linux, macOS, Homebrew, AUR, Nix/Cachix, AppImage, Standalone, Source) | `docs/INSTALL.md` | Every release: pinned versions, binary names, package commands, AppImage status, Cachix cache info |
+| macOS Install & Troubleshooting | `docs/INSTALL_MACOS.md`, `docs/MACOS_TROUBLESHOOTING.md` | Every release affecting macOS `.dmg`, Homebrew Cask/Formula, signing/notarization, or setup flow |
 | User Manual | `docs/USER_MANUAL.md` | New features, usage changes |
-| Configuration Guide | `docs/CONFIGURATION.md` | New config options |
+| Configuration Guide | `docs/CONFIGURATION.md` | New or changed config options |
 | Troubleshooting | `docs/TROUBLESHOOTING.md` | New error conditions, fixes |
 | FAQ | `docs/FAQ.md` | Common questions |
-| README | `README.md` | Major features, installation changes |
-| User setup skill | `skills/voxtype-setup/SKILL.md` | Every release: new or changed commands, config keys, engines, models, output options |
-| Website News | `website/news/index.html` | Every release |
-| GitHub Release | GitHub Releases | Every release |
-| Obsidian Vault | `~/Documents/markdown-notes/Voxtype/` | Session notes, decisions |
+| README & Changelog | `README.md`, `CHANGELOG.md` | Every release: highlights, install options, contributor credits |
+| Homebrew Tap Docs & Caveats | `packaging/homebrew/voxtype.rb` (stable), `packaging/homebrew/voxtype-rc.rb` (RC), `packaging/homebrew/Casks/voxtype.rb`, `peteonrails/homebrew-voxtype` | Every release: version, checksums, caveats, setup commands, tap README (never put `-rc` builds in `Formula/voxtype.rb`) |
+| AUR Post-Upgrade Notes | `packaging/arch-bin/voxtype-bin.install`, `packaging/arch-bin-rc/voxtype-bin-rc.install` | Every release / RC: `post_upgrade()` highlights and instructions |
+| User Setup Skill | `skills/voxtype-setup/SKILL.md` | Every release: commands, flags, config keys, engines, models, output drivers |
+| Website Downloads & Home | `website/index.html`, `website/download/index.html`, `website/compare/*.html` | Every release: version badges, verified download links for every shipped artifact |
+| Website News | `website/news/index.html` | Every release: matching article for GitHub release notes |
+| GitHub Release Notes | GitHub Releases | Every release (created by hand immediately after tag push) |
+| Obsidian Vault | `~/Documents/markdown-notes/Voxtype/` | Session notes, release drafts, decisions |
 
 ## Writing Style
 
 **Avoid AI writing patterns:**
 - No em-dashes (—) - use colons or separate sentences
 - No "delve", "leverage", "utilize", "streamline", "robust", "seamless"
-- No excessive hedging ("It's worth noting...", "Interestingly...")
+- No excessive hedging ("It's worth noting that...", "Interestingly...")
 - No punchy one-liners ("And that's the point.", "Simple as that.")
 - No sentence fragments for effect ("The result? Faster builds.")
 - Write plainly and directly
+
+## Install & Artifact Documentation Sync
+
+Before merging any release to `main` (which deploys `voxtype.io`), check every supported distribution channel:
+
+1. **Debian / Ubuntu & Fedora / RHEL:** `.deb` (`amd64`, `arm64`) and `.rpm` (`x86_64`, `aarch64`) filenames and URLs in `docs/INSTALL.md`, `website/index.html`, and `website/download/index.html` match the uploaded release assets.
+2. **Standalone Linux binaries:** `voxtype-<ver>-linux-{x86_64,aarch64}` commands in `docs/INSTALL.md` and `website/download/index.html` match the uploaded assets.
+3. **Homebrew:** `Formula/voxtype.rb` and `Casks/voxtype.rb` track stable GA releases ONLY; `Formula/voxtype-rc.rb` tracks `-rc` pre-releases (`brew install peteonrails/voxtype/voxtype-rc`). Both `peteonrails/homebrew-voxtype` and `packaging/homebrew/` stay in sync, and their `caveats` plus `docs/INSTALL.md` / `docs/INSTALL_MACOS.md` / `README.md` / `website/download/index.html` agree on install commands.
+4. **AppImage:**
+   - If AppImage IS built and attached to the release: update `docs/INSTALL.md` (`### AppImage` and Quick Install), `website/download/index.html`, `README.md`, `scripts/check-website-versions.sh`, and `scripts/test-install-appimage-guidance.py`.
+   - If AppImage is NOT attached to the release: run `python3 scripts/test-install-appimage-guidance.py` to guarantee no fabricated `.AppImage` download links exist.
+5. **Arch Linux / AUR:** `docs/INSTALL.md` (`### Arch Linux`) and `.install` `post_upgrade()` notes reflect current stable (`voxtype-bin`, `voxtype`) and RC (`voxtype-bin-rc`) channels.
+6. **NixOS & Cachix:** `docs/INSTALL.md` (`### NixOS` and `#### Binary Cache (Cachix)`) pins the release tag and current Cachix cache URL/public key (`https://voxtype.cachix.org`).
+7. **macOS:** `docs/INSTALL_MACOS.md`, `docs/INSTALL.md` (`### macOS`), and `website/download/index.html` match the actual macOS `.dmg` filename and signing/notarization state.
+
+Run automated checks:
+```bash
+./scripts/check-website-versions.sh
+python3 scripts/test-install-appimage-guidance.py
+```
 
 ## User Manual Updates
 
@@ -102,12 +129,12 @@ Every GitHub release needs a matching news article. Follow v0.4.10/v0.4.11 as ex
 
 Structure:
 ```html
-<article class="news-article" id="v0415">
+<article class="news-article" id="v200">
     <div class="article-meta">
-        <time datetime="2026-01-20">January 20, 2026</time>
+        <time datetime="2026-12-28">December 28, 2026</time>
         <span class="article-tag">Release</span>
     </div>
-    <h2>v0.4.15: Feature Summary</h2>
+    <h2>v2.0.0: Feature Summary</h2>
     <div class="article-body">
         <p>Intro paragraph...</p>
 
@@ -129,7 +156,7 @@ Add new articles at the TOP of the articles list.
 ## GitHub Release Notes
 
 Format:
-- Title: `v0.4.15: Feature Summary`
+- Title: `v2.0.0: Feature Summary`
 - Brief intro paragraph
 - `###` sections for each feature
 - `**Why use it:**` callouts
@@ -137,8 +164,6 @@ Format:
 - Downloads table with checksums
 
 ## Obsidian Vault Notes
-
-Use the `/obsidian` skill to save session context.
 
 Location: `~/Documents/markdown-notes/Voxtype/`
 
@@ -177,15 +202,16 @@ Add to the website's contributors or about page if significant contribution.
 
 ## Release Documentation Checklist
 
-- [ ] Update `docs/USER_MANUAL.md` for new features
-- [ ] Update `docs/CONFIGURATION.md` for new options
-- [ ] Update `docs/TROUBLESHOOTING.md` for new error conditions
-- [ ] Add news article to `website/news/index.html`
-- [ ] Create GitHub release with notes
-- [ ] Update `packaging/arch-bin/voxtype-bin.install` post_upgrade message
-- [ ] Credit contributors in Cargo.toml and README
-- [ ] Check `skills/voxtype-setup/SKILL.md`: every command and config key it names still exists (`voxtype --help`, `voxtype config schema`), its recommendations cover what shipped, and anything it calls planned (built-in history, #209) is updated once released
-- [ ] Save session notes to Obsidian vault
+- [ ] Update `CHANGELOG.md` and `README.md` (including contributor credits in `Cargo.toml` and `README.md`)
+- [ ] Update `docs/USER_MANUAL.md`, `docs/CONFIGURATION.md`, `docs/TROUBLESHOOTING.md`, and `docs/FAQ.md` for new features/options/errors
+- [ ] Update `docs/INSTALL.md` and `docs/INSTALL_MACOS.md` for **every** supported artifact (`.deb`, `.rpm`, Standalone Linux, AUR, Homebrew Formula & Cask, NixOS + Cachix, macOS `.dmg`, AppImage status/links, Source)
+- [ ] Update `packaging/homebrew/voxtype.rb` + `Casks/voxtype.rb` caveats (and `peteonrails/homebrew-voxtype` tap)
+- [ ] Update `packaging/arch-bin/voxtype-bin.install` / `packaging/arch-bin-rc/voxtype-bin-rc.install` `post_upgrade()` highlights
+- [ ] Update `website/news/index.html`, `website/index.html`, `website/download/index.html`, and `website/compare/*.html`
+- [ ] Run `./scripts/check-website-versions.sh` and `python3 scripts/test-install-appimage-guidance.py` (or verify live AppImage URLs if shipped)
+- [ ] Create GitHub release with notes by hand immediately after pushing the tag
+- [ ] Check `skills/voxtype-setup/SKILL.md`: every command and config key it names still exists (`voxtype --help`, `voxtype config schema`), its recommendations cover what shipped, and anything it called planned is updated once released
+- [ ] Save release notes and session context to `~/Documents/markdown-notes/Voxtype/`
 
 ## CLI Help Text
 

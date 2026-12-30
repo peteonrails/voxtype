@@ -1,11 +1,9 @@
 //! Shared inference settings: `[inference]`.
 //!
-//! Settings here apply across engines rather than to one of them. The
-//! native engine (`transcribe::native`) acts on them. whisper.cpp, ONNX
-//! Runtime and the GGUF worker do not: each keeps using its own per-engine
-//! `threads`, `gguf_backend` and `gpu_isolation`. Every field defaults to
-//! "not set", so a config without the section, or with a value this version
-//! does not know, behaves exactly as before.
+//! Settings here apply across engines in the unified VoxASR runtime
+//! (`transcribe::native`). Every field defaults to "not set", so a config
+//! without the section, or with a value this version does not know, behaves
+//! identically to the defaults.
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -52,11 +50,7 @@ impl EngineRuntime {
     }
 
     pub const fn default_for_build() -> Self {
-        if cfg!(feature = "native-engine") {
-            Self::Native
-        } else {
-            Self::Legacy
-        }
+        Self::Native
     }
 
     /// The runtime for a family: `VOXTYPE_RUNTIME` when set to a known

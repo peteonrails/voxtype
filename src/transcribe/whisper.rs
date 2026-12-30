@@ -7,15 +7,11 @@
 //! - Auto-detect: Let Whisper detect from all ~99 supported languages
 //! - Constrained auto-detect: Detect from a user-specified subset of languages
 
-use super::{RequestHints, RuntimeMetadata, TimedSegment, Transcriber};
-use crate::config::{Config, LanguageConfig, WhisperConfig};
+use super::{RequestHints, TimedSegment};
+use crate::config::{LanguageConfig, WhisperConfig};
 use crate::error::TranscribeError;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use whisper_rs::{
-    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
-};
 
 /// Language for the next transcription, set by the hotkey listener from
 /// `hotkey.language_modifiers`. Takes precedence over the configured language.
@@ -74,7 +70,7 @@ pub(crate) struct WhisperFlow {
     context_window_optimization: bool,
     /// Initial prompt to provide context for transcription
     initial_prompt: Option<String>,
-    /// Profile vocabulary selected for the current recording.
+    /// Vocabulary selected for the current recording.
     active_vocabulary: Mutex<Vec<String>>,
     /// Two-letter code for the language used during the most recent
     /// transcription. Populated for single-language and constrained
@@ -253,8 +249,9 @@ impl WhisperFlow {
     /// Select the best language from allowed languages using Whisper's language detection.
     ///
     /// This runs the mel spectrogram computation and language detection head to get
-    /// probabilities for all languages, then picks the highest-probability language
-    /// from the user's allowed set.
+    /// probabilities for all languages, then picks the highest-scoring language
+    /// from the user's allowed set. Probability placed on closely related languages
+    /// outside the allowed set is pooled into the allowed family member(s) (#878).
     fn select_language_from_allowed(
         &self,
         backend: &dyn WhisperBackend,
@@ -264,20 +261,33 @@ impl WhisperFlow {
         // Run language detection to get probabilities for all languages
         let (detected_id, probs) = backend.lang_detect(samples, self.threads)?;
 
-        // Find the highest-probability language from our allowed set
+        // Find the highest-scoring language from our allowed set, pooling
+        // probability from unallowed close relatives so e.g. Norwegian heard
+        // as Swedish or Danish does not fall back to English (#878).
         let mut best_lang = None;
-        let mut best_prob = -1.0f32;
+        let mut best_score = -1.0f32;
+        let mut best_raw = 0.0f32;
 
         for lang in allowed {
-            if let Some(lang_id) = backend.lang_id(lang) {
-                if let Some(&prob) = probs.get(lang_id as usize) {
-                    if prob > best_prob {
-                        best_prob = prob;
-                        best_lang = Some(lang.clone());
-                    }
-                }
-            } else {
+            let Some(lang_id) = backend.lang_id(lang) else {
                 tracing::warn!("Unknown language code '{}' in language array", lang);
+                continue;
+            };
+            let Some(&raw_prob) = usize::try_from(lang_id).ok().and_then(|i| probs.get(i)) else {
+                continue;
+            };
+            let pooled_relatives: f32 = close_language_relatives(lang)
+                .iter()
+                .filter(|&&rel| !allowed.iter().any(|a| a.eq_ignore_ascii_case(rel)))
+                .filter_map(|&rel| backend.lang_id(rel))
+                .filter_map(|rel_id| usize::try_from(rel_id).ok().and_then(|i| probs.get(i)))
+                .copied()
+                .sum();
+            let score = raw_prob + pooled_relatives;
+            if score > best_score {
+                best_score = score;
+                best_raw = raw_prob;
+                best_lang = Some(lang.clone());
             }
         }
 
@@ -292,13 +302,24 @@ impl WhisperFlow {
 
         // Log the detection result
         let detected_lang = backend.lang_str(detected_id).unwrap_or("unknown");
-        tracing::info!(
-            "Language detection: Whisper detected '{}', selected '{}' (prob={:.1}%) from allowed {:?}",
-            detected_lang,
-            selected,
-            best_prob * 100.0,
-            allowed
-        );
+        if best_score > best_raw {
+            tracing::info!(
+                "Language detection: Whisper detected '{}', selected '{}' (prob={:.1}%, raw={:.1}%) from allowed {:?}",
+                detected_lang,
+                selected,
+                best_score * 100.0,
+                best_raw * 100.0,
+                allowed
+            );
+        } else {
+            tracing::info!(
+                "Language detection: Whisper detected '{}', selected '{}' (prob={:.1}%) from allowed {:?}",
+                detected_lang,
+                selected,
+                best_score * 100.0,
+                allowed
+            );
+        }
 
         Ok(selected)
     }
@@ -517,317 +538,34 @@ impl WhisperFlow {
     }
 }
 
-/// Whisper-based transcriber (whisper.cpp through whisper-rs)
-pub struct WhisperTranscriber {
-    /// Whisper context (holds the model)
-    ctx: WhisperContext,
-    flow: WhisperFlow,
-    runtime: RuntimeMetadata,
-    cpu_context: bool,
-    decoded: AtomicBool,
-    /// Kept between transcriptions, since creating one allocates the KV
-    /// caches and compute buffers again.
-    state: Mutex<Option<WhisperState>>,
-    /// The GPU the model is on, for the crash breadcrumb; `None` on the CPU.
-    gpu_device: Option<String>,
-    /// Marks freeing the model as GPU work. Last, so it outlives the
-    /// context and state it covers.
-    gpu_unload: Option<crate::gpu_quarantine::Phase>,
-}
+/// Groups of closely related languages that Whisper frequently confuses with
+/// one another (#878). During constrained language detection, probability mass
+/// placed on an unallowed relative is pooled into the allowed family member(s)
+/// instead of being discarded. Relatives that are themselves in the allowed
+/// set keep their own mass.
+const CLOSE_LANGUAGE_FAMILIES: &[&[&str]] = &[
+    // North Germanic / Scandinavian
+    &["no", "nn", "sv", "da", "is", "fo"],
+    // Czech / Slovak
+    &["cs", "sk"],
+    // Serbo-Croatian (Croatian / Serbian / Bosnian)
+    &["hr", "sr", "bs"],
+    // Malay / Indonesian
+    &["ms", "id"],
+    // Galician / Portuguese
+    &["gl", "pt"],
+];
 
-impl Drop for WhisperTranscriber {
-    /// Freeing GPU buffers is driver code too (#814), so a crash in it is
-    /// recorded like one while transcribing.
-    fn drop(&mut self) {
-        self.gpu_unload = self.gpu_phase("unload");
-    }
-}
-
-impl WhisperTranscriber {
-    /// Create a new whisper transcriber
-    pub fn new(config: &WhisperConfig) -> Result<Self, TranscribeError> {
-        let model_path = resolve_model_path(&config.model)?;
-
-        tracing::info!("Loading whisper model from {:?}", model_path);
-        let start = std::time::Instant::now();
-
-        let mut ctx_params = WhisperContextParameters::default();
-        let device_index = gpu_device_index(config);
-        if let Some(device) = device_index {
-            tracing::info!("Using GPU device index {}", device);
-            ctx_params.gpu_device(device);
-        }
-        if config.gpu_required {
-            Self::check_gpu_with_index(device_index.unwrap_or(0))?;
-        }
-        ctx_params.flash_attn(config.flash_attention);
-        if config.flash_attention {
-            tracing::info!("Flash attention enabled");
-        }
-        // A GPU that crashed voxtype recently stays off for a while.
-        let quarantined = GPU_BACKEND
-            .filter(|_| ctx_params.use_gpu)
-            .and_then(|_| crate::gpu_quarantine::cpu_reason());
-        if let Some(ref reason) = quarantined {
-            tracing::warn!("{}; loading Whisper on the CPU", reason);
-            ctx_params.use_gpu(false);
-        }
-
-        let cpu_context = !ctx_params.use_gpu;
-        let gpu_device = GPU_BACKEND.filter(|_| !cpu_context).map(|backend| {
-            device_index
-                .map(|i| format!("{backend}:{i}"))
-                .unwrap_or_else(|| format!("{backend}:default"))
-        });
-        let model_path_str = model_path
-            .to_str()
-            .ok_or_else(|| TranscribeError::ModelNotFound("Invalid path".to_string()))?;
-        // Route whisper.cpp and ggml C logs through whisper-rs's logging hooks
-        // instead of flooding stderr/journald on every recording (#1098).
-        whisper_rs::install_logging_hooks();
-
-        let ctx = {
-            let _gpu = gpu_device
-                .as_deref()
-                .map(|device| crate::gpu_quarantine::phase("whisper", device, "load"));
-            WhisperContext::new_with_params(model_path_str, ctx_params)
-                .map_err(|e| TranscribeError::InitFailed(e.to_string()))?
-        };
-
-        tracing::info!("Model loaded in {:.2}s", start.elapsed().as_secs_f32());
-        let runtime = RuntimeMetadata {
-            model: Some(model_path.display().to_string()),
-            backend: None,
-            model_load_ms: Some(start.elapsed().as_millis() as u64),
-        };
-
-        if let (Some(backend), None) = (GPU_BACKEND, &quarantined) {
-            report_gpu_outcome(backend, device_index.unwrap_or(0), &ggml_gpu_devices());
-        }
-
-        let threads = config.threads.unwrap_or_else(|| num_cpus::get().min(4));
-
-        Ok(Self {
-            ctx,
-            flow: WhisperFlow::new(config, threads),
-            runtime,
-            cpu_context,
-            decoded: AtomicBool::new(false),
-            state: Mutex::new(None),
-            gpu_device,
-            gpu_unload: None,
+fn close_language_relatives(code: &str) -> &'static [&'static str] {
+    CLOSE_LANGUAGE_FAMILIES
+        .iter()
+        .copied()
+        .find(|family| {
+            family
+                .iter()
+                .any(|&member| member.eq_ignore_ascii_case(code))
         })
-    }
-
-    /// Fail if `[whisper] gpu_required` is set and loading the model now
-    /// would put it on the CPU. Loads nothing.
-    pub fn check_gpu(config: &WhisperConfig) -> Result<(), TranscribeError> {
-        if !config.gpu_required {
-            return Ok(());
-        }
-        Self::check_gpu_with_index(gpu_device_index(config).unwrap_or(0))
-    }
-
-    fn check_gpu_with_index(gpu_device: i32) -> Result<(), TranscribeError> {
-        if let Some(reason) = crate::gpu_quarantine::cpu_reason() {
-            return Err(TranscribeError::GpuUnavailable(reason));
-        }
-        let devices = ggml_gpu_devices();
-        match cpu_fallback_reason(GPU_BACKEND.is_some(), &devices, gpu_device) {
-            Some(reason) => Err(TranscribeError::GpuUnavailable(reason)),
-            None => Ok(()),
-        }
-    }
-
-    /// Mark GPU work of `phase` in progress while the returned value lives.
-    fn gpu_phase(&self, phase: &str) -> Option<crate::gpu_quarantine::Phase> {
-        self.gpu_device
-            .as_deref()
-            .map(|device| crate::gpu_quarantine::phase("whisper", device, phase))
-    }
-
-    fn build_params<'a, 'b>(spec: &'a DecodeSpec) -> FullParams<'a, 'b> {
-        let mut params = if spec.beam {
-            FullParams::new(SamplingStrategy::BeamSearch {
-                beam_size: 5,
-                patience: -1.0,
-            })
-        } else {
-            FullParams::new(SamplingStrategy::Greedy { best_of: 1 })
-        };
-
-        params.set_language(spec.language.as_deref());
-        params.set_translate(spec.translate);
-        if let Some(temperature) = spec.temperature {
-            params.set_temperature(temperature);
-        }
-        params.set_n_threads(spec.threads as i32);
-
-        // Disable output we don't need
-        params.set_print_special(false);
-        params.set_print_progress(false);
-        params.set_print_realtime(false);
-        params.set_print_timestamps(false);
-
-        // Improve transcription quality
-        params.set_suppress_blank(true);
-        params.set_suppress_nst(true);
-
-        // Prevent hallucination/looping by not conditioning on previous text.
-        params.set_no_context(true);
-
-        if let Some(prompt) = spec.initial_prompt.as_deref() {
-            params.set_initial_prompt(prompt);
-        }
-        if spec.single_segment {
-            params.set_single_segment(true);
-        }
-        if let Some(audio_ctx) = spec.audio_ctx {
-            params.set_audio_ctx(audio_ctx);
-        }
-        params
-    }
-
-    fn with_state<R>(
-        &self,
-        f: impl FnOnce(&mut WhisperState) -> Result<R, TranscribeError>,
-    ) -> Result<R, TranscribeError> {
-        let _gpu = self.gpu_phase("transcribe");
-        with_cached(
-            &self.state,
-            || {
-                self.ctx
-                    .create_state()
-                    .map_err(|e| TranscribeError::InferenceFailed(e.to_string()))
-            },
-            f,
-        )
-    }
-}
-
-impl WhisperBackend for WhisperTranscriber {
-    fn full(&self, samples: &[f32], spec: &DecodeSpec) -> Result<Decoded, TranscribeError> {
-        let params = Self::build_params(spec);
-        self.with_state(|state| {
-            state
-                .full(params, samples)
-                .map_err(|e| TranscribeError::InferenceFailed(e.to_string()))?;
-            self.decoded.store(true, Ordering::Relaxed);
-
-            let mut segments = Vec::new();
-            for segment in state.as_iter() {
-                segments.push(RawSegment {
-                    start_cs: segment.start_timestamp(),
-                    end_cs: segment.end_timestamp(),
-                    text: segment
-                        .to_str()
-                        .map_err(|e| TranscribeError::InferenceFailed(e.to_string()))?
-                        .to_string(),
-                });
-            }
-            // whisper-rs does not say which windows it dropped as no speech.
-            Ok(Decoded {
-                segments,
-                no_speech: false,
-            })
-        })
-    }
-
-    fn lang_detect(
-        &self,
-        samples: &[f32],
-        threads: usize,
-    ) -> Result<(i32, Vec<f32>), TranscribeError> {
-        self.with_state(|state| {
-            // Run pcm_to_mel to prepare the spectrogram for language detection
-            state.pcm_to_mel(samples, threads).map_err(|e| {
-                TranscribeError::InferenceFailed(format!("pcm_to_mel failed: {}", e))
-            })?;
-            state
-                .lang_detect(0, threads)
-                .map_err(|e| TranscribeError::InferenceFailed(format!("lang_detect failed: {}", e)))
-        })
-    }
-
-    fn lang_id(&self, code: &str) -> Option<i32> {
-        whisper_rs::get_lang_id(code)
-    }
-
-    fn lang_str(&self, id: i32) -> Option<&'static str> {
-        whisper_rs::get_lang_str(id)
-    }
-}
-
-impl Transcriber for WhisperTranscriber {
-    /// Creates the Whisper state while the user speaks. A state in use
-    /// already exists, so a busy lock is left alone.
-    fn prepare(&self) {
-        let mut state = match self.state.try_lock() {
-            Ok(state) => state,
-            Err(std::sync::TryLockError::WouldBlock) => return,
-            // A call panicked mid-decode: its state is suspect, so start over.
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
-                let mut state = poisoned.into_inner();
-                *state = None;
-                self.state.clear_poison();
-                state
-            }
-        };
-        if state.is_none() {
-            let _gpu = self.gpu_phase("prepare");
-            match self.ctx.create_state() {
-                Ok(created) => *state = Some(created),
-                Err(e) => tracing::warn!("Failed to create the Whisper state: {}", e),
-            }
-        }
-    }
-
-    fn set_vocabulary(&self, terms: &[String]) {
-        self.flow.set_vocabulary(terms);
-    }
-
-    fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
-        self.decoded.store(false, Ordering::Relaxed);
-        self.flow.transcribe(self, samples)
-    }
-
-    fn transcribe_with_hints(
-        &self,
-        samples: &[f32],
-        hints: &RequestHints,
-    ) -> Result<String, TranscribeError> {
-        self.decoded.store(false, Ordering::Relaxed);
-        self.flow.transcribe_with_hints(self, samples, hints)
-    }
-
-    fn transcribe_timed(&self, samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {
-        self.decoded.store(false, Ordering::Relaxed);
-        self.flow.transcribe_timed(self, samples)
-    }
-
-    fn transcribe_timed_with_hints(
-        &self,
-        samples: &[f32],
-        hints: &RequestHints,
-    ) -> Result<Vec<TimedSegment>, TranscribeError> {
-        self.decoded.store(false, Ordering::Relaxed);
-        self.flow.transcribe_timed_with_hints(self, samples, hints)
-    }
-
-    fn last_detected_language(&self) -> Option<String> {
-        self.flow.last_detected_language()
-    }
-
-    fn runtime_metadata(&self) -> RuntimeMetadata {
-        let mut runtime = self.runtime.clone();
-        // A completed decode with GPU disabled proves CPU execution. With GPU
-        // enabled the context may fall back, so do not guess from build flags
-        // or the requested device. Loading alone is not a completed decode.
-        if self.cpu_context && self.decoded.load(Ordering::Relaxed) {
-            runtime.backend = Some("cpu".into());
-        }
-        runtime
-    }
+        .unwrap_or(&[])
 }
 
 /// One decode's segments, and whether the decoder's no-speech rule dropped
@@ -880,6 +618,7 @@ pub(super) fn timed_segments(raw: &[RawSegment], duration_secs: f32) -> Vec<Time
 /// A caller that finds the slot in use, as parallel eager chunks do, gets a
 /// fresh value instead of waiting. The value is dropped if `f` fails, since a
 /// failed run can leave it half-updated.
+#[cfg(test)]
 fn with_cached<T, R>(
     slot: &Mutex<Option<T>>,
     create: impl FnOnce() -> Result<T, TranscribeError>,
@@ -980,12 +719,14 @@ fn is_degenerate_transcript(text: &str) -> bool {
     !trimmed.chars().any(|c| c.is_alphanumeric())
 }
 
-/// Resolve model name to file path
-fn resolve_model_path(model: &str) -> Result<PathBuf, TranscribeError> {
-    resolve_model_path_in(&Config::models_dir(), model)
-}
+/// Supported ggml quantization suffixes accepted alongside base Whisper model
+/// names (e.g. `base.en-q5_0` -> `ggml-base.en-q5_0.bin`, matching `voxasr`).
+const WHISPER_QUANT_SUFFIXES: &[&str] = &[
+    "-q4_0", "-q4_1", "-q5_0", "-q5_1", "-q8_0", "-q2_k", "-q3_k", "-q4_k", "-q5_k", "-q6_k",
+    "-bf16", "-f16",
+];
 
-pub(crate) fn model_filename(model: &str) -> Option<&str> {
+fn base_whisper_model_filename(model: &str) -> Option<&'static str> {
     Some(match model {
         "tiny" => "ggml-tiny.bin",
         "tiny.en" => "ggml-tiny.en.bin",
@@ -999,9 +740,27 @@ pub(crate) fn model_filename(model: &str) -> Option<&str> {
         "large-v2" => "ggml-large-v2.bin",
         "large-v3" => "ggml-large-v3.bin",
         "large-v3-turbo" => "ggml-large-v3-turbo.bin",
-        other if other.ends_with(".bin") => other,
         _ => return None,
     })
+}
+
+pub(crate) fn model_filename(model: &str) -> Option<std::borrow::Cow<'_, str>> {
+    if let Some(known) = base_whisper_model_filename(model) {
+        return Some(std::borrow::Cow::Borrowed(known));
+    }
+    if model.ends_with(".bin") {
+        return Some(std::borrow::Cow::Borrowed(model));
+    }
+    let lower = model.to_ascii_lowercase();
+    for suffix in WHISPER_QUANT_SUFFIXES {
+        if lower.ends_with(suffix) {
+            let base = &model[..model.len() - suffix.len()];
+            if base_whisper_model_filename(base).is_some() {
+                return Some(std::borrow::Cow::Owned(format!("ggml-{model}.bin")));
+            }
+        }
+    }
+    None
 }
 
 /// Resolve local overrides with the same aliases and search paths as inference.
@@ -1022,6 +781,7 @@ pub(crate) fn resolve_model_path_in(
             model
         ))
     })?;
+    let model_filename = model_filename.as_ref();
 
     // Look in the data directory
     let model_path = models_dir.join(model_filename);
@@ -1095,123 +855,8 @@ pub fn get_model_filename(model: &str) -> String {
     .to_string()
 }
 
-/// The GPU backend compiled into whisper.cpp, if any. CPU-only builds never
-/// ask whisper.cpp for a GPU, so there is nothing to fall back from.
-const GPU_BACKEND: Option<&str> = if cfg!(feature = "gpu-vulkan") {
-    Some("vulkan")
-} else if cfg!(feature = "gpu-cuda") {
-    Some("cuda")
-} else if cfg!(feature = "gpu-hipblas") {
-    Some("hip")
-} else if cfg!(feature = "gpu-metal") {
-    Some("metal")
-} else {
-    None
-};
-
-/// Names of the GPU devices ggml registered, in the order whisper.cpp counts
-/// them for `gpu_device`. This is the same enumeration
-/// `whisper_backend_init_gpu` walks, so an empty list (or one shorter than
-/// the requested index) is exactly the case where whisper.cpp logs
-/// `no GPU found` and quietly runs on CPU.
-#[cfg(any(
-    feature = "gpu-vulkan",
-    feature = "gpu-cuda",
-    feature = "gpu-hipblas",
-    feature = "gpu-metal"
-))]
-fn ggml_gpu_devices() -> Vec<String> {
-    use whisper_rs::whisper_rs_sys as sys;
-    let mut names = Vec::new();
-    // SAFETY: the ggml backend registry is a process-wide static that
-    // whisper.cpp has already initialized by loading the model; these calls
-    // only read it. Device names are NUL-terminated strings owned by ggml.
-    unsafe {
-        for i in 0..sys::ggml_backend_dev_count() {
-            let dev = sys::ggml_backend_dev_get(i);
-            let kind = sys::ggml_backend_dev_type(dev);
-            if kind == sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU
-                || kind == sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU
-            {
-                let desc = sys::ggml_backend_dev_description(dev);
-                let name = if desc.is_null() {
-                    sys::ggml_backend_dev_name(dev)
-                } else {
-                    desc
-                };
-                names.push(
-                    std::ffi::CStr::from_ptr(name)
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-            }
-        }
-    }
-    names
-}
-
-#[cfg(not(any(
-    feature = "gpu-vulkan",
-    feature = "gpu-cuda",
-    feature = "gpu-hipblas",
-    feature = "gpu-metal"
-)))]
-fn ggml_gpu_devices() -> Vec<String> {
-    Vec::new()
-}
-
-/// The GPU index to ask whisper.cpp for, if any.
-///
-/// An explicit gpu_device always wins. Otherwise, if the user asked for a
-/// vendor with VOXTYPE_VULKAN_DEVICE, resolve that to an index and set it:
-/// the loader hint alone has been observed not to take effect, leaving a
-/// hybrid machine on its iGPU while reporting otherwise (#577).
-fn gpu_device_index(config: &WhisperConfig) -> Option<i32> {
-    config.gpu_device.or_else(|| {
-        let (vendor, index) = crate::setup::gpu::vendor_gpu_device()?;
-        match index {
-            Some(idx) => {
-                tracing::info!(
-                    "VOXTYPE_VULKAN_DEVICE={:?} resolved to Vulkan device index {}",
-                    vendor,
-                    idx
-                );
-                Some(idx)
-            }
-            None => {
-                tracing::warn!(
-                    "VOXTYPE_VULKAN_DEVICE={:?} could not be matched to a Vulkan \
-                     device (is vulkan-tools installed?); leaving device selection \
-                     to the loader. Set [whisper] gpu_device to pick one directly.",
-                    vendor
-                );
-                None
-            }
-        }
-    })
-}
-
-/// Why whisper.cpp would load the model on the CPU with these GPU devices, or
-/// `None` if it finds the GPU it is asked for.
-fn cpu_fallback_reason(gpu_build: bool, devices: &[String], gpu_device: i32) -> Option<String> {
-    if !gpu_build {
-        return Some(
-            "This build has no GPU backend (gpu-vulkan, gpu-cuda, gpu-hipblas or gpu-metal)"
-                .to_string(),
-        );
-    }
-    match gpu_outcome(devices, gpu_device) {
-        GpuOutcome::Gpu(_) => None,
-        GpuOutcome::NoGpu => {
-            Some("No GPU found: the GPU backend enumerated no devices".to_string())
-        }
-        GpuOutcome::BadIndex { requested, found } => Some(format!(
-            "GPU device {requested} not found: the GPU backend enumerated {found} GPU(s)"
-        )),
-    }
-}
-
 /// What a model load on a GPU build actually got.
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum GpuOutcome {
     /// Running on this device.
@@ -1222,6 +867,7 @@ pub(crate) enum GpuOutcome {
     BadIndex { requested: i32, found: usize },
 }
 
+#[cfg(test)]
 pub(crate) fn gpu_outcome(devices: &[String], requested: i32) -> GpuOutcome {
     match usize::try_from(requested).ok().and_then(|i| devices.get(i)) {
         Some(name) => GpuOutcome::Gpu(name.clone()),
@@ -1234,6 +880,7 @@ pub(crate) fn gpu_outcome(devices: &[String], requested: i32) -> GpuOutcome {
 }
 
 /// The notification for a CPU fallback: what happened and the exact fix.
+#[cfg(test)]
 pub(crate) fn fallback_message(backend: &str, outcome: &GpuOutcome) -> Option<String> {
     let fix = match backend {
         "vulkan" => {
@@ -1268,6 +915,7 @@ pub(crate) fn fallback_message(backend: &str, outcome: &GpuOutcome) -> Option<St
     }
 }
 
+#[cfg(test)]
 fn backend_label(backend: &str) -> &'static str {
     match backend {
         "vulkan" => "Vulkan",
@@ -1275,34 +923,6 @@ fn backend_label(backend: &str) -> &'static str {
         "hip" => "ROCm",
         "metal" => "Metal",
         _ => "usable",
-    }
-}
-
-/// Publish the outcome for `voxtype info accel`, and tell the user once per
-/// daemon start when a GPU build is running on CPU. Transcription carries on
-/// either way: CPU is slow, not broken.
-fn report_gpu_outcome(backend: &str, requested: i32, devices: &[String]) {
-    use crate::setup::accel::{self, AccelState};
-    let outcome = gpu_outcome(devices, requested);
-    match fallback_message(backend, &outcome) {
-        None => {
-            if let GpuOutcome::Gpu(name) = outcome {
-                tracing::info!("Whisper is running on GPU: {}", name);
-                accel::publish(AccelState::Gpu, Some(backend), Some(name));
-            }
-        }
-        Some(message) => {
-            tracing::warn!("{}", message);
-            let detail = match outcome {
-                GpuOutcome::BadIndex { requested, found } => {
-                    format!("gpu_device = {} but {} GPU(s) found", requested, found)
-                }
-                _ => format!("ggml found no {} GPU", backend_label(backend)),
-            };
-            if accel::publish(AccelState::CpuFallback, Some(backend), Some(detail)) {
-                crate::notification::send_sync("Voxtype: Whisper is running on CPU", &message);
-            }
-        }
     }
 }
 
@@ -1323,78 +943,6 @@ mod tests {
     ///
     /// VOXTYPE_BENCH_MODEL=/path/ggml-base.en.bin VOXTYPE_BENCH_WAV=/path/clip.wav \
     ///   cargo test --release --lib whisper_state_reuse_timing -- --ignored --nocapture
-    ///
-    /// Each "fresh" run drops the cached state first, which is what every
-    /// transcription paid before the state was kept.
-    #[test]
-    #[ignore]
-    fn whisper_state_reuse_timing() {
-        let model = std::env::var("VOXTYPE_BENCH_MODEL").expect("VOXTYPE_BENCH_MODEL");
-        let wav = std::env::var("VOXTYPE_BENCH_WAV").expect("VOXTYPE_BENCH_WAV");
-        let runs: usize = std::env::var("VOXTYPE_BENCH_RUNS")
-            .ok()
-            .and_then(|n| n.parse().ok())
-            .unwrap_or(5);
-        let reader = hound::WavReader::open(&wav).unwrap();
-        let spec = reader.spec();
-        assert_eq!(
-            (spec.sample_rate, spec.channels),
-            (16_000, 1),
-            "16 kHz mono WAV"
-        );
-        let samples: Vec<f32> = match spec.sample_format {
-            hound::SampleFormat::Int => {
-                let max = (1_i64 << (spec.bits_per_sample - 1)) as f32;
-                reader
-                    .into_samples::<i32>()
-                    .map(|s| s.unwrap() as f32 / max)
-                    .collect()
-            }
-            hound::SampleFormat::Float => {
-                reader.into_samples::<f32>().map(|s| s.unwrap()).collect()
-            }
-        };
-        let config = WhisperConfig {
-            model,
-            ..Default::default()
-        };
-        let t = WhisperTranscriber::new(&config).unwrap();
-        let median = |mut v: Vec<f64>| {
-            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            v[v.len() / 2]
-        };
-        let time = |f: &dyn Fn()| {
-            let start = std::time::Instant::now();
-            f();
-            start.elapsed().as_secs_f64() * 1000.0
-        };
-        // Warm up once so file caches and the first allocation are paid.
-        t.transcribe(&samples).unwrap();
-        let mut fresh = Vec::new();
-        let mut reused = Vec::new();
-        let mut create = Vec::new();
-        for _ in 0..runs {
-            *t.state.lock().unwrap() = None;
-            fresh.push(time(&|| {
-                t.transcribe(&samples).unwrap();
-            }));
-            reused.push(time(&|| {
-                t.transcribe(&samples).unwrap();
-            }));
-            *t.state.lock().unwrap() = None;
-            create.push(time(&|| t.prepare()));
-        }
-        eprintln!(
-            "whisper state timing ({} runs, {:.2}s clip): fresh state median {:.1} ms, \
-             reused state median {:.1} ms, state creation median {:.1} ms",
-            runs,
-            samples.len() as f32 / 16_000.0,
-            median(fresh),
-            median(reused),
-            median(create),
-        );
-    }
-
     /// A panic mid-decode poisons the state lock. The state it held is
     /// dropped as suspect, and caching carries on rather than creating a
     /// fresh state on every call from then on (#643).
@@ -1744,27 +1292,188 @@ mod tests {
         assert!(!is_degenerate_transcript("123"));
     }
 
-    #[test]
-    fn a_build_without_a_gpu_backend_always_falls_back() {
-        let gpus = vec!["Vulkan0".to_string()];
-        let reason = cpu_fallback_reason(false, &gpus, 0).expect("CPU-only build");
-        assert!(reason.contains("no GPU backend"), "{reason}");
+    struct MockLangBackend {
+        langs: Vec<&'static str>,
+        probs: Vec<f32>,
+    }
+
+    impl MockLangBackend {
+        fn new(entries: &[(&'static str, f32)]) -> Self {
+            Self {
+                langs: entries.iter().map(|(code, _)| *code).collect(),
+                probs: entries.iter().map(|(_, prob)| *prob).collect(),
+            }
+        }
+    }
+
+    impl WhisperBackend for MockLangBackend {
+        fn full(&self, _samples: &[f32], _spec: &DecodeSpec) -> Result<Decoded, TranscribeError> {
+            unreachable!("full() is not called by select_language_from_allowed")
+        }
+
+        fn lang_detect(
+            &self,
+            _samples: &[f32],
+            _threads: usize,
+        ) -> Result<(i32, Vec<f32>), TranscribeError> {
+            let detected = self
+                .probs
+                .iter()
+                .enumerate()
+                .max_by(|(_, a), (_, b)| a.total_cmp(b))
+                .map(|(idx, _)| idx as i32)
+                .unwrap_or(0);
+            Ok((detected, self.probs.clone()))
+        }
+
+        fn lang_id(&self, code: &str) -> Option<i32> {
+            self.langs
+                .iter()
+                .position(|&lang| lang.eq_ignore_ascii_case(code))
+                .map(|idx| idx as i32)
+        }
+
+        fn lang_str(&self, id: i32) -> Option<&'static str> {
+            usize::try_from(id)
+                .ok()
+                .and_then(|i| self.langs.get(i))
+                .copied()
+        }
+    }
+
+    fn allowed(codes: &[&str]) -> Vec<String> {
+        codes.iter().map(|s| (*s).to_string()).collect()
     }
 
     #[test]
-    fn empty_gpu_device_list_is_a_cpu_fallback() {
-        let reason = cpu_fallback_reason(true, &[], 0).expect("no GPU");
-        assert!(reason.contains("No GPU found"), "{reason}");
+    fn constrained_lang_detect_pools_unallowed_scandinavian_relatives() {
+        let flow = WhisperFlow::new(&WhisperConfig::default(), 1);
+
+        // #878: Norwegian speech heard mostly as Swedish must pick "no" over "en".
+        let backend = MockLangBackend::new(&[
+            ("en", 0.022),
+            ("no", 0.010),
+            ("sv", 0.900),
+            ("da", 0.040),
+            ("nn", 0.015),
+        ]);
+        let selected = flow
+            .select_language_from_allowed(&backend, &[], &allowed(&["no", "en"]))
+            .unwrap();
+        assert_eq!(selected, "no");
+
+        // Norwegian speech heard mostly as Danish also beats English.
+        let backend = MockLangBackend::new(&[("en", 0.453), ("no", 0.020), ("da", 0.480)]);
+        let selected = flow
+            .select_language_from_allowed(&backend, &[], &allowed(&["no", "en"]))
+            .unwrap();
+        assert_eq!(selected, "no");
+
+        // Actual English speech still selects English.
+        let backend =
+            MockLangBackend::new(&[("en", 0.920), ("no", 0.010), ("sv", 0.020), ("da", 0.010)]);
+        let selected = flow
+            .select_language_from_allowed(&backend, &[], &allowed(&["no", "en"]))
+            .unwrap();
+        assert_eq!(selected, "en");
     }
 
     #[test]
-    fn gpu_device_index_selects_among_enumerated_gpus() {
-        let gpus = vec!["GPU0".to_string(), "GPU1".to_string()];
-        assert_eq!(cpu_fallback_reason(true, &gpus, 0), None);
-        assert_eq!(cpu_fallback_reason(true, &gpus, 1), None);
-        let reason = cpu_fallback_reason(true, &gpus, 2).expect("only two GPUs");
-        assert!(reason.contains("GPU device 2 not found"), "{reason}");
-        assert!(reason.contains("2 GPU(s)"), "{reason}");
-        assert!(cpu_fallback_reason(true, &gpus, -1).is_some());
+    fn constrained_lang_detect_keeps_allowed_relative_mass_separate() {
+        let flow = WhisperFlow::new(&WhisperConfig::default(), 1);
+
+        // When both "no" and "sv" are allowed, neither absorbs the other's probability.
+        let backend =
+            MockLangBackend::new(&[("en", 0.050), ("no", 0.150), ("sv", 0.700), ("da", 0.100)]);
+        let selected = flow
+            .select_language_from_allowed(&backend, &[], &allowed(&["no", "sv", "en"]))
+            .unwrap();
+        assert_eq!(selected, "sv");
+
+        // An unallowed relative ("da") lifts both allowed Scandinavian languages
+        // above English without flipping their relative order.
+        let backend =
+            MockLangBackend::new(&[("en", 0.300), ("no", 0.200), ("sv", 0.150), ("da", 0.350)]);
+        let selected = flow
+            .select_language_from_allowed(&backend, &[], &allowed(&["no", "sv", "en"]))
+            .unwrap();
+        assert_eq!(selected, "no");
+    }
+
+    #[test]
+    fn constrained_lang_detect_pools_other_close_language_families() {
+        let flow = WhisperFlow::new(&WhisperConfig::default(), 1);
+
+        // Czech heard as Slovak -> cs beats en
+        let backend = MockLangBackend::new(&[("en", 0.10), ("cs", 0.05), ("sk", 0.80)]);
+        assert_eq!(
+            flow.select_language_from_allowed(&backend, &[], &allowed(&["cs", "en"]))
+                .unwrap(),
+            "cs"
+        );
+
+        // Croatian heard as Serbian/Bosnian -> hr beats en
+        let backend =
+            MockLangBackend::new(&[("en", 0.15), ("hr", 0.04), ("sr", 0.50), ("bs", 0.30)]);
+        assert_eq!(
+            flow.select_language_from_allowed(&backend, &[], &allowed(&["hr", "en"]))
+                .unwrap(),
+            "hr"
+        );
+
+        // Indonesian heard as Malay -> id beats en
+        let backend = MockLangBackend::new(&[("en", 0.12), ("id", 0.05), ("ms", 0.75)]);
+        assert_eq!(
+            flow.select_language_from_allowed(&backend, &[], &allowed(&["id", "en"]))
+                .unwrap(),
+            "id"
+        );
+
+        // Portuguese heard as Galician -> pt beats en
+        let backend = MockLangBackend::new(&[("en", 0.20), ("pt", 0.10), ("gl", 0.65)]);
+        assert_eq!(
+            flow.select_language_from_allowed(&backend, &[], &allowed(&["pt", "en"]))
+                .unwrap(),
+            "pt"
+        );
+    }
+
+    #[test]
+    fn constrained_lang_detect_handles_unlisted_and_unknown_languages() {
+        let flow = WhisperFlow::new(&WhisperConfig::default(), 1);
+
+        // Languages without a family entry behave identically to raw comparison.
+        let backend = MockLangBackend::new(&[("en", 0.30), ("de", 0.55), ("fr", 0.15)]);
+        assert_eq!(
+            flow.select_language_from_allowed(&backend, &[], &allowed(&["en", "de"]))
+                .unwrap(),
+            "de"
+        );
+
+        // Unknown codes are skipped and fall back to the first allowed code if none match.
+        assert_eq!(
+            flow.select_language_from_allowed(&backend, &[], &allowed(&["xx", "en"]))
+                .unwrap(),
+            "en"
+        );
+        assert_eq!(
+            flow.select_language_from_allowed(&backend, &[], &allowed(&["xx", "yy"]))
+                .unwrap(),
+            "xx"
+        );
+    }
+
+    #[test]
+    fn close_language_family_codes_are_all_known_to_whisper() {
+        for family in CLOSE_LANGUAGE_FAMILIES {
+            for &code in *family {
+                assert!(
+                    voxasr::whisper_model::LANGUAGES
+                        .iter()
+                        .any(|&(whisper_code, _, _)| whisper_code == code),
+                    "language code '{code}' in CLOSE_LANGUAGE_FAMILIES is not in Whisper's language table"
+                );
+            }
+        }
     }
 }

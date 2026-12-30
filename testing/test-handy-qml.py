@@ -32,9 +32,7 @@ with tempfile.TemporaryDirectory(dir=a.out) as temporary:
     variants = ["Qwen3-ASR-0.6B-Q8_0.gguf", "Qwen3-ASR-1.7B-Q8_0.gguf", "moonshine-streaming-small-Q8_0.gguf", "gigaam-v3-e2e-rnnt-Q8_0.gguf", "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf"]
     for name in variants:
         (store / name).symlink_to((a.models / name).resolve())
-    worker = binary.with_name("voxtype-gguf-worker-vulkan")
-    assert worker.is_file()
-    env = dict(os.environ, HOME=str(home), XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(home / ".config"), XDG_CACHE_HOME=str(home / ".cache"), XDG_DATA_HOME=str(home / ".local/share"), WAYLAND_DISPLAY="", DISPLAY="", HYPRLAND_INSTANCE_SIGNATURE="", WLR_BACKENDS="headless", WLR_RENDERER="pixman", LD_LIBRARY_PATH=str(a.tools / "lib"), QT_QPA_PLATFORM="wayland", QT_QUICK_BACKEND="software", VOXTYPE_GGUF_WORKER=str(worker), DBUS_SESSION_BUS_ADDRESS=f"unix:path={runtime}/absent-bus")
+    env = dict(os.environ, HOME=str(home), XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(home / ".config"), XDG_CACHE_HOME=str(home / ".cache"), XDG_DATA_HOME=str(home / ".local/share"), WAYLAND_DISPLAY="", DISPLAY="", HYPRLAND_INSTANCE_SIGNATURE="", WLR_BACKENDS="headless", WLR_RENDERER="pixman", LD_LIBRARY_PATH=str(a.tools / "lib"), QT_QPA_PLATFORM="wayland", QT_QUICK_BACKEND="software", DBUS_SESSION_BUS_ADDRESS=f"unix:path={runtime}/absent-bus")
     env.pop("WAYLAND_DISPLAY", None)
     log = (a.out / "compositor.log").open("w")
     compositor = subprocess.Popen([str(a.tools / "bin/labwc"), "-C", str(root / "labwc-empty")], env=env, stdout=log, stderr=log, start_new_session=True)

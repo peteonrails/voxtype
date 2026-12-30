@@ -17,7 +17,7 @@
 //! ends the outage so a later one is announced again.
 
 use super::remote::{RemoteFailure, RemoteTranscriber};
-use super::{StreamingTranscriber, TimedSegment, Transcriber};
+use super::{RuntimeMetadata, StreamingTranscriber, TimedSegment, Transcriber};
 use crate::config::{Config, InferenceConfig, WhisperConfig, WhisperMode};
 use crate::error::TranscribeError;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -270,6 +270,18 @@ impl Transcriber for RemoteFallbackTranscriber {
             }
         }
     }
+
+    fn runtime_metadata(&self) -> RuntimeMetadata {
+        if self.last_used_local.load(Ordering::Acquire) {
+            self.local
+                .lock()
+                .ok()
+                .and_then(|slot| slot.as_ref().map(|t| t.runtime_metadata()))
+                .unwrap_or_default()
+        } else {
+            self.remote.runtime_metadata()
+        }
+    }
 }
 
 /// Whether a cloud engine error is transient / connectivity-related and
@@ -458,6 +470,10 @@ impl Transcriber for CloudFallbackTranscriber {
         }
     }
 
+    fn send_speech_only(&self) -> bool {
+        self.cloud.send_speech_only()
+    }
+
     fn as_streaming(&self) -> Option<&dyn StreamingTranscriber> {
         self.cloud.as_streaming()
     }
@@ -487,6 +503,18 @@ impl Transcriber for CloudFallbackTranscriber {
             if let Some(local) = slot.as_ref() {
                 local.set_vocabulary(terms);
             }
+        }
+    }
+
+    fn runtime_metadata(&self) -> RuntimeMetadata {
+        if self.last_used_local.load(Ordering::Acquire) {
+            self.local
+                .lock()
+                .ok()
+                .and_then(|slot| slot.as_ref().map(|t| t.runtime_metadata()))
+                .unwrap_or_default()
+        } else {
+            self.cloud.runtime_metadata()
         }
     }
 }
@@ -711,7 +739,6 @@ mod tests {
     /// #1297: the local fallback model loads with `[inference]`. The native
     /// engine reads the device before it opens the model, and says so when
     /// it does not have that device, so no model file is needed.
-    #[cfg(feature = "native-engine")]
     #[test]
     fn the_local_fallback_loads_with_the_inference_section() {
         use crate::test_support::{own_process, LogCapture};

@@ -38,7 +38,7 @@ Item {
 
     readonly property string scenario: __SCENARIO__
     readonly property string startSection: scenario === "meeting" || scenario === "meetingold" ? "Meeting"
-      : scenario === "threads" ? "Engine"
+      : scenario === "threads" ? "Local"
       : (scenario === "stalebanner" ? "Audio" : "On-screen display")
 
     Timer {
@@ -204,8 +204,8 @@ Item {
       check(text.indexOf("GTK4") !== -1, "offer names the configured frontend: " + text)
       goTo("Audio")
       check(!offerShown(), "offer not shown on Audio")
-      goTo("Engine")
-      check(offerShown(), "offer shown on Engine, where model upgrades are offered")
+      goTo("Local")
+      check(offerShown(), "offer shown on Local, where model upgrades are offered")
       goTo("On-screen display")
       check(offerShown(), "offer shown again on OSD")
 
@@ -240,16 +240,16 @@ Item {
       click(find(offerBanner(), "osdOfferNotNow"), "Not now")
       waitFor(function() { return !tc.offerShown() }, "offer gone after Not now")
       waitFor(function() { return tc.osdLoads > loads }, "OSD status re-read after Not now")
-      goTo("Engine")
-      check(!offerShown(), "offer stays gone on Engine")
+      goTo("Local")
+      check(!offerShown(), "offer stays gone on Local")
     }
 
     function driveNoOffer() {
       check(panel.osdStatus !== null, "status was read")
       wait(300)
       check(!offerShown(), "no offer on OSD")
-      goTo("Engine")
-      check(!offerShown(), "no offer on Engine")
+      goTo("Local")
+      check(!offerShown(), "no offer on Local")
     }
 
     function driveOld() {

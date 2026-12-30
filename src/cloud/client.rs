@@ -242,7 +242,7 @@ pub struct CloudClient {
 impl CloudClient {
     pub fn new(endpoint: &str, timeout: Duration) -> Result<Self, CloudError> {
         let base = checked_base(endpoint)?;
-        let agent = ureq::AgentBuilder::new()
+        let agent = crate::http::agent_builder_for_url(&base)
             .timeout(timeout)
             .timeout_connect(Duration::from_secs(10).min(timeout))
             .redirects(0)

@@ -7,10 +7,10 @@
 
 pub mod diff;
 pub mod disfluency;
+pub mod electra_cleanup;
 #[cfg(feature = "itn")]
 pub mod itn;
 pub mod learn;
-#[cfg(feature = "punctuation-casing")]
 pub mod punctuation;
 pub mod restarts;
 pub mod sentences;
@@ -19,13 +19,331 @@ pub mod vocabulary;
 use crate::config::TextConfig;
 use regex::Regex;
 use std::collections::HashMap;
+use std::path::Path;
 use vocabulary::Vocabulary;
+
+/// Resident disfluency cleaner loaded into [`TextProcessor`].
+///
+/// Automatically selected from the model file's magic bytes:
+/// - `VXDFL001`: compact hashed linear LARD tagger (`lard-disfluency-v1.vxdf`, English-only).
+/// - `DCL1` (`0x314c4344`): int8 ELECTRA keep/delete encoder (`cleanup.bin`, English-only).
+/// - `DCL2` (`0x324c4344`): int8 multilingual keep/delete encoder (`cleanup.bin`, 14 languages).
+#[derive(Debug)]
+pub enum DisfluencyModel {
+    Lard(disfluency::DisfluencyTagger),
+    Electra(Box<electra_cleanup::ElectraCleaner>),
+}
+
+/// Errors returned while sniffing, validating, or loading a disfluency model.
+#[derive(Debug, thiserror::Error)]
+pub enum DisfluencyLoadError {
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Lard(#[from] disfluency::TaggerError),
+    #[error("{0}")]
+    Electra(#[from] electra_cleanup::ElectraError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DisfluencyFormat {
+    Lard,
+    Electra(electra_cleanup::ElectraFormat),
+}
+
+fn sniff_disfluency_format(path: &Path) -> Result<DisfluencyFormat, DisfluencyLoadError> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut magic = [0u8; 8];
+    let mut read = 0usize;
+    while read < magic.len() {
+        let n = file.read(&mut magic[read..])?;
+        if n == 0 {
+            break;
+        }
+        read += n;
+    }
+    if read >= 4 {
+        if let Some(format) = electra_cleanup::ElectraFormat::from_magic(&magic[..4]) {
+            return Ok(DisfluencyFormat::Electra(format));
+        }
+    }
+    if read == 8 && &magic == b"VXDFL001" {
+        Ok(DisfluencyFormat::Lard)
+    } else if read < 8 {
+        Err(disfluency::TaggerError::Truncated.into())
+    } else {
+        Err(disfluency::TaggerError::Format.into())
+    }
+}
+
+/// Best-effort magic check returning `Some(ElectraFormat)` if `path` exists and
+/// starts with `DCL1` or `DCL2`.
+pub(crate) fn sniff_electra_format(path: &Path) -> Option<electra_cleanup::ElectraFormat> {
+    match sniff_disfluency_format(path).ok()? {
+        DisfluencyFormat::Electra(format) => Some(format),
+        DisfluencyFormat::Lard => None,
+    }
+}
+
+impl DisfluencyModel {
+    /// Load a `VXDFL001` LARD model or an ELECTRA `DCL1`/`DCL2` cleanup model.
+    pub fn from_file(path: &Path) -> Result<Self, DisfluencyLoadError> {
+        match sniff_disfluency_format(path)? {
+            DisfluencyFormat::Electra(_) => Ok(Self::Electra(Box::new(
+                electra_cleanup::ElectraCleaner::from_file(path)?,
+            ))),
+            DisfluencyFormat::Lard => {
+                let bytes = std::fs::read(path)?;
+                Ok(Self::Lard(disfluency::DisfluencyTagger::from_bytes(
+                    &bytes,
+                )?))
+            }
+        }
+    }
+
+    /// Validate the model file on disk without loading large weight tensors
+    /// into RAM (for `voxtype doctor`, `config schema`, and TUI checks).
+    pub fn validate_file(path: &Path) -> Result<(), DisfluencyLoadError> {
+        match sniff_disfluency_format(path)? {
+            DisfluencyFormat::Electra(_) => {
+                electra_cleanup::ElectraCleaner::validate_file(path)?;
+                Ok(())
+            }
+            DisfluencyFormat::Lard => {
+                let bytes = std::fs::read(path)?;
+                disfluency::DisfluencyTagger::from_bytes(&bytes)?;
+                Ok(())
+            }
+        }
+    }
+
+    /// True when the loaded cleanup model supports multiple languages (`DCL2`)
+    /// and should not be gated on English-only detection.
+    pub fn is_multilingual(&self) -> bool {
+        match self {
+            Self::Lard(_) => false,
+            Self::Electra(cleaner) => cleaner.is_multilingual(),
+        }
+    }
+}
+
+/// How [`TextProcessor`] gates English-only stages (`DCL1` disfluency cleanup
+/// and English ITN) based on the configured language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LanguageGate {
+    /// Configured language is explicitly English (`en`, `en-US`, ...).
+    ExplicitEnglish,
+    /// Configured language is explicitly non-English (`fr`, `de`, `ja`, ...).
+    ExplicitNonEnglish,
+    /// Language is `auto` or undeclared; English-only stages use the
+    /// transcriber's detected language when available and fall back to
+    /// [`is_english_text`].
+    Auto,
+}
+
+impl LanguageGate {
+    fn from_language(language: Option<&str>) -> Self {
+        match language.map(str::trim).filter(|s| !s.is_empty()) {
+            None => Self::Auto,
+            Some(lang) if lang.eq_ignore_ascii_case("auto") => Self::Auto,
+            Some(lang) if crate::setup::lard::is_english(Some(lang)) => Self::ExplicitEnglish,
+            Some(_) => Self::ExplicitNonEnglish,
+        }
+    }
+}
+
+/// Lightweight function-word heuristic that decides whether `text` is English
+/// when `language = "auto"` and the ASR backend does not report a detected
+/// language.
+///
+/// Ported from `omarchy-dictation`'s `is_english`: each alphabetic word votes
+/// `+1` if it is a common English function/number word, `-1` if it contains
+/// non-ASCII letters or matches a common European non-English function word,
+/// and `0` otherwise. Text counts as English only when `balance > 0`.
+pub fn is_english_text(text: &str) -> bool {
+    const YES: &[&str] = &[
+        "the",
+        "and",
+        "is",
+        "to",
+        "of",
+        "it",
+        "that",
+        "you",
+        "we",
+        "be",
+        "are",
+        "have",
+        "for",
+        "with",
+        "this",
+        "not",
+        "at",
+        "was",
+        "will",
+        "can",
+        "they",
+        "from",
+        "what",
+        "my",
+        "your",
+        "i",
+        "uh",
+        "so",
+        "but",
+        "if",
+        "or",
+        "by",
+        "as",
+        "he",
+        "she",
+        "his",
+        "her",
+        "our",
+        "their",
+        "has",
+        "had",
+        "do",
+        "did",
+        "does",
+        "get",
+        "got",
+        "go",
+        "let",
+        "there",
+        "here",
+        "when",
+        "where",
+        "who",
+        "why",
+        "how",
+        "which",
+        "all",
+        "just",
+        "like",
+        "then",
+        "than",
+        "out",
+        "up",
+        "about",
+        "into",
+        "over",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+        "twenty",
+        "thirty",
+        "forty",
+        "fifty",
+        "sixty",
+        "seventy",
+        "eighty",
+        "ninety",
+        "hundred",
+        "thousand",
+        "first",
+        "third",
+        "fourth",
+        "fifth",
+        "half",
+        "dollars",
+        "dollar",
+        "gigabytes",
+        "megabytes",
+        "percent",
+        "please",
+        "thanks",
+        "thank",
+        "hello",
+        "hey",
+        "hi",
+        "yes",
+        "yeah",
+        "okay",
+        "good",
+        "new",
+        "open",
+        "send",
+        "call",
+        "write",
+        "make",
+        "meet",
+        "check",
+        "use",
+        "add",
+        "need",
+        "want",
+        "would",
+        "could",
+        "should",
+    ];
+    const NO: &[&str] = &[
+        "der", "das", "und", "ist", "nicht", "ich", "ein", "eine", "zu", "den", "mit", "auf",
+        "wir", "sie", "le", "les", "des", "est", "et", "pas", "je", "vous", "nous", "une", "pour",
+        "dans", "du", "que", "qui", "el", "los", "las", "es", "por", "para", "una", "con", "del",
+        "se", "il", "che", "di", "non", "sono", "per", "della", "un", "os", "uma", "em", "com",
+        "isso", "het", "een", "van", "dat", "niet", "ik", "op", "zijn", "voor", "w", "z", "na",
+        "nie", "jest", "się", "la", "de", "en",
+    ];
+
+    let mut balance: i32 = 0;
+    let mut word_start: Option<usize> = None;
+
+    let score_word = |word: &str, balance: &mut i32| {
+        if word.is_empty() {
+            return;
+        }
+        let foreign = !word.is_ascii();
+        if foreign {
+            *balance -= 1;
+            return;
+        }
+        let lower = word.to_ascii_lowercase();
+        if YES.contains(&lower.as_str()) {
+            *balance += 1;
+        } else if NO.contains(&lower.as_str()) {
+            *balance -= 1;
+        }
+    };
+
+    for (idx, ch) in text.char_indices() {
+        if ch.is_alphabetic() {
+            if word_start.is_none() {
+                word_start = Some(idx);
+            }
+        } else if let Some(start) = word_start.take() {
+            score_word(&text[start..idx], &mut balance);
+        }
+    }
+    if let Some(start) = word_start {
+        score_word(&text[start..], &mut balance);
+    }
+
+    balance > 0
+}
 
 /// Text processor that applies transformations to transcribed text
 pub struct TextProcessor {
-    disfluency_tagger: Option<disfluency::DisfluencyTagger>,
+    disfluency_tagger: Option<DisfluencyModel>,
+    /// Language gate for English-only stages (`DCL1` cleanup and English ITN).
+    language_gate: LanguageGate,
     /// Resident classifier used only for engines with plain CTC output.
-    #[cfg(feature = "punctuation-casing")]
     punctuation_caser: Option<punctuation::PunctuationCaser>,
     /// Whether spoken punctuation is enabled
     spoken_punctuation: bool,
@@ -195,14 +513,6 @@ impl TextProcessor {
         engine_needs_punctuation: bool,
         root: Option<&crate::config::Config>,
     ) -> Self {
-        #[cfg(not(feature = "punctuation-casing"))]
-        if config.punctuation_casing && engine_needs_punctuation {
-            tracing::warn!(
-                "Punctuation/casing was requested, but this build does not include the \
-                 punctuation-casing feature; keeping engine output unchanged"
-            );
-        }
-
         // Normalize replacement keys to lowercase for case-insensitive matching
         let replacements: HashMap<String, String> = config
             .replacements
@@ -335,7 +645,7 @@ impl TextProcessor {
 
         Self {
             disfluency_tagger,
-            #[cfg(feature = "punctuation-casing")]
+            language_gate: LanguageGate::from_language(language),
             punctuation_caser: load_punctuation_caser(
                 config.punctuation_casing,
                 engine_needs_punctuation,
@@ -368,7 +678,7 @@ impl TextProcessor {
         self.process_with_vocabulary(text, None)
     }
 
-    /// Process text with the vocabulary selected by the active profile.
+    /// Process text with the vocabulary of the recording.
     pub fn process_with_vocabulary(&self, text: &str, vocabulary: Option<&Vocabulary>) -> String {
         self.process_recording(text, vocabulary, true)
     }
@@ -376,15 +686,27 @@ impl TextProcessor {
     /// Process the text of one recording. `english` is false when this
     /// recording came from a model other than the configured one (a
     /// `--model` override) and that model's text is not known to be English:
-    /// the English-only LARD stage is then skipped for it, whatever language
-    /// this processor was built for. It deletes words, so it must never run
-    /// on text that may not be English (#696). Every other stage runs as
-    /// configured.
+    /// English-only disfluency cleanup (`LARD` / `DCL1`) is then skipped for
+    /// it, whatever language this processor was built for. Multilingual
+    /// `DCL2` cleanup models always run regardless of language.
     pub fn process_recording(
         &self,
         text: &str,
         vocabulary: Option<&Vocabulary>,
         english: bool,
+    ) -> String {
+        self.process_recording_with_detected_language(text, vocabulary, english, None)
+    }
+
+    /// Process the text of one recording, optionally incorporating the
+    /// language code detected by the ASR backend for this utterance (when
+    /// `language = "auto"`).
+    pub fn process_recording_with_detected_language(
+        &self,
+        text: &str,
+        vocabulary: Option<&Vocabulary>,
+        english: bool,
+        detected_language: Option<&str>,
     ) -> String {
         let mut result = text.to_string();
 
@@ -423,6 +745,23 @@ impl TextProcessor {
             result = self.apply_spoken_punctuation(&result);
         }
 
+        let text_is_english = match self.language_gate {
+            LanguageGate::ExplicitEnglish => english,
+            LanguageGate::ExplicitNonEnglish => false,
+            LanguageGate::Auto => {
+                if !english {
+                    false
+                } else if let Some(lang) = detected_language
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("auto"))
+                {
+                    crate::setup::lard::is_english(Some(lang))
+                } else {
+                    is_english_text(&result)
+                }
+            }
+        };
+
         // Disfluency removal and restart collapsing both key on sentence
         // boundaries, so they have to run after spoken punctuation has turned
         // a dictated "period" into a real ".". Running them earlier would
@@ -430,8 +769,15 @@ impl TextProcessor {
         // Filler removal has already gone, so a filler mid-stutter ("the uh
         // the point") cannot hide the repeat either, and the replacements
         // pass below still gets the last word.
-        if let Some(tagger) = self.disfluency_tagger.as_ref().filter(|_| english) {
-            result = remove_disfluencies(&result, &tagger.tag(&result));
+        if let Some(model) = self
+            .disfluency_tagger
+            .as_ref()
+            .filter(|m| m.is_multilingual() || text_is_english)
+        {
+            result = match model {
+                DisfluencyModel::Lard(tagger) => remove_disfluencies(&result, &tagger.tag(&result)),
+                DisfluencyModel::Electra(cleaner) => clean_with_electra(cleaner, &result),
+            };
         }
 
         if self.collapse_restarts {
@@ -441,7 +787,6 @@ impl TextProcessor {
         // Plain CTC engines emit lowercase words without sentence marks. The
         // model is loaded only for those engines, so native punctuation from
         // Whisper, Parakeet TDT, Cohere, and remote APIs is never discarded.
-        #[cfg(feature = "punctuation-casing")]
         if let Some(model) = &self.punctuation_caser {
             match model.restore(&result) {
                 Ok(restored) => result = restored,
@@ -458,11 +803,11 @@ impl TextProcessor {
             result = sentences::repair(&result);
         }
 
-        // Number formatting runs on text that is already de-disfluent and
-        // punctuated, so its sentence-level quantity check sees real
-        // sentences, and still ahead of the replacements pass below.
+        // Number formatting is English-only and runs on text that is already
+        // de-disfluent and punctuated, so its sentence-level quantity check
+        // sees real sentences, and still ahead of the replacements pass below.
         #[cfg(feature = "itn")]
-        if self.format_numbers {
+        if self.format_numbers && text_is_english {
             result = itn::apply(&result);
         }
 
@@ -659,7 +1004,6 @@ fn phrase_regex(phrase: &str) -> Option<Regex> {
     Regex::new(&format!(r"(?i)\b{}\b", regex::escape(phrase))).ok()
 }
 
-#[cfg(feature = "punctuation-casing")]
 fn load_punctuation_caser(
     enabled: bool,
     engine_needs_punctuation: bool,
@@ -677,10 +1021,7 @@ fn load_punctuation_caser(
     }
     let model_dir = crate::config::Config::models_dir().join(punctuation::MODEL_DIR);
     match punctuation::PunctuationCaser::from_dir(&model_dir) {
-        Ok(model) => {
-            tracing::info!(path = %model_dir.display(), "Punctuation/casing model loaded");
-            Some(model)
-        }
+        Ok(model) => Some(model),
         Err(error) => {
             tracing::warn!("Punctuation/casing disabled: {error}");
             None
@@ -912,6 +1253,18 @@ fn remove_disfluencies(text: &str, tokens: &[disfluency::TaggedToken]) -> String
     let leading = &text[..text.len() - text.trim_start().len()];
     let trailing = &text[text.trim_end().len()..];
     format!("{leading}{}{trailing}", remove_filler_runs(&marked).trim())
+}
+
+/// Apply the resident ELECTRA keep/delete cleaner while preserving any
+/// leading/trailing whitespace carried by a streaming segment.
+fn clean_with_electra(cleaner: &electra_cleanup::ElectraCleaner, text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return text.to_string();
+    }
+    let leading = &text[..text.len() - text.trim_start().len()];
+    let trailing = &text[text.trim_end().len()..];
+    format!("{leading}{}{trailing}", cleaner.clean(trimmed))
 }
 
 /// Where a converted symbol sits in relation to the words around it.
@@ -1449,6 +1802,167 @@ mod tests {
                 .any(|span| span.start <= token.start && token.end <= span.end);
         }
         super::remove_disfluencies(&text, &tokens)
+    }
+
+    #[test]
+    fn electra_model_auto_detects_and_gates_on_english_only() {
+        let model_bytes = super::electra_cleanup::tests::build_synthetic_dcl1(
+            &[
+                "[PAD]", "[UNK]", "[CLS]", "[SEP]", "um", "uh", "we", "should", "meet", ",", ".",
+                "bonjour", "le", "monde",
+            ],
+            &["um", "uh"],
+            32,
+            0.5,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cleanup.bin");
+        std::fs::write(&path, &model_bytes).unwrap();
+
+        // English runs ELECTRA cleanup and preserves streaming spacing.
+        let en = lard_processor("en", &path);
+        assert_eq!(en.process("Um, we should meet."), "We should meet.");
+        assert_eq!(en.process(" Um, we should meet. "), " We should meet. ");
+        // Per-recording non-English override skips ELECTRA cleanly.
+        assert_eq!(
+            en.process_recording("Um, we should meet.", None, false),
+            "Um, we should meet."
+        );
+
+        // Explicit non-English languages never run DCL1; `auto` runs DCL1 only
+        // on English text and leaves non-English untouched.
+        for lang in ["fr", "de", "pt", "auto"] {
+            let proc = lard_processor(lang, &path);
+            assert_eq!(
+                proc.process("Um, bonjour le monde."),
+                "Um, bonjour le monde.",
+                "ELECTRA DCL1 must not corrupt French for language {lang:?}"
+            );
+        }
+        let auto_proc = lard_processor("auto", &path);
+        assert_eq!(
+            auto_proc.process("Um, we should meet."),
+            "We should meet.",
+            "ELECTRA DCL1 under language=auto should clean detected English"
+        );
+        assert_eq!(
+            auto_proc.process_recording_with_detected_language(
+                "Um, we should meet.",
+                None,
+                true,
+                Some("fr"),
+            ),
+            "Um, we should meet.",
+            "explicit non-English detected language overrides heuristic under auto"
+        );
+
+        // `problem_for` validates the DCL1 file without error for English and
+        // `auto`/undeclared (runtime-gated by `is_english_text`), and reports
+        // NotEnglish for explicit non-English.
+        let cfg = crate::config::TextConfig {
+            lard_disfluency: true,
+            lard_model_path: Some(path.clone()),
+            ..Default::default()
+        };
+        assert_eq!(crate::setup::lard::problem_for(&cfg, Some("en")), None);
+        assert_eq!(crate::setup::lard::problem_for(&cfg, Some("auto")), None);
+        assert_eq!(crate::setup::lard::problem_for(&cfg, None), None);
+        assert!(matches!(
+            crate::setup::lard::problem_for(&cfg, Some("fr")),
+            Some(crate::setup::lard::Problem::NotEnglish(_))
+        ));
+    }
+
+    #[test]
+    fn electra_dcl2_model_is_multilingual_across_all_languages() {
+        let model_bytes = super::electra_cleanup::tests::build_synthetic_dcl2(
+            &[
+                "[PAD]", "[UNK]", "[CLS]", "[SEP]", "Euh", "euh", "bonjour", "le", "monde", ",",
+                ".", "えー", "今", "日", "。",
+            ],
+            &["Euh", "euh", "えー"],
+            32,
+            0.5,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cleanup-v2.bin");
+        std::fs::write(&path, &model_bytes).unwrap();
+
+        let cfg = crate::config::TextConfig {
+            lard_disfluency: true,
+            lard_model_path: Some(path.clone()),
+            ..Default::default()
+        };
+        for lang in [None, Some("auto"), Some("en"), Some("fr"), Some("ja")] {
+            assert_eq!(
+                crate::setup::lard::problem_for(&cfg, lang),
+                None,
+                "DCL2 should never fail English-only check for {lang:?}"
+            );
+        }
+
+        let fr = lard_processor("fr", &path);
+        assert_eq!(fr.process("Euh, bonjour le monde."), "Bonjour le monde.");
+        // Even with `english = false`, multilingual DCL2 runs!
+        assert_eq!(
+            fr.process_recording("Euh, bonjour le monde.", None, false),
+            "Bonjour le monde."
+        );
+
+        let auto = lard_processor("auto", &path);
+        assert_eq!(auto.process("Euh, bonjour le monde."), "Bonjour le monde.");
+    }
+
+    #[test]
+    fn is_english_text_distinguishes_english_from_other_languages() {
+        assert!(super::is_english_text(
+            "We should meet at twenty five dollars."
+        ));
+        assert!(super::is_english_text("Please check this and let me know."));
+        assert!(super::is_english_text("I'm ready to go now."));
+
+        assert!(!super::is_english_text("Um, bonjour le monde."));
+        assert!(!super::is_english_text(
+            "Wir treffen uns heute nicht auf der Straße."
+        ));
+        assert!(!super::is_english_text("Por favor, dame una taza de café."));
+        assert!(!super::is_english_text("Non sono sicuro di questo."));
+        assert!(!super::is_english_text("开饭时间早上9点至下午5点。"));
+        assert!(!super::is_english_text(""));
+    }
+
+    #[cfg(feature = "itn")]
+    #[test]
+    fn auto_language_gates_english_itn_without_corrupting_other_languages() {
+        let cfg = crate::config::TextConfig {
+            format_numbers: true,
+            ..Default::default()
+        };
+        let auto = TextProcessor::new_for_language(&cfg, Some("auto"));
+        assert_eq!(
+            auto.process("I paid twenty five dollars for this."),
+            "I paid $25 for this."
+        );
+        assert_eq!(
+            auto.process("Je veux deux cents euros pour le café."),
+            "Je veux deux cents euros pour le café."
+        );
+        // Explicit detected non-English also suppresses ITN under `auto`.
+        assert_eq!(
+            auto.process_recording_with_detected_language(
+                "I paid twenty five dollars for this.",
+                None,
+                true,
+                Some("de"),
+            ),
+            "I paid twenty five dollars for this."
+        );
+        // Explicit non-English config suppresses English ITN.
+        let fr = TextProcessor::new_for_language(&cfg, Some("fr"));
+        assert_eq!(
+            fr.process("I paid twenty five dollars for this."),
+            "I paid twenty five dollars for this."
+        );
     }
 
     #[test]

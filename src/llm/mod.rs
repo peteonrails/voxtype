@@ -289,11 +289,17 @@ pub fn read_key(path: &Path) -> Result<String, LlmError> {
 pub fn list_models(endpoint: &Endpoint, timeout: Duration) -> Result<Vec<String>, LlmError> {
     let key = endpoint.key_file.as_deref().map(read_key).transpose()?;
     let label = endpoint.label();
-    let agent = ureq::AgentBuilder::new()
+    let url = format!("{}/models", endpoint.base_url);
+    let builder = if endpoint.provider == Provider::Omarchy {
+        ureq::AgentBuilder::new()
+    } else {
+        crate::http::agent_builder_for_url(&url)
+    };
+    let agent = builder
         .timeout_connect(Duration::from_secs(2).min(timeout))
         .timeout(timeout)
         .build();
-    let mut req = agent.get(&format!("{}/models", endpoint.base_url));
+    let mut req = agent.get(&url);
     if let Some(key) = key.as_deref() {
         req = req.set("Authorization", &format!("Bearer {key}"));
     }
@@ -371,11 +377,16 @@ fn send(
     on_text: &mut dyn FnMut(&str),
 ) -> Result<String, LlmError> {
     let label = endpoint.label();
-    let agent = ureq::AgentBuilder::new()
+    let url = format!("{}/chat/completions", endpoint.base_url);
+    let builder = if endpoint.provider == Provider::Omarchy {
+        ureq::AgentBuilder::new()
+    } else {
+        crate::http::agent_builder_for_url(&url)
+    };
+    let agent = builder
         .timeout_connect(Duration::from_secs(5).min(request.timeout))
         .timeout(request.timeout)
         .build();
-    let url = format!("{}/chat/completions", endpoint.base_url);
     let mut req = agent.post(&url).set("Content-Type", "application/json");
     if let Some(key) = key {
         req = req.set("Authorization", &format!("Bearer {key}"));

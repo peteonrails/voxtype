@@ -236,7 +236,7 @@ async fn query_macos() -> Option<FocusedWindow> {
     })
 }
 
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

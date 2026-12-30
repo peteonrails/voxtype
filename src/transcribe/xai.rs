@@ -157,8 +157,10 @@ impl XaiTranscriber {
     }
 
     fn post(&self, boundary: &str, body: &[u8]) -> Result<ureq::Response, Box<ureq::Error>> {
-        ureq::post(&self.endpoint)
+        crate::http::agent_builder_for_url(&self.endpoint)
             .timeout(self.timeout)
+            .build()
+            .post(&self.endpoint)
             .set(
                 "Content-Type",
                 &format!("multipart/form-data; boundary={boundary}"),

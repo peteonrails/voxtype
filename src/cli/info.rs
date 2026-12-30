@@ -4,7 +4,7 @@ use clap::Subcommand;
 
 #[derive(Subcommand)]
 pub enum InfoAction {
-    /// Show installed binary variants and which one is active
+    /// [Deprecated in 2.0] Show single-binary status (2.0 removed 1.x multi-binary variants)
     Variants {
         /// Emit machine-readable JSON instead of human-readable text
         #[arg(long)]
@@ -71,6 +71,22 @@ pub enum InfoAction {
     /// this shell, which may differ from the voxtype service's. The key
     /// itself is never printed.
     Presets {
+        /// Emit machine-readable JSON instead of human-readable text
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Recommend the best local model for a language on this machine's hardware
+    ///
+    /// Probes usable accelerators (Vulkan GPUs, Apple Metal, Intel/Hexagon NPUs,
+    /// CPU SIMD) and selects an evidence-backed primary model and working
+    /// fallback from the Voxtype 2.0 model matrix.
+    Recommend {
+        /// Target language code (e.g. en, fr, de, ru, zh, ja, auto).
+        /// Defaults to the configured dictation language or `auto`.
+        #[arg(long, value_name = "CODE")]
+        language: Option<String>,
+
         /// Emit machine-readable JSON instead of human-readable text
         #[arg(long)]
         json: bool,

@@ -336,6 +336,9 @@ impl ModelManager {
     ///
     /// A local model that is already loaded creates its Whisper state, which
     /// takes most of a second on the GPU the first time.
+    ///
+    /// `vocabulary` reaches only the gpu_isolation worker. Callers set the
+    /// recording's vocabulary on what `get_prepared_transcriber` returns.
     pub fn prepare_model(
         &mut self,
         model: Option<&str>,
@@ -447,7 +450,7 @@ impl ModelManager {
     /// tests can exercise cache lifecycle paths without a real model file
     /// on disk.
     #[cfg(test)]
-    fn insert_loaded_model_for_test(
+    pub(crate) fn insert_loaded_model_for_test(
         &mut self,
         name: &str,
         transcriber: Arc<dyn Transcriber>,
@@ -636,10 +639,8 @@ mod tests {
     /// it does not have. It reads the setting before it opens the model, so
     /// a load of a model that does not exist still shows whether the section
     /// reached it.
-    #[cfg(feature = "native-engine")]
     const UNKNOWN_DEVICE_WARNING: &str = "[inference] device = \"warp\" is not a device";
 
-    #[cfg(feature = "native-engine")]
     fn config_with_unknown_inference_device() -> Config {
         Config {
             whisper: WhisperConfig {
@@ -654,7 +655,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "native-engine")]
     fn native_runtime(child: &mut std::process::Command) {
         child
             .env("VOXTYPE_RUNTIME", "native")
@@ -663,7 +663,6 @@ mod tests {
 
     /// #1297: the daemon's manager loaded Whisper without `[inference]`, so
     /// the native engine picked its device as if the section were empty.
-    #[cfg(feature = "native-engine")]
     #[test]
     fn a_cached_load_gives_the_engine_the_inference_section() {
         use crate::test_support::{own_process, LogCapture};
@@ -683,7 +682,6 @@ mod tests {
 
     /// The on-demand path builds its manager from `[whisper]` alone and
     /// hands it the section separately.
-    #[cfg(feature = "native-engine")]
     #[test]
     fn a_manager_built_from_the_whisper_section_takes_the_inference_section() {
         use crate::test_support::{own_process, LogCapture};

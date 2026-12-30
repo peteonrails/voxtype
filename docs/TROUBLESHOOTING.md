@@ -6,8 +6,8 @@ The graphical engine picker should stay on GGUF and show Download buttons while
 the configured engine remains unchanged. Download failures and cancellation do
 not activate a model. Retry Download, then choose Use after completion. A failed
 Use shows a short error with optional details and preserves the working config.
-Check the selected checkpoint, language and matching executable worker. No
-download, config-key workaround or service restart is required merely to browse.
+Check the selected checkpoint, language, and backend. No download, config-key
+workaround or service restart is required merely to browse.
 
 Solutions to common issues when using Voxtype.
 
@@ -32,14 +32,21 @@ desktop notification listing any errors. If you got a "Voxtype: N problems
 need attention" notification, `voxtype doctor` shows the same problems in
 full.
 
+## Guided calibration issues
+
+- **"No speech detected" or "Audio level is very quiet"**: check that the right microphone is selected (`voxtype info devices`) and unmuted in your mixer, then press `r` to retry the phrase.
+- **"Audio is clipping"**: lower your microphone input gain or step back slightly and retry; clipped audio degrades transcription accuracy for every model.
+- **No eligible models / all candidates excluded**: calibration only evaluates installed local models by default (no cloud uploads and no automatic downloads). Download at least one local model first (for example `voxtype setup first-run --download`) or inspect why models were excluded (memory budget, load error, or timeout — raise the limit with `--timeout-secs`).
+- **Skipping or interrupting calibration**: pressing `q` or `Ctrl+C` at any prompt aborts cleanly, deletes all temporary WAV files, and leaves `config.toml` untouched. You can run `voxtype setup calibrate --dry-run` anytime to inspect results without prompting to change your config.
+
 ## Ultra is missing, cannot download, or is not the current model
 
 Use `voxtype info models --json` to distinguish catalogued, supported and locally
-installed weights. Ultra F16/Q8_0/Q4_K_M need a GGUF-capable Parakeet build and its
-matching worker. ONNX-only packages cannot load these files and keep their ONNX
-default. Install a compatible build deliberately rather than renaming a file.
-An existing explicit v3 selection is intentionally preserved, even when Ultra
-weights are installed. Select Ultra explicitly to change it.
+installed weights. In Voxtype 2.0, Ultra (`parakeet-ultra-Q8_0.gguf`, `F16`,
+`Q4_K_M`) runs natively in-process via `voxasr` in the unified binary. An
+existing explicit v3 selection is intentionally preserved, even when Ultra
+weights are installed. Select Ultra explicitly (or migrate 1.x Parakeet ONNX
+models via `voxtype setup migrate`) to change it.
 
 Ultra downloads come from Voxtype's model mirror at `models.voxtype.io`, like
 every other model, and need network access to that host. Size/hash rejection does not replace an
@@ -49,107 +56,50 @@ no selectable language hint for Parakeet. No translation or streaming is added.
 
 ## Model upgrade offer fails, is missing, or keeps showing
 
-`voxtype setup migrate` prints the offers for the configured model, and
-`voxtype setup migrate --json` prints the object the tray and Settings read.
+`voxtype setup migrate` prints the offers for the configured engine,
+`[dictation] local_engine`, `[profiles.*]`, `models_dir`, and any leftover 1.x
+multi-binary/shim/systemd artifacts, and `voxtype setup migrate --json` prints
+the machine-readable status (including `legacy_artifacts`) that the tray and
+Settings read.
 
-- **No offer appears.** Offers need a build with the GGUF runtime for the engine
-  (`voxtype info engines`) and a model in the offer table. Streaming Parakeet
-  setups and models already on Parakeet Ultra get none.
+- **No offer appears.** If your config already uses a supported 2.0 GGUF or
+  Whisper (`F16`/`Q8_0`) model (for example `parakeet-ultra-Q8_0.gguf`), no model
+  migration offer is needed.
 - **Accept failed.** Download, checksum, activation and restart failures all
   leave `config.toml` byte-identical and keep the offer. The error names the
-  step. A failed download needs network access to the model host; a busy daemon
-  needs the current dictation or meeting to finish first. If the restarted
-  daemon did not come up, voxtype puts the previous config back and restarts it;
-  `journalctl --user -u voxtype -n 50` shows why the new model failed (or
-  `journalctl _SYSTEMD_USER_UNIT=voxtype.service -n 50` when
+  step. A failed download needs network access to `models.voxtype.io`; a busy
+  daemon needs the current dictation or meeting to finish first. If the
+  restarted daemon did not come up, voxtype puts the previous config back and
+  restarts it; `journalctl --user -u voxtype -n 50` shows why the new model
+  failed (or `journalctl _SYSTEMD_USER_UNIT=voxtype.service -n 50` when
   [the user journal has no voxtype entries](#the-user-journal-has-no-voxtype-entries)).
 - **Without a terminal**, accepting needs `--yes`.
 - **The offer still shows after declining.** That is intended: declined offers
   stay listed, marked declined, so you can accept later. The tooltip line goes
   away. Declines are stored in `~/.local/state/voxtype/model_upgrade.json`;
   deleting that file brings the offer back as new.
-- **`--cleanup` refuses.** It only runs after the daemon has transcribed
-  successfully with the accepted model, and it only deletes the previous model
-  when it sits directly in the models directory. Symbolic links and files
-  elsewhere are never removed.
-- **No Parakeet Ultra or GGUF format offer, only the ONNX notice.** Voxtype
-  only offers a GGUF model when it can find the GGUF worker
-  (`voxtype-gguf-worker` beside the voxtype binary, on `PATH`, or set with
-  `VOXTYPE_GGUF_WORKER`). A package built without the worker files shows no
-  offer, because accepting it could not work. The notice that ONNX support ends
-  in 2.0 still shows. Install a voxtype package that includes the GGUF worker.
-
-## "not available" next to an engine in `voxtype setup model`
-
-The binary you are running was built without that engine. Voxtype prints the
-fix for your install, here and when `voxtype setup --model <name>` names a
-model of that engine (`needs the '<feature>' feature, which this voxtype binary
-was built without`):
-
-- **`run sudo voxtype setup onnx --enable`**: the ONNX build is already
-  installed. This switches to it; switch back with `sudo voxtype setup onnx --disable`.
-- **`rebuild voxtype-bin with the <variant> variant`**: your AUR `voxtype-bin`
-  was built for this machine and left that variant out. Run
-  `VOXTYPE_VARIANTS=<variant> yay -S --rebuild voxtype-bin`, or
-  `VOXTYPE_VARIANTS=<variant> makepkg -si` from a clone of the AUR repo.
-- **`reinstall the voxtype package`**: the package is missing a file it should
-  have. Reinstall it with your package manager.
-- **`install the voxtype flake's <package> package`**: you installed voxtype
-  with Nix. Each flake package is one fixed build; set
-  `programs.voxtype.package` to the named package (`onnx` for the ONNX
-  engines, `vulkan` for Whisper on a GPU), or run
-  `nix profile install github:peteonrails/voxtype#<package>`.
-- **`rebuild with --features <name>`**: you built voxtype from source. Rebuild
-  with that Cargo feature. Only source builds get this advice.
-
-Whisper builds since 1.2.0 run Parakeet and Cohere as GGUF models with no ONNX
-build at all. `voxtype setup model` lists them under "Parakeet GGUF" and
-"Cohere Transcribe GGUF".
-
-## Backend changed after upgrading voxtype-bin
-
-The upgrade prints "Your previous backend (voxtype-X) is not in this build of
-voxtype-bin." This happens when the package was built in a clean chroot or on a
-different machine, so the build could not see the backend you use. Dictation
-keeps working on the CPU build. Get your backend back with
-`VOXTYPE_VARIANTS=X yay -S --rebuild voxtype-bin` (X is the name in the message
-without `voxtype-`), then `sudo voxtype setup onnx --enable` or
-`sudo voxtype setup gpu --enable` if needed.
-
-If `voxtype setup onnx --enable` (or `setup gpu --enable`) says the variant is
-not installed, check `/usr/lib/voxtype/package-variants` and rebuild with the
-one you need, for example `VOXTYPE_VARIANTS=onnx-cuda-13 yay -S --rebuild voxtype-bin`.
-
-## `setup gpu --enable` on NixOS says there is nothing to switch
-
-`voxtype setup gpu --enable`, `setup gpu --disable`, `setup onnx --enable`,
-`setup onnx --disable` and `setup variant` switch between the binaries a deb,
-rpm or AUR package installs in `/usr/lib/voxtype`. A Nix install has no such
-directory: each flake package is one fixed build in the Nix store. On Nix these
-commands change nothing and name the flake package to install instead, for
-example:
-
-```nix
-programs.voxtype.package = voxtype.packages.${system}.vulkan;
-```
-
-or `nix profile install github:peteonrails/voxtype#vulkan`. `voxtype setup gpu`
-on Nix lists the flake packages (`default`, `vulkan`, `rocm`, `onnx`,
-`onnx-cuda`, `onnx-migraphx`) and marks the one you are running.
+- **`--cleanup` refuses.** Old 1.x model files on disk are **never** deleted
+  automatically. `voxtype setup migrate --cleanup` only deletes unused 1.x ONNX
+  or deprecated Whisper `.bin` files inside `models_dir` once a valid 2.0 model
+  is configured and you explicitly confirm (`--yes`). Symbolic links pointing
+  outside `models_dir` are never followed or removed.
+- **Leftover 1.x binaries, shims, or systemd overrides.** Run `voxtype doctor`
+  or `voxtype setup migrate --cleanup-binaries` to remove user-writable 1.x
+  shims and systemd overrides (`ExecStart=`, `VOXTYPE_GGUF_WORKER`,
+  `ORT_MIGRAPHX_MODEL_CACHE_PATH`, `LD_LIBRARY_PATH`) and print exact `sudo`
+  commands for root-owned system files. Held companion binaries (`voxtype-osd*`,
+  `voxtype-audio-bridge`, `voxtype-meetings-gtk4`, `meeting-speaker-host`) are
+  never modified or deleted.
 
 ## "Illegal CPU instruction (SIGILL)" from voxtype, the OSD or the audio bridge
 
-voxtype prints one of three messages instead of a bare "Illegal instruction":
+voxtype prints a message instead of a bare "Illegal instruction":
 
-- **"This CPU does not support AVX2"**: the daemon variant needs a newer CPU
-  than you have. Switch to the baseline build, which needs only x86-64-v2:
-  `sudo voxtype setup variant --to voxtype-baseline`, then
-  `systemctl --user restart voxtype`.
 - **"This CPU is below x86-64-v2"**: the CPU lacks SSE4.2 or POPCNT (Intel
-  Core 2 and older, AMD before Bulldozer). Every prebuilt binary, including
-  the baseline daemon, the OSD and the audio bridge, is built for
+  Core 2 and older, AMD before Bulldozer). Every prebuilt `x86_64` binary,
+  including the unified daemon, the OSD and the audio bridge, is built for
   x86-64-v2, so none of them can run there. Check with
-  `grep -o -w -e sse4_2 -e popcnt /proc/cpuinfo | sort -u`; both must be
+  `grep -o -w -e sse4_2 -e popcnt /proc/cpuinfo | sort -u`. Both must be
   listed. Building from source with `RUSTFLAGS="-C target-cpu=native"` may
   work. If only the OSD crashes, set `[osd] enabled = false`. In a VM, enable
   CPU passthrough first: the host often meets the floor when the guest's CPU
@@ -160,55 +110,32 @@ voxtype prints one of three messages instead of a bare "Illegal instruction":
 The CPU requirements for each binary are in
 [INSTALL.md](INSTALL.md#cpu-prebuilt-linux-binaries).
 
-## Status reports an ONNX backend for a GGUF model
+## `voxtype info accel` with native GGUF models
 
-Upgrade to a build where `voxtype status --format json --extended` reports
-`GGUF ... (transcribe.cpp)` for `.gguf` models. GGUF models run in
-`voxtype-gguf-worker` regardless of the main binary's ONNX variant. With
-`gguf_backend = "auto"` the label reads `GGUF (transcribe.cpp)` until the worker
-has loaded the model and reported Vulkan or CPU; with `on_demand_loading = true`
-that happens at the first dictation.
+In Voxtype 2.0, every local GGUF model runs in-process via `voxasr` inside the
+single unified binary. `voxtype info accel` reports what `voxasr` bound:
+`State: gpu` (with `Backend: vulkan` and the `Device`), `hexagon` on
+Snapdragon X, or `cpu-fallback` / `cpu` with the active SIMD level (`AVX-512`,
+`AVX2`, or ARM64 `NEON i8mm` / `NEON dotprod` / `NEON`).
 
-## `voxtype info accel` with a GGUF model
+Before the first dictation, or with `on_demand_loading = true`, the model may
+not be loaded yet. Dictate once and run `voxtype info accel` again.
 
-A `.gguf` model runs in `voxtype-gguf-worker`, not in the main binary, so the
-binary variant, the daemon's journal and the daemon's VRAM say nothing about
-it. `voxtype info accel` reports what the worker bound instead: `State: gpu`,
-the `Backend` (`vulkan`, `cuda`, `rocm` or `metal`) and the `Device`, or
-`cpu-fallback` with backend `cpu` when the model runs on the CPU. The evidence
-line says why: `<engine>.gguf_backend = "cpu"` asks for the CPU, while `auto`
-lands there when the worker finds no usable GPU.
+## ONNX model or deprecated Whisper quantization on Voxtype 2.0
 
-Before the first dictation, or with `on_demand_loading = true`, the worker has
-not loaded the model yet. The state is `unknown` and the backend is the
-configured `gguf_backend`. Dictate once and run it again.
+Voxtype 2.0 removed ONNX Runtime and deprecated Whisper quantizations (`Q4_0`,
+`Q4_1`, `Q5_0`, `Q5_1`, `Q6_K`), running all local models natively as GGUF or
+Whisper `F16`/`Q8_0` via `voxasr`. If your config (including `[dictation]
+local_engine` or `[profiles.*]`) still references an old ONNX model or
+deprecated Whisper `.bin` file, run:
 
-`voxtype setup gpu --status` gives GGUF-specific advice too. The ONNX and
-Vulkan variants ship a worker that can use Vulkan, so the backend is set with
-`voxtype config set <engine>.gguf_backend vulkan` (or `cpu`) and
-`setup gpu --enable` is not needed. The CPU variants ship a CPU-only worker;
-there, `sudo voxtype setup gpu --enable` switches to the Vulkan variant and its
-worker.
+```bash
+voxtype setup migrate
+```
 
-A `gguf_backend` the active build's worker lacks, such as `vulkan` on the
-avx2, avx512 or baseline build, stops the model from loading. `voxtype config
-validate-selection` and `voxtype doctor` report it with both fixes: switch to
-the Vulkan build, or set `<engine>.gguf_backend` to `auto`. The daemon explains
-it in a notification at startup and keeps running, with the tray showing an
-error, until a recording loads the model.
-
-## Parakeet is compiled but startup requests an unavailable ONNX feature
-
-Check the exact model with `voxtype config get parakeet.model`. A name such as
-`parakeet-tdt-0.6b-v2` selects legacy ONNX, whereas a `.gguf` file selects the
-GGUF worker. `info engines` reports engine-level compilation, not both formats.
-The same distinction applies to Cohere.
-
-Run `voxtype config validate-selection` for a format-specific diagnosis. Select
-an already installed compatible checkpoint, or explicitly download one using
-the command in the error. Do not merely restart repeatedly or replace a working
-MIGraphX binary with a CPU build. Selection failure leaves the config unchanged;
-an existing impossible config is explained but never silently migrated on load.
+Or run `voxtype config validate-selection` for a format-specific diagnosis.
+Existing model files on disk are never deleted automatically; remove unused 1.x
+files only when ready with `voxtype setup migrate --cleanup`.
 
 ## Language menu is read-only or does not change
 
@@ -415,12 +342,14 @@ what is wrong instead of showing an empty pane:
 - [Hotkey Detection on KDE Plasma](#hotkey-detection-on-kde-plasma)
 - [Hotkey Detection with Key Remappers (keyd)](#hotkey-detection-with-key-remappers-keyd)
 - [Permission Issues](#permission-issues)
+  - [nss-altfiles input group missing on Silverblue or atomic Fedora](#nss-altfiles-input-group-missing-on-silverblue-or-atomic-fedora)
 - [Audio Problems](#audio-problems)
 - [Transcription Issues](#transcription-issues)
-  - [GGUF worker selection](#gguf-worker-selection)
+  - [Shared GGUF selection is refused](#shared-gguf-selection-is-refused)
 - [Voice Activity Detection (VAD)](#voice-activity-detection-vad)
 - [Output Problems](#output-problems)
   - [wtype not working on KDE Plasma or GNOME Wayland](#wtype-not-working-on-kde-plasma-or-gnome-wayland)
+  - [RemoteDesktop portal permission re-consent or missing restore token](#remotedesktop-portal-permission-re-consent-or-missing-restore-token)
   - [Text output not working on X11](#text-output-not-working-on-x11)
   - [Wrong characters on non-US keyboard layouts](#wrong-characters-on-non-us-keyboard-layouts-yz-swapped-qwertz-azerty)
   - [Edit-list post-processing keeps the original text](#edit-list-post-processing-keeps-the-original-text)
@@ -444,6 +373,8 @@ what is wrong instead of showing an empty pane:
 - [Meeting Titles: The Calendar Title Was Not Used](#meeting-titles-the-calendar-title-was-not-used)
 - [Local Speech-to-Text API](#local-speech-to-text-api)
 - [Systemd Service Issues](#systemd-service-issues)
+  - [SELinux blocks systemd --user AppImage startup (status=203/EXEC)](#selinux-blocks-systemd---user-appimage-startup-status203exec)
+  - [AppImage FUSE errors (fuse3 vs libfuse.so.2)](#appimage-fuse-errors-fuse3-vs-libfuseso2)
 - [Debug Mode](#debug-mode)
 
 ---
@@ -671,6 +602,19 @@ If you already use a compositor keybinding, your hotkey works and this notificat
 ```bash
 ls -la /dev/input/event*
 # Should show group 'input' with rw permissions
+```
+
+### nss-altfiles input group missing on Silverblue or atomic Fedora
+
+**Symptom:** `sudo usermod -aG input "$USER"` fails with `usermod: group 'input' does not exist` even though `getent group input` lists the group, or evdev hotkey permission checks fail on Fedora Silverblue, Bluefin, Bazzite, or Aurora.
+
+**Cause:** Immutable ostree/bootc systems store base OS groups in `/usr/lib/group` and expose them via `nss-altfiles`, whereas `usermod` only reads and modifies `/etc/group`.
+
+**Solution:** Prefer a desktop or compositor keyboard shortcut (`voxtype record toggle` with `[hotkey] enabled = false`), which does not require `input` group membership. If you intentionally want the built-in evdev hotkey, copy the `input` group entry from `/usr/lib/group` into `/etc/group` before adding your user, then reboot:
+
+```bash
+grep -E '^input:' /etc/group || grep -E '^input:' /usr/lib/group | sudo tee -a /etc/group
+sudo usermod -aG input "$USER"
 ```
 
 ### "Unable to create uinput device" (ydotool)
@@ -990,12 +934,11 @@ ldd target/release/voxtype | grep asound                       # should point at
 ### Shared GGUF selection is refused
 
 The `gguf` engine validates the selected checkpoint's architecture, language,
-file size/header, compiled client, and companion worker before saving an engine
-or model change. Download the named model first with
-`voxtype setup --download --model <filename>` and keep the worker shipped with
-the same Voxtype build. `streaming = true` is intentionally unsupported. An
-explicit `vulkan` backend also fails when no hardware Vulkan device is visible;
-use `auto` or `cpu` only when that is the backend you intend.
+and file size/header before saving an engine or model change. Download the
+named model first with `voxtype setup --download --model <filename>`.
+`streaming = true` is intentionally unsupported. An explicit `vulkan` backend
+also fails when no hardware Vulkan device is visible; use `auto` or `cpu` only
+when that is the backend you intend.
 
 A curated checkpoint also refuses a language it was not trained on. The error
 names the languages it has and both ways out, for example for the Japanese
@@ -1008,52 +951,14 @@ such as `voxtype config set gguf.model Qwen3-ASR-0.6B-Q8_0.gguf`.
 **Decoder type** setting (`parakeet.model_type`) applies to ONNX models and is
 hidden for a `.gguf` file, which carries its own architecture.
 
-### GGUF worker selection
+### Migrating from 1.x ONNX models to 2.0 GGUF
 
-Cohere and Parakeet GGUF models run in a companion worker process. Release
-packages install a generic CPU worker named `voxtype-gguf-worker` and may also
-install workers for accelerated binary variants, such as
-`voxtype-gguf-worker-vulkan`.
-
-Voxtype selects the worker that matches the running executable. For example,
-`voxtype-vulkan` first tries `voxtype-gguf-worker-vulkan` in the same directory,
-then falls back to `voxtype-gguf-worker`. This also works when `voxtype` is a
-symlink to a variant binary, as created by `voxtype setup gpu --enable`.
-
-Set `VOXTYPE_GGUF_WORKER` to use a worker at another path or to diagnose a
-packaging problem:
-
-```bash
-VOXTYPE_GGUF_WORKER=/path/to/voxtype-gguf-worker-vulkan voxtype daemon
-```
-
-The override always takes priority. If a worker cannot initialize, the error
-names the selected worker path so you can verify that its variant matches the
-configured `gguf_backend`.
-
-ONNX CUDA and MIGraphX variants keep their ONNX engines and provider libraries.
-Their packaged provider subdirectories also contain a link to the generic CPU
-GGUF worker, so Cohere GGUF can run without replacing the legacy-capable
-application. Those variants' bundled workers are CPU-only: to use hardware
-Vulkan with Cohere GGUF while retaining ONNX support, set `VOXTYPE_GGUF_WORKER`
-to `/usr/lib/voxtype/voxtype-gguf-worker-vulkan` and configure
-`[cohere] gguf_backend = "vulkan"`. The Vulkan application itself does not
-include the legacy ONNX engines. Parakeet GGUF additionally requires an
-application built with `parakeet-gguf` (included in `gpu-vulkan`, not in the
-ONNX-only feature lists).
-
-### Cohere or Parakeet changed defaults, but my existing model is still ONNX
-
-This is intentional. GGUF-capable builds recommend transcribe.cpp/GGUF for a
-first engine selection, but preserve explicit saved model names and paths.
-Check `voxtype config get cohere.model` or `voxtype config get parakeet.model`
-and `voxtype info models --json` to distinguish your saved model from the
-compiled default. Do not delete a working ONNX/MIGraphX configuration to fix a
-missing GGUF worker. Keep the legacy-capable binary and its provider libraries
-for ONNX models. To migrate deliberately, download and select a GGUF model,
-install the matching `voxtype-gguf-worker`, and turn off Parakeet streaming.
-A GGUF-capable main binary alone does not guarantee that worker or GPU support
-is installed.
+Voxtype 2.0 runs every local model in-process via `voxasr` on native GGUF
+weights, with no `voxtype-gguf-worker` helper process and no ONNX Runtime
+companion libraries. If your existing config points at an old ONNX model name
+(for example under `[parakeet]`, `[cohere]`, `[moonshine]`, `[sensevoice]`,
+`[paraformer]`, `[dolphin]`, or `[omnilingual]`), run `voxtype setup model` to
+download and activate the native GGUF model.
 
 ### "Voxtype needs a way to transcribe" on first start
 
@@ -1218,27 +1123,26 @@ voxtype setup --download --model <model-name>
 
 Setup skips the compile when the model's cache blob already exists, so rerunning after a successful compile is cheap.
 
-### ONNX engines run on CPU despite an NVIDIA GPU (cuDNN missing)
+### Vulkan GPU not detected (running on CPU)
 
-**Symptoms:** `voxtype-onnx-cuda` is installed and selected, but transcription is slow, and the journal shows:
+**Symptoms:** You have an NVIDIA, AMD, or Intel GPU, but `voxtype info accel` reports CPU fallback.
 
-```
-Failed to load library /usr/lib/voxtype/cuda-13/libonnxruntime_providers_cuda.so with error: libcudnn.so.9: cannot open shared object file
-```
+**Cause:** `voxasr` loads `libvulkan` at runtime via `dlopen`. If the Vulkan loader or your GPU's Vulkan ICD driver is missing, `voxasr` falls back to runtime-dispatched CPU SIMD.
 
-**Cause:** ONNX Runtime's CUDA execution provider links against cuDNN 9, which is a separate package from the CUDA toolkit. Without it the provider cannot load and every ONNX engine (Parakeet, Moonshine, SenseVoice and the rest) runs on CPU.
-
-Voxtype reports this at daemon start with a "GPU unavailable, using CPU" notification, in `voxtype info accel` (state `cpu-fallback` with `fix:` lines), and in `voxtype setup gpu --status`.
-
-**Solution:** Install cuDNN 9, then restart the daemon (`systemctl --user restart voxtype`):
+**Solution:** Install the Vulkan loader and your GPU driver's Vulkan ICD, then restart the daemon (`systemctl --user restart voxtype`):
 
 ```bash
 # Arch
-sudo pacman -S cudnn
+sudo pacman -S vulkan-icd-loader
 
-# Debian/Ubuntu/Fedora: from NVIDIA's CUDA repository, matching your variant
-sudo apt install libcudnn9-cuda-12   # or libcudnn9-cuda-13 for voxtype-onnx-cuda-13
+# Debian/Ubuntu
+sudo apt install libvulkan1
+
+# Fedora
+sudo dnf install vulkan-loader
 ```
+
+Verify with `vulkaninfo --summary` and `voxtype info accel`.
 
 ### "whisper-cli not found": dictation records but nothing is typed
 
@@ -1470,20 +1374,18 @@ yay -S dotool
 # dotool_xkb_layout = "de"  # German, French ("fr"), etc.
 ```
 
-**Solution 2 (KDE Plasma only):** Use kwtype, which types through KWin's own Fake Input protocol. It needs no uinput access or daemon, and it types umlauts and other characters outside your keyboard layout. It is opt-in, so name it in `driver_order`:
-
-```bash
-# Arch (AUR):
-yay -S kwtype-git
-# Other distributions: build it from https://github.com/Sporif/KWtype
-```
+**Solution 2 (KDE Plasma only):** Use `kwin-type` (KWin >= 6.8), `kwtype`, or `portal` (`XDG RemoteDesktop`). None of them require uinput access or `input` group membership. They are opt-in via `driver_order`:
 
 ```toml
 [output]
-driver_order = ["kwtype", "dotool", "clipboard"]
+# On KDE Plasma >= 6.8 with kwin-type installed:
+driver_order = ["kwin-type", "eitype", "clipboard"]
+
+# Or with kwtype installed:
+# driver_order = ["kwtype", "dotool", "clipboard"]
 ```
 
-Install kwtype with its `kwtype.desktop` file (the meson install does this). KWin grants Fake Input only to programs that desktop file names, so a bare binary copied onto `PATH` fails with "Failed to authenticate fake input protoccol within timeout" (the typo is kwtype's own), and voxtype moves on to the next driver.
+Run `voxtype doctor` on KDE Plasma Wayland to check `kwin-type` readiness, or `voxtype advise` for a driver recommendation. If using `kwtype`, install it with its `kwtype.desktop` file (the meson install does this), since KWin grants Fake Input only to programs that desktop file names.
 
 **Solution 3:** Set up ydotool as your typing backend. Unlike dotool, ydotool requires a daemon to be running:
 
@@ -1524,6 +1426,24 @@ mode = "paste"      # Copies to clipboard, then simulates Ctrl+V
 | KDE Plasma (Wayland) | ✗ | ✓ | ✓ | dotool, or kwtype (opt-in) |
 | GNOME (Wayland) | ✗ | ✓ | ✓ | dotool |
 | X11 (any desktop) | ✗ | ✓ | ✓ | dotool |
+
+---
+
+### RemoteDesktop portal permission re-consent or missing restore token
+
+**Symptom:** GNOME or KDE Plasma keeps showing the RemoteDesktop permission dialog, or `[output] driver_order = ["portal"]` stops typing after a compositor restart, OS update, or revoked permission.
+
+**Cause:** The `portal` output driver holds a persistent XDG RemoteDesktop session and stores its grant token in `~/.cache/voxtype/portal-restore.token` (or `$XDG_CACHE_HOME/voxtype/portal-restore.token`). If that token is missing, cleared, or revoked in desktop privacy settings—or invalidated by a compositor update—the desktop requires a fresh one-time consent prompt.
+
+**Solution:**
+
+1. Trigger a dictation while your session is unlocked and approve the RemoteDesktop consent dialog when prompted; Voxtype writes the new token to `~/.cache/voxtype/portal-restore.token` (mode `0600`).
+2. If the portal rejects a stale token without prompting, delete the cached token and restart the daemon:
+   ```bash
+   rm -f ~/.cache/voxtype/portal-restore.token
+   systemctl --user restart voxtype
+   ```
+3. Make sure the `systemd --user` service has `WAYLAND_DISPLAY` and `DBUS_SESSION_BUS_ADDRESS` imported from your graphical session (`voxtype doctor` reports if either is missing).
 
 ---
 
@@ -2202,7 +2122,7 @@ by the crash loses about the second it takes systemd to restart the daemon.
 
 **Check:**
 ```bash
-voxtype setup gpu                                  # first line says why
+voxtype info accel
 voxtype status --format json --extended | jq .gpu_quarantine
 journalctl --user -u voxtype | grep -i "gpu strike\|died during GPU"
 ```
@@ -2211,40 +2131,19 @@ journalctl --user -u voxtype | grep -i "gpu strike\|died during GPU"
 
 1. Update the graphics driver. A changed driver lifts the quarantine by itself
    at the next daemon start.
-2. If the crash had another cause (you killed the daemon with `kill -9` while
-   it was transcribing, or the machine ran out of memory), turn the GPU back on:
-```bash
-voxtype setup gpu --retry
-systemctl --user restart voxtype
-```
-3. If the GPU keeps crashing, pin the engine to the CPU instead
-   (`voxtype setup gpu --disable`, or `<engine>.gguf_backend = "cpu"` for a
-   GGUF model) and report the crash with the output of `voxtype info accel`.
+2. If the GPU keeps crashing, pin the engine to the CPU instead
+   (`<engine>.gguf_backend = "cpu"` or `[inference]` CPU selection) and report
+   the crash with the output of `voxtype info accel`.
 
-### `setup gpu --enable` says Vulkan is not available on this machine
+### Vulkan GPU lacks 16-bit storage (Haswell iGPU)
 
-**Cause:** `voxtype setup gpu --enable` checks that the Vulkan build can run before switching to it, because a build that cannot run crashes on every start and systemd restarts it in a loop. It refuses in two cases:
+**Cause:** Older Intel Haswell graphics on Mesa's `hasvk` driver (Iris Pro 5200, HD 4600 and similar) lack 16-bit storage buffer support. `voxasr` skips unsupported Vulkan devices and falls back to CPU SIMD, or uses a second discrete GPU when present.
 
-- **The CPU has no AVX2.** The packaged `voxtype-vulkan` is compiled for Haswell-class CPUs and later. On an older CPU it would stop with an illegal instruction.
-- **The GPU has no 16-bit storage.** Whisper's Vulkan backend requires 16-bit storage buffers. Intel Haswell graphics on Mesa's `hasvk` driver (Iris Pro 5200, HD 4600 and similar) do not have them, and the Vulkan build aborts when it loads a model. voxtype reads this from `vulkaninfo` (package `vulkan-tools`). Without `vulkaninfo` it recognises Haswell graphics by PCI ID and otherwise allows the switch.
-
-`voxtype setup gpu --status` shows the same verdict next to the Vulkan backend.
-
-**Solution:** Stay on the CPU build. On a CPU without AVX2, use the baseline build:
+**Solution:** Pin CPU inference in your config if you want to suppress GPU probing on that hardware, and restart the daemon:
 
 ```bash
-sudo voxtype setup variant --to baseline
 systemctl --user restart voxtype
 ```
-
-If an earlier version already switched you to Vulkan and the daemon is crash-looping, switch back:
-
-```bash
-sudo voxtype setup gpu --disable
-systemctl --user restart voxtype
-```
-
-A machine with a second GPU that does support 16-bit storage is not refused: Whisper's Vulkan backend skips the unsupported GPU and uses the other one.
 
 ### "OpenVINO fell back to GPU/CPU" notification
 
@@ -2267,11 +2166,11 @@ If your integrated and discrete GPUs are from different vendors (e.g., Intel iGP
 VOXTYPE_VULKAN_DEVICE=nvidia
 ```
 
-Valid values: `nvidia`, `amd`, `intel`. See `voxtype setup gpu` for detected GPUs.
+Valid values: `nvidia`, `amd`, `intel`. See `voxtype info accel` for detected GPUs.
 
 2. **Set gpu_device in config** (for same-vendor GPUs or precise index control):
 
-This passes a device index directly to whisper.cpp, useful when both GPUs are from the same vendor.
+This passes a device index directly to the Vulkan backend, useful when both GPUs are from the same vendor.
 
 ```toml
 [whisper]
@@ -2283,7 +2182,7 @@ gpu_device = 1  # Use discrete GPU instead of integrated at index 0
 GGML_VK_VISIBLE_DEVICES=1 voxtype
 ```
 
-**How to find the right GPU:** Run `voxtype setup gpu` to see detected GPUs, or `vulkaninfo --summary` to see the Vulkan device list and their indices.
+**How to find the right GPU:** Run `voxtype info accel` to see detected GPUs, or `vulkaninfo --summary` to see the Vulkan device list and their indices.
 
 ### Transcription suddenly takes minutes (GPU build running on the CPU)
 
@@ -3504,6 +3403,40 @@ journalctl --user -u voxtype -n 50
 # - ydotool not running
 ```
 
+### SELinux blocks systemd --user AppImage startup (status=203/EXEC)
+
+**Symptom:** `systemctl --user status voxtype` fails immediately with `status=203/EXEC` (or `Permission denied` in `journalctl --user -u voxtype`) when starting a Voxtype AppImage on Fedora, Silverblue, Bluefin, Bazzite, or Aurora, even though running the AppImage directly from a terminal works.
+
+**Cause:** Enforcing SELinux policy prevents `systemd --user` from executing binaries located in `~/Downloads` or other user directories without an executable bin context under `~/.local/bin`.
+
+**Solution:** Move the AppImage to `~/.local/bin/voxtype.AppImage`, run `restorecon` to apply the proper SELinux context, and re-run `voxtype setup systemd`:
+
+```bash
+mkdir -p ~/.local/bin
+mv ~/Downloads/voxtype-*.AppImage ~/.local/bin/voxtype.AppImage
+chmod +x ~/.local/bin/voxtype.AppImage
+restorecon -v ~/.local/bin/voxtype.AppImage
+~/.local/bin/voxtype.AppImage setup systemd
+```
+
+Run `voxtype doctor` to verify the SELinux service check (`service.selinux`) passes.
+
+### AppImage FUSE errors (fuse3 vs libfuse.so.2)
+
+**Symptom:** Running an AppImage fails with `dlopen(): error loading libfuse.so.2`, `AppImages require FUSE to run`, or FUSE mount errors inside a container.
+
+**Cause:** Older AppImages dynamically linked `libfuse.so.2` (`fuse-libs`), which is absent on Fedora Silverblue, Bluefin, Bazzite, Aurora, and modern Linux distributions that ship `fuse3`. Official **Voxtype 2.0** AppImages use the static-FUSE3 `type2-runtime` and work natively with `fuse3` with no `libfuse.so.2` or `fuse-libs` dependency.
+
+**Solution:**
+
+1. Make sure you are running an official Voxtype 2.0 AppImage (`voxtype-2.0.0-x86_64.AppImage` or `voxtype-2.0.0-aarch64.AppImage`) rather than an older 1.x build.
+2. In environments without `/dev/fuse` (such as containers or minimal chroots), run without FUSE mounting:
+   ```bash
+   ./voxtype-2.0.0-x86_64.AppImage --appimage-extract-and-run --version
+   # Or extract once:
+   ./voxtype-2.0.0-x86_64.AppImage --appimage-extract
+   ```
+
 ### Service starts but doesn't work
 
 **Symptom:** A notification at startup titled "Voxtype: no display in its environment", or text is never typed when voxtype runs as a service but works from a terminal.
@@ -3724,19 +3657,22 @@ journalctl --user -u pulseaudio -n 20
   `[output] streaming_commit = "on_stop"`, which also runs LLM
   post-processing on the whole transcript when you stop.
 
-### Profile vocabulary does not correct a term
+### Vocabulary does not correct a term
 
-- Start or toggle the recording with the profile that owns the vocabulary:
-  `voxtype record start --profile code`.
+- Terms in the top-level `[vocabulary]` apply to every recording. Terms in a
+  profile's vocabulary apply only when you start or toggle the recording with
+  that profile: `voxtype record start --profile code`.
 - Restart the daemon after changing `terms` or `terms_file`; vocabulary files
   are loaded at startup.
-- Run `voxtype -vv` and look for `Profile vocabulary disabled`. The warning
-  names unreadable files and JSON that is not an array of strings.
+- Run `voxtype -vv` and look for `Global vocabulary disabled` or
+  `Profile vocabulary disabled`. The warning names unreadable files and JSON
+  that is not an array of strings.
 - Use `[text.replacements]` for short terms, distant spellings, or an exact
   correction. Vocabulary intentionally leaves uncertain matches unchanged.
-- Profile terms are appended to an explicit Whisper prompt or Soniox terms
-  list, not substituted for it. Enable `-vv` logging to inspect which profile
-  is active without logging private term values.
+- Vocabulary terms (top-level, then the profile's) are appended to an explicit
+  Whisper prompt or Soniox terms list, not substituted for it. Run with `-vv`
+  to see which profile is active and the prompt Whisper gets; that log holds
+  the terms.
 - Streaming correction applies only to finalized segments. A provisional word
   can remain misspelled until the backend marks that segment final.
 
@@ -3745,6 +3681,7 @@ journalctl --user -u pulseaudio -n 20
 If you're still having issues:
 
 1. **Run the health check:** `voxtype doctor` (attach `voxtype doctor --json` to bug reports)
+2. **Run the configuration advisor:** `voxtype advise` (or `voxtype advise --json`) to inspect effective setting provenance, detected devices vs. verified runtime acceleration, probe notes, and upgrade suggestions. If an applied suggestion causes trouble, revert it with `voxtype advise undo`.
 2. **Gather debug logs:** `voxtype -vv 2>&1 | tee debug.log`. Debug logs include the text of what you dictate while they are on, so read the file before you attach it
 3. **Check system info:**
    ```bash

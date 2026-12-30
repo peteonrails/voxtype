@@ -149,7 +149,16 @@ pub fn footer_hints(app: &App) -> Vec<(&'static str, &'static str)> {
     let mut hints = if app.sidebar_focused {
         vec![("↑↓", "move"), ("Enter", "open")]
     } else if app.current_section == Section::Build {
-        vec![("↑↓", "move"), ("Enter", "switch")]
+        vec![("↑↓", "move"), ("Enter", "run"), ("r", "refresh")]
+    } else if app.current_section == Section::Health {
+        vec![
+            ("↑↓", "move"),
+            ("Enter", "review/apply"),
+            ("c", "calibrate"),
+            ("d", "dismiss"),
+            ("u", "undo"),
+            ("r", "refresh"),
+        ]
     } else if app.current_section == Section::Basics && super::basics::on_problem_row(app) {
         vec![("↑↓", "move"), ("Enter", "fix")]
     } else {

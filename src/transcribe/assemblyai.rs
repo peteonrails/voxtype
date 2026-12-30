@@ -265,8 +265,10 @@ impl AssemblyAiTranscriber {
 
     fn post(&self, boundary: &str, body: &[u8]) -> Result<ureq::Response, Box<ureq::Error>> {
         // AssemblyAI takes the bare key in `Authorization`, without a scheme.
-        ureq::post(&self.endpoint)
+        crate::http::agent_builder_for_url(&self.endpoint)
             .timeout(self.timeout)
+            .build()
+            .post(&self.endpoint)
             .set(
                 "Content-Type",
                 &format!("multipart/form-data; boundary={boundary}"),

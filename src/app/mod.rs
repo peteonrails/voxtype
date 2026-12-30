@@ -17,11 +17,14 @@
 use std::path::PathBuf;
 use voxtype::{config, Cli};
 
+mod advise;
+mod calibrate;
 mod cloud;
 mod config_get;
 mod config_schema;
 mod config_set;
 mod config_show;
+mod dictate;
 mod dispatch;
 pub(crate) mod exit;
 mod first_run;

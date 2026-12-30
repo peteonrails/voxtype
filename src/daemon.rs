@@ -24,12 +24,11 @@ use crate::output::post_process::PostProcessor;
 use crate::output::streaming::StreamingSession;
 use crate::output::TextOutput;
 use crate::state::{ChunkResult, State};
-use crate::text::vocabulary::Vocabulary;
+use crate::text::vocabulary::Vocabularies;
 use crate::text::TextProcessor;
 use crate::transcribe::{StreamHandle, StreamingEvent, Transcriber};
 use crate::window;
 use pidlock::Pidlock;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -648,7 +647,12 @@ fn discard_recording_overrides_in(runtime_dir: &std::path::Path) {
 /// this daemon is written after this sweep and survives it.
 fn clear_previous_daemon_files(runtime_dir: &Path, state_file: Option<&Path>) {
     discard_recording_overrides_in(runtime_dir);
-    for name in ["no_osd_override", "cancel", START_REQUEST_FILE] {
+    for name in [
+        "no_osd_override",
+        "no_feedback_override",
+        "cancel",
+        START_REQUEST_FILE,
+    ] {
         let _ = std::fs::remove_file(runtime_dir.join(name));
     }
     if let Some(path) = state_file {
@@ -1465,8 +1469,9 @@ pub struct Daemon {
     /// that is not known to be English, so English-only cleanup is skipped
     /// for it. See `override_text_is_english`.
     session_text_is_english: bool,
-    /// Vocabulary matchers prepared once at startup, keyed by profile name.
-    profile_vocabularies: HashMap<String, Vocabulary>,
+    /// The top-level and profile vocabularies, reloading `terms_file` on mtime
+    /// change at recording start (#1194).
+    vocabularies: Vocabularies,
     /// The `--profile` of the current recording, kept from its override
     /// file for every stage of the dictation. See `recording_profile`.
     recording_profile: Option<String>,
@@ -1670,11 +1675,9 @@ pub struct Daemon {
     // Whether this meeting's first transcription error was already notified
     meeting_error_notified: bool,
     // GTCRN speech enhancer for mic echo cancellation
-    #[cfg(feature = "onnx-common")]
     speech_enhancer: Option<std::sync::Arc<audio::enhance::GtcrnEnhancer>>,
     // Whether the running meeting's mic goes through GTCRN. The enhancer
     // stays loaded between meetings; a meeting on the echo canceller skips it.
-    #[cfg_attr(not(feature = "onnx-common"), allow(dead_code))]
     meeting_gtcrn: bool,
     // PipeWire's echo canceller, while a meeting on speakers runs
     meeting_echo_canceller: Option<audio::echo_cancel::EchoCanceller>,
@@ -1694,6 +1697,9 @@ pub struct Daemon {
     osd_limit_reached: bool,
     osd_session_started_at_ms: u64,
     osd_session_suppressed: std::sync::atomic::AtomicBool,
+    /// True while the current recording suppresses audio feedback via
+    /// `voxtype record start|toggle --no-feedback` (#1141).
+    feedback_session_suppressed: std::sync::atomic::AtomicBool,
     /// When the daemon last went idle after being busy, as a trigger stamp
     /// (nanoseconds since the epoch; 0 while it has been idle since
     /// startup). A start request issued before this was issued while the
@@ -1788,22 +1794,7 @@ impl Daemon {
         // and English-only cleanup runs only on English (#696).
         let text_processor =
             TextProcessor::new_for_config(&config.text, config.text_language(), &config);
-        let profile_vocabularies = config
-            .profiles
-            .iter()
-            .filter(|(_, profile)| {
-                !profile.vocabulary.terms.is_empty() || profile.vocabulary.terms_file.is_some()
-            })
-            .filter_map(
-                |(name, profile)| match Vocabulary::load(&profile.vocabulary) {
-                    Ok(vocabulary) => Some((name.clone(), vocabulary)),
-                    Err(error) => {
-                        tracing::warn!(profile = %name, %error, "Profile vocabulary disabled");
-                        None
-                    }
-                },
-            )
-            .collect();
+        let vocabularies = Vocabularies::load(&config);
         if config.text.spoken_punctuation {
             tracing::info!("Spoken punctuation enabled");
         }
@@ -1916,7 +1907,7 @@ impl Daemon {
             audio_feedback,
             text_processor,
             session_text_is_english: true,
-            profile_vocabularies,
+            vocabularies,
             recording_profile: None,
             recording_language: None,
             post_processor,
@@ -1993,7 +1984,6 @@ impl Daemon {
             meeting_capture_started: None,
             meeting_notices_shown: std::collections::HashSet::new(),
             meeting_error_notified: false,
-            #[cfg(feature = "onnx-common")]
             speech_enhancer: None,
             meeting_gtcrn: false,
             meeting_echo_canceller: None,
@@ -2004,6 +1994,7 @@ impl Daemon {
             osd_limit_reached: false,
             osd_session_started_at_ms: 0,
             osd_session_suppressed: std::sync::atomic::AtomicBool::new(false),
+            feedback_session_suppressed: std::sync::atomic::AtomicBool::new(false),
             idle_since: std::sync::atomic::AtomicU64::new(0),
             last_state_idle: std::sync::atomic::AtomicBool::new(true),
             osd_outcome_sent: std::sync::atomic::AtomicBool::new(false),
@@ -2148,8 +2139,14 @@ impl Daemon {
             .commit(pending);
     }
 
-    /// Play audio feedback sound if enabled
+    /// Play audio feedback sound if enabled and not suppressed for this recording
     fn play_feedback(&self, event: SoundEvent) {
+        if self
+            .feedback_session_suppressed
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
         if let Some(ref feedback) = self.audio_feedback {
             feedback.play(event);
         }
@@ -2311,6 +2308,10 @@ impl Daemon {
                 self.osd_session_suppressed
                     .store(suppressed, std::sync::atomic::Ordering::Relaxed);
                 set_osd_suppressed(suppressed);
+                if let Some(feedback_suppressed) = read_bool_override("no_feedback") {
+                    self.feedback_session_suppressed
+                        .store(feedback_suppressed, std::sync::atomic::Ordering::Relaxed);
+                }
             }
             "idle" | "stopped" => {
                 #[cfg(target_os = "linux")]
@@ -2319,6 +2320,8 @@ impl Daemon {
                     crate::output::preview::clear_file(&path);
                 }
                 self.history_commit();
+                self.feedback_session_suppressed
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
                 set_osd_suppressed(false);
                 if self.state_file_path.is_some() {
                     osd::session::clear_session(&Config::runtime_dir());
@@ -2769,6 +2772,11 @@ impl Daemon {
         if transcriber.as_streaming().is_none() {
             return false;
         }
+        // For the Whisper engine, prepare_for_recording hands the terms to the
+        // model manager, which keeps them only for a gpu_isolation worker, so
+        // this adapter never gets them there; a recovery may also have left
+        // other terms on it.
+        transcriber.set_vocabulary(&self.recording_vocabulary_terms());
         self.streaming_recovery_audio.clear();
         self.streaming_stop_deadline = None;
         self.streaming_recovery_file_output_path = None;
@@ -3147,9 +3155,7 @@ impl Daemon {
                     } else if let Some(chain) = streaming_chain.as_ref() {
                         let typed = if s.processes_partials() {
                             let profile = self.recording_profile();
-                            let vocabulary = profile
-                                .as_ref()
-                                .and_then(|name| self.profile_vocabularies.get(name));
+                            let vocabulary = self.vocabularies.for_profile(profile.as_deref());
                             let pre = self.config.output.pre_output_command.as_deref();
                             let post = self.config.output.post_output_command.as_deref();
                             s.type_processed_delta(
@@ -3208,9 +3214,7 @@ impl Daemon {
                         s.commit_segment_silent(&text);
                     } else if let Some(chain) = streaming_chain.as_ref() {
                         let profile = self.recording_profile();
-                        let vocabulary = profile
-                            .as_ref()
-                            .and_then(|name| self.profile_vocabularies.get(name));
+                        let vocabulary = self.vocabularies.for_profile(profile.as_deref());
                         let pre = self.config.output.pre_output_command.as_deref();
                         let post = self.config.output.post_output_command.as_deref();
                         let committed = if s.processes_partials() {
@@ -3261,9 +3265,7 @@ impl Daemon {
                         s.replace_and_commit_silent(backspace, &text);
                     } else if let Some(chain) = streaming_chain.as_ref() {
                         let profile = self.recording_profile();
-                        let vocabulary = profile
-                            .as_ref()
-                            .and_then(|name| self.profile_vocabularies.get(name));
+                        let vocabulary = self.vocabularies.for_profile(profile.as_deref());
                         if let Err(e) = s
                             .replace_and_commit(
                                 chain,
@@ -3521,9 +3523,7 @@ impl Daemon {
                         self.restore_start_window().await;
                     }
                     let profile = self.recording_profile();
-                    let vocabulary = profile
-                        .as_ref()
-                        .and_then(|name| self.profile_vocabularies.get(name));
+                    let vocabulary = self.vocabularies.for_profile(profile.as_deref());
                     let output = &self.config.output;
                     let wait_for_modifier_release = disowned && output.wait_for_modifier_release;
                     let modifier_release_timeout = if disowned {
@@ -3604,9 +3604,7 @@ impl Daemon {
                 (disowned_chain.as_deref(), streaming_session.as_mut())
             {
                 let profile = self.recording_profile();
-                let vocabulary = profile
-                    .as_ref()
-                    .and_then(|name| self.profile_vocabularies.get(name));
+                let vocabulary = self.vocabularies.for_profile(profile.as_deref());
                 let output = &self.config.output;
                 if let Err(e) = session
                     .deliver_held(
@@ -3624,6 +3622,7 @@ impl Daemon {
             }
             self.log_stop_to_delivery("typed at the cursor");
         }
+        let failure_error = failure.as_ref().and_then(|err| err.clone());
         if let Some(Some(error)) = failure {
             self.history_note(|pending| {
                 pending.outcome(crate::history::Outcome::TranscriptionFailed, Some(error))
@@ -3652,14 +3651,38 @@ impl Daemon {
             // apply replacements and spoken punctuation over the whole
             // text, same as the batch path does before writing (#669).
             let profile = self.recording_profile();
-            let vocabulary = profile
-                .as_ref()
-                .and_then(|name| self.profile_vocabularies.get(name));
+            let vocabulary = self.vocabularies.for_profile(profile.as_deref());
             let raw_text = held;
             let final_text = self
                 .text_processor
                 .process_with_vocabulary(&raw_text, vocabulary);
             self.history_note(|p| p.texts(&raw_text, &final_text));
+
+            // A client blocked in `record stop --wait` needs the completion
+            // sidecar whichever engine produced the text; without it the
+            // wait can only end at its own timeout or, once the daemon is
+            // idle, as a spurious `empty`. Nothing transcribed is reported
+            // the way the batch path reports it: no file, an `empty` record
+            // (or `error` when the stream ended with a failure).
+            if final_text.trim().is_empty() {
+                tracing::info!(
+                    "Streamed transcription was empty; nothing written to {:?}",
+                    output_path
+                );
+                let outcome = match failure_error.as_deref() {
+                    Some(err) => TranscriptOutcome::error(err),
+                    None => TranscriptOutcome::empty(),
+                };
+                write_result_sidecar(&output_path, &outcome);
+                if failure_error.is_none() {
+                    self.publish_osd_outcome(osd::session::OutcomeKind::Empty, 0);
+                }
+                output::deferred_notice::flush().await;
+                *state = State::Idle;
+                self.update_state("idle");
+                self.discard_recording_overrides();
+                return;
+            }
 
             let delivery = self.deliver_file_output(&output_path, &final_text).await;
             {
@@ -3691,14 +3714,25 @@ impl Daemon {
                         FileMode::Append => "appended",
                     };
                     tracing::info!("{} streamed transcription to {:?}", mode_str, output_path);
+                    write_result_sidecar(
+                        &output_path,
+                        &TranscriptOutcome::ok(final_text.chars().count()),
+                    );
                     self.publish_osd_text_outcome(&final_text);
                     self.play_feedback(SoundEvent::TranscriptionComplete);
                 }
-                FileDelivery::FellBack(_) => {
+                FileDelivery::FellBack(err) => {
+                    write_result_sidecar(
+                        &output_path,
+                        &TranscriptOutcome::error(&format!(
+                            "{err}; copied to the clipboard instead"
+                        )),
+                    );
                     self.publish_osd_text_outcome(&final_text);
                     self.play_feedback(SoundEvent::TranscriptionComplete);
                 }
-                FileDelivery::Lost(_) => {
+                FileDelivery::Lost(err) => {
+                    write_result_sidecar(&output_path, &TranscriptOutcome::error(&err));
                     self.publish_osd_outcome(osd::session::OutcomeKind::OutputFailed, 0);
                     self.play_feedback(SoundEvent::Error);
                 }
@@ -3929,6 +3963,7 @@ impl Daemon {
         };
         self.update_state("transcribing");
 
+        let vocabulary = self.recording_vocabulary_terms();
         let preloaded = self.transcriber_preloaded.clone();
         let running_config = self.config.clone();
         let mut whisper_config = self.config.clone();
@@ -3939,7 +3974,7 @@ impl Daemon {
                 Arc<dyn Transcriber>,
                 crate::error::TranscribeError,
             > {
-                match (whisper, preloaded.clone()) {
+                let transcriber = match (whisper, preloaded.clone()) {
                     (true, _) => {
                         crate::transcribe::create_transcriber(&whisper_config).map(Arc::from)
                     }
@@ -3947,7 +3982,9 @@ impl Daemon {
                     (false, None) => {
                         crate::transcribe::create_transcriber(&running_config).map(Arc::from)
                     }
-                }
+                }?;
+                transcriber.set_vocabulary(&vocabulary);
+                Ok(transcriber)
             };
             match build(prefer_whisper) {
                 Ok(transcriber) => transcriber.transcribe(&samples),
@@ -4060,8 +4097,8 @@ impl Daemon {
             *state = State::Idle;
             *eager_transcriber = None;
             self.publish_osd_outcome(osd::session::OutcomeKind::Cancelled, 0);
-            self.update_state("idle");
             self.play_feedback(SoundEvent::Cancelled);
+            self.update_state("idle");
 
             // Run post_output_command to reset compositor submap
             if let Some(cmd) = &self.config.output.post_output_command {
@@ -4103,8 +4140,8 @@ impl Daemon {
             self.discard_recording_overrides();
             *state = State::Idle;
             self.publish_osd_outcome(osd::session::OutcomeKind::Cancelled, 0);
-            self.update_state("idle");
             self.play_feedback(SoundEvent::Cancelled);
+            self.update_state("idle");
 
             // Run post_output_command to reset compositor submap
             if let Some(cmd) = &self.config.output.post_output_command {
@@ -4191,6 +4228,7 @@ impl Daemon {
         streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
         notification_body: &str,
     ) {
+        self.play_feedback(SoundEvent::Cancelled);
         self.teardown_streaming_to_idle(
             state,
             audio_capture,
@@ -4200,7 +4238,6 @@ impl Daemon {
             osd::session::OutcomeKind::Cancelled,
         )
         .await;
-        self.play_feedback(SoundEvent::Cancelled);
 
         if let Some(cmd) = &self.config.output.post_output_command {
             if let Err(e) =
@@ -4239,6 +4276,7 @@ impl Daemon {
             write_result_sidecar(&path, &TranscriptOutcome::error("Microphone silent"));
         }
 
+        self.play_feedback(SoundEvent::Error);
         if state.is_streaming() {
             self.teardown_streaming_to_idle(
                 state,
@@ -4293,7 +4331,6 @@ impl Daemon {
 
         self.show_tray_error();
 
-        self.play_feedback(SoundEvent::Error);
         notification::close_persistent().await;
         let source = audio::input_guard::source_label(&self.config.audio.device).await;
         tracing::warn!(
@@ -4393,6 +4430,7 @@ impl Daemon {
     /// it, so a profile named only at stop still applies.
     fn recording_profile(&mut self) -> Option<String> {
         if let Some(name) = read_profile_override() {
+            self.vocabularies.refresh_for_profile(Some(&name));
             self.recording_profile = Some(name);
         }
         self.recording_profile.clone()
@@ -4413,12 +4451,16 @@ impl Daemon {
     fn discard_recording_profile(&mut self) {
         cleanup_profile_override();
         self.recording_profile = None;
+        self.feedback_session_suppressed
+            .store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
-    fn active_profile_vocabulary_terms(&mut self) -> Vec<String> {
-        self.recording_profile()
-            .as_ref()
-            .and_then(|name| self.profile_vocabularies.get(name))
+    /// The terms the engine gets for the current recording: the top-level
+    /// vocabulary, then its profile's.
+    fn recording_vocabulary_terms(&mut self) -> Vec<String> {
+        let profile = self.recording_profile();
+        self.vocabularies
+            .for_profile(profile.as_deref())
             .map(|vocabulary| vocabulary.terms().map(str::to_string).collect())
             .unwrap_or_default()
     }
@@ -4427,9 +4469,17 @@ impl Daemon {
     /// or warm the preloaded transcriber (spawning the gpu_isolation worker).
     /// An override the active transcriber can't serve loads its own instead.
     fn prepare_for_recording(&mut self, model_override: Option<&str>) {
+        // Consume per-recording audio feedback suppression before capture
+        // starts so start, error, stop, complete, and cancel cues are all
+        // silenced for this recording only (#1141).
+        let suppress_feedback = read_bool_override("no_feedback").unwrap_or(false);
+        self.feedback_session_suppressed
+            .store(suppress_feedback, std::sync::atomic::Ordering::Relaxed);
         // A new recording carries only the profile its own override names.
         self.recording_profile = read_profile_override();
-        let vocabulary = self.active_profile_vocabulary_terms();
+        self.vocabularies
+            .refresh_for_profile(self.recording_profile.as_deref());
+        let vocabulary = self.recording_vocabulary_terms();
         self.recording_language = read_language_override()
             .and_then(|language| self.resolve_language_override(model_override, &language));
         if let Some(language) = self.recording_language.clone() {
@@ -5007,7 +5057,7 @@ impl Daemon {
         &mut self,
         model_override: Option<&str>,
     ) -> std::result::Result<Arc<dyn Transcriber>, ()> {
-        let vocabulary = self.active_profile_vocabulary_terms();
+        let vocabulary = self.recording_vocabulary_terms();
         if let Some(language) = self.recording_language.clone() {
             let transcriber = self
                 .override_transcriber_with(&language.key, language.config)
@@ -5166,6 +5216,74 @@ impl Daemon {
                 }
             }
         }
+    }
+
+    /// The transcriber eager processing sends a recording's chunks to; it
+    /// also transcribes what is left at stop. It gets the recording's
+    /// vocabulary here, because the transcriber it can come from was not
+    /// given one when the recording started: the cached local Whisper model,
+    /// or the remote and whisper-cli transcribers it builds fresh.
+    async fn select_eager_transcriber(
+        &mut self,
+        model_override: Option<&str>,
+    ) -> Option<Arc<dyn Transcriber>> {
+        let language_key = self.recording_language.as_ref().map(|l| l.key.clone());
+        // One lookup, so both decisions below see the same route.
+        let route = model_override.map(|name| model_catalog::override_route(&self.config, name));
+        let separate_override = language_key.is_some()
+            || matches!(
+                route,
+                Some(Ok(model_catalog::OverrideRoute::Separate { .. }))
+            );
+        // An override that does not resolve left the previous load in place:
+        // never hand that one out.
+        let override_resolves = !matches!(route, Some(Err(_)));
+        let mut selected = if let Some(key) = language_key {
+            // Same as a separate model: chunks wait for the transcriber in
+            // this recording's language.
+            self.ready_override(&key).await
+        } else if separate_override {
+            // Chunks wait until the override model has loaded; whatever is
+            // left over is transcribed at stop.
+            if let Some(name) = model_override {
+                self.ready_override(name).await
+            } else {
+                None
+            }
+        } else {
+            self.transcriber_preloaded.clone()
+        };
+        if !separate_override
+            && override_resolves
+            && selected.is_none()
+            && self.config.on_demand_loading()
+            && self.dispatch_engine() != crate::config::TranscriptionEngine::Whisper
+        {
+            // Chunks wait until the background load started at recording start
+            // has finished; the poll retries (#1217).
+            selected = self.ready_on_demand_model(model_override).await;
+        }
+        if !separate_override
+            && selected.is_none()
+            && self.config.engine == crate::config::TranscriptionEngine::Whisper
+        {
+            // Whisper engine: get from model manager
+            if let Some(ref mut mm) = self.model_manager {
+                match mm.get_prepared_transcriber(model_override) {
+                    Ok(t) => {
+                        tracing::debug!("Created eager transcriber for chunk dispatch");
+                        selected = Some(t);
+                    }
+                    Err(e) => {
+                        tracing::warn!("Failed to create eager transcriber: {}", e);
+                    }
+                }
+            }
+        }
+        if let Some(transcriber) = &selected {
+            transcriber.set_vocabulary(&self.recording_vocabulary_terms());
+        }
+        selected
     }
 
     /// Update the meeting state file if configured
@@ -5367,16 +5485,19 @@ impl Daemon {
     }
 
     /// Dictation's loaded transcriber, when a meeting configured as `meeting`
-    /// can use it instead of loading its own copy.
+    /// can use it instead of loading its own copy. The vocabulary the last
+    /// dictation set on it is cleared: a meeting has none.
     fn resident_transcriber_for(&mut self, meeting: &Config) -> Option<Arc<dyn Transcriber>> {
         if !meeting::start::shares_dictation_transcriber(&self.config, meeting) {
             return None;
         }
-        if self.config.engine == crate::config::TranscriptionEngine::Whisper {
+        let transcriber = if self.config.engine == crate::config::TranscriptionEngine::Whisper {
             self.model_manager.as_mut()?.get_transcriber(None).ok()
         } else {
             self.transcriber_preloaded.clone()
-        }
+        }?;
+        transcriber.set_vocabulary(&[]);
+        Some(transcriber)
     }
 
     /// Drop a deleted segment from the HUD snapshot and tell meeting.sock
@@ -6535,11 +6656,9 @@ impl Daemon {
     ) -> (audio::echo_cancel::EchoPath, Option<String>) {
         // Why GTCRN was wanted but is off, once per daemon run: the model
         // stays missing until the user fetches it.
-        #[cfg_attr(not(feature = "onnx-common"), allow(unused_mut))]
         let mut notice: Option<String> = None;
 
         // Load GTCRN speech enhancer for echo cancellation
-        #[cfg(feature = "onnx-common")]
         if self.speech_enhancer.is_none() && path == audio::echo_cancel::EchoPath::Gtcrn {
             let model_path = Config::models_dir().join(audio::echo_cancel::GTCRN_MODEL_FILE);
             if model_path.exists() {
@@ -6574,12 +6693,7 @@ impl Daemon {
         }
         let notice = notice.filter(|n| self.meeting_notices_shown.insert(n.clone()));
 
-        // What the meeting really uses: GTCRN only if its
-        // model loaded (and this build has it).
-        #[cfg(feature = "onnx-common")]
         let gtcrn_loaded = self.speech_enhancer.is_some();
-        #[cfg(not(feature = "onnx-common"))]
-        let gtcrn_loaded = false;
         (path.effective(gtcrn_loaded), notice)
     }
 
@@ -6698,7 +6812,6 @@ impl Daemon {
     /// A pair of chunks for the meeting worker, with the mic cleanup the
     /// meeting uses as the pair is cut.
     fn meeting_pair(&self, mic: Vec<f32>, loopback: Vec<f32>) -> MeetingPair {
-        #[cfg(feature = "onnx-common")]
         let enhancer = self
             .speech_enhancer
             .clone()
@@ -6706,8 +6819,6 @@ impl Daemon {
             .map(|enhancer| -> meeting::worker::Enhancer {
                 Arc::new(move |samples: &[f32]| enhancer.enhance(samples))
             });
-        #[cfg(not(feature = "onnx-common"))]
-        let enhancer = None;
         MeetingPair {
             mic,
             loopback,
@@ -7114,6 +7225,9 @@ impl Daemon {
             .unwrap_or(0);
         let tail_start = eager::tail_start(&boundaries, chunks_sent);
 
+        // A meeting that took dictation's model while the chunks ran cleared
+        // its vocabulary; the tail is this recording's.
+        let tail_vocabulary = self.recording_vocabulary_terms();
         let tail_task = (accumulated_audio.len().saturating_sub(tail_start) >= 4800).then(|| {
             let tail_audio = accumulated_audio[tail_start..].to_vec();
             tracing::debug!(
@@ -7122,6 +7236,7 @@ impl Daemon {
                 tail_start
             );
             let tail_transcriber = transcriber.clone();
+            tail_transcriber.set_vocabulary(&tail_vocabulary);
             let decoded = self.eager_decoded.clone();
             tokio::task::spawn_blocking(move || {
                 let result = tail_transcriber.transcribe(&tail_audio);
@@ -7538,14 +7653,7 @@ impl Daemon {
     fn refresh_tray_upgrade(&self) {
         #[cfg(target_os = "linux")]
         if let Some(tray) = &self.tray {
-            match serde_json::to_value(crate::model_upgrade::status_for_config(&self.config)) {
-                Ok(value) => {
-                    tray.update_upgrade(crate::tray::UpgradeMenu::from_status_value(&value))
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "Could not refresh the tray's model upgrade menu")
-                }
-            }
+            tray.refresh_guidance(self.config.clone(), self.config_path.clone());
         }
     }
 
@@ -7637,9 +7745,7 @@ impl Daemon {
                     }
 
                     // Apply text processing (replacements, punctuation)
-                    let vocabulary = profile_override
-                        .as_ref()
-                        .and_then(|name| self.profile_vocabularies.get(name));
+                    let vocabulary = self.vocabularies.for_profile(profile_override.as_deref());
                     let processed_text = self.text_processor.process_recording(
                         &text,
                         vocabulary,
@@ -7708,7 +7814,11 @@ impl Daemon {
                             );
                             tracing::debug!("Post-processing context: {:?}", recent_context);
                             let result = profile_processor
-                                .process_with_context(&processed_text, recent_context.as_deref())
+                                .process_with_vocabulary(
+                                    &processed_text,
+                                    recent_context.as_deref(),
+                                    vocabulary,
+                                )
                                 .await;
                             tracing::info!("Post-processed: changed: {}", result != processed_text);
                             tracing::debug!("Post-processed result: {:?}", result);
@@ -7726,9 +7836,10 @@ impl Daemon {
                                     recent_context
                                 );
                                 let result = post_processor
-                                    .process_with_context(
+                                    .process_with_vocabulary(
                                         &processed_text,
                                         recent_context.as_deref(),
+                                        vocabulary,
                                     )
                                     .await;
                                 tracing::info!(
@@ -7752,7 +7863,11 @@ impl Daemon {
                             recent_context
                         );
                         let result = post_processor
-                            .process_with_context(&processed_text, recent_context.as_deref())
+                            .process_with_vocabulary(
+                                &processed_text,
+                                recent_context.as_deref(),
+                                vocabulary,
+                            )
                             .await;
                         tracing::info!("Post-processed: changed: {}", result != processed_text);
                         tracing::debug!("Post-processed result: {:?}", result);
@@ -8299,57 +8414,120 @@ impl Daemon {
         self.post_failure_notice(&notice).await;
     }
 
-    /// Fire a desktop notification when the running binary can't service
-    /// the configured engine (e.g. `engine = "parakeet"` but the wrapper
-    /// dispatches to a CPU Whisper variant — the Ryan case from #450).
-    /// Logged at WARN regardless, so journalctl users see it too.
-    /// Also covers a GGUF model whose `gguf_backend` this build's worker
-    /// lacks (`gguf_backend = "vulkan"` on voxtype-avx512), which otherwise
-    /// surfaces only as a worker "backend error" in the journal.
-    /// Returns whether it notified.
-    fn warn_on_variant_mismatch(&self) -> bool {
-        let inventory = crate::setup::binary::inventory();
-        let Some(mismatch) = crate::setup::variant_check::detect_mismatch(&self.config, &inventory)
-        else {
-            return self.warn_on_gguf_backend_mismatch();
-        };
-
-        let active = mismatch
-            .active_variant_name
-            .as_deref()
-            .unwrap_or("the running binary");
-        let title = format!("Voxtype: {} unavailable", mismatch.configured_engine);
-        let body = mismatch.explanation();
-
-        tracing::warn!(
-            engine = mismatch.configured_engine,
-            feature = mismatch.required_feature,
-            active = active,
-            "Variant mismatch at daemon startup: {}",
-            body
-        );
-        crate::notification::send_sync(&title, &body);
-        true
+    /// Inspect 1.x multi-binary/shim/systemd artifacts once per startup.
+    /// Logs actionable warnings and sends a single deduplicated desktop
+    /// notification (via `$XDG_STATE_HOME/voxtype/legacy-binary-notified`) when
+    /// an active systemd unit or `voxtype` shim points to a stale 1.x target.
+    fn warn_on_legacy_1x_artifacts(&self) {
+        let paths = crate::setup::legacy_cleanup::SystemPaths::live();
+        let report = crate::setup::legacy_cleanup::inspect(&paths);
+        if report.is_empty() {
+            let _ = crate::setup::legacy_cleanup::startup_notification_if_needed(&paths, &report);
+            return;
+        }
+        for item in &report.artifacts {
+            tracing::warn!(
+                path = %item.path.display(),
+                fix = %item.remediation_command,
+                "Legacy 1.x artifact detected: {}",
+                item.detail
+            );
+        }
+        if let Some((title, body)) =
+            crate::setup::legacy_cleanup::startup_notification_if_needed(&paths, &report)
+        {
+            crate::notification::send_sync(&title, &body);
+        }
     }
 
-    /// The GGUF half of [`Self::warn_on_variant_mismatch`]. Returns whether
-    /// it notified.
-    fn warn_on_gguf_backend_mismatch(&self) -> bool {
-        let Some(mismatch) = crate::setup::variant_check::gguf_backend_mismatch(&self.config)
-        else {
+    /// Inspect configured engine, `[dictation] local_engine`, `[profiles.*]`,
+    /// and `models_dir` for retired 1.x ONNX models or deprecated Whisper
+    /// quantizations before preloading. Returns `true` if the active local
+    /// engine itself was removed in 2.0 and a notification was emitted.
+    fn warn_on_legacy_1x_models(&self) -> bool {
+        let status = crate::model_upgrade::status_for_config(&self.config);
+        let marker = Config::state_dir().join("legacy-model-notified");
+        let active_removed = status.removal_notice.is_some();
+
+        if let Some(notice) = &status.removal_notice {
+            tracing::warn!("{}", notice.message);
+        }
+        for prof in &status.profile_offers {
+            tracing::warn!(
+                profile = %prof.profile,
+                engine = %prof.current.engine,
+                model = %prof.current.model,
+                "Profile uses 1.x model removed in 2.0; run `voxtype setup migrate --profile {}`",
+                prof.profile
+            );
+        }
+        if !status.models_dir_artifacts.is_empty() {
+            tracing::info!(
+                count = status.models_dir_artifacts.len(),
+                "Found unused 1.x model artifacts in models_dir (kept until `voxtype setup migrate --cleanup`)"
+            );
+        }
+
+        let Some(notice) = status.removal_notice.as_ref() else {
+            if status.profile_offers.is_empty() {
+                let _ = std::fs::remove_file(&marker);
+                return false;
+            }
+            let fp = status
+                .profile_offers
+                .iter()
+                .map(|p| format!("{}:{}:{}", p.profile, p.current.engine, p.current.model))
+                .collect::<Vec<_>>()
+                .join(",");
+            if std::fs::read_to_string(&marker)
+                .ok()
+                .as_deref()
+                .map(str::trim)
+                != Some(fp.as_str())
+            {
+                if let Some(dir) = marker.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(&marker, format!("{fp}\n"));
+                let names = status
+                    .profile_offers
+                    .iter()
+                    .map(|p| p.profile.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                crate::notification::send_sync(
+                    "Voxtype: 1.x profile model needs migration",
+                    &format!(
+                        "Profile(s) [{names}] use 1.x models removed in voxtype 2.0. \
+                         Run `voxtype setup migrate` to update."
+                    ),
+                );
+            }
             return false;
         };
-        let title = format!("Voxtype: {} unavailable", mismatch.backend_label());
-        let body = mismatch.explanation();
-        tracing::warn!(
-            section = mismatch.section,
-            backend = %mismatch.requested,
-            worker = %mismatch.worker,
-            "GGUF backend mismatch at daemon startup: {}",
-            body
-        );
-        crate::notification::send_sync(&title, &body);
-        true
+
+        let fp = format!("{}|{}", status.current.engine, status.current.model);
+        if std::fs::read_to_string(&marker)
+            .ok()
+            .as_deref()
+            .map(str::trim)
+            != Some(fp.as_str())
+        {
+            if let Some(dir) = marker.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(&marker, format!("{fp}\n"));
+            let offer_hint = status
+                .offers
+                .first()
+                .map(|o| format!(" Run `voxtype setup migrate --accept {}`.", o.id))
+                .unwrap_or_else(|| " Run `voxtype setup migrate`.".to_string());
+            crate::notification::send_sync(
+                "Voxtype: 1.x model removed in 2.0",
+                &format!("{}{offer_hint}", notice.message),
+            );
+        }
+        active_removed
     }
 
     /// Fire a desktop notification when the daemon has no WAYLAND_DISPLAY or
@@ -8369,39 +8547,6 @@ impl Daemon {
         let (title, body) = output::session::display_env_notice(under_systemd);
         tracing::warn!("{}: {}", title, body.replace('\n', " "));
         crate::notification::send_sync(&title, &body);
-    }
-
-    /// Say loudly, once per start, when this is a GPU build whose execution
-    /// provider cannot load (e.g. cuDNN missing for voxtype-onnx-cuda).
-    /// ONNX Runtime would otherwise fall back to CPU with only a raw dlopen
-    /// error in the journal, and dictation would just be slow for no
-    /// visible reason. Dictation keeps working on CPU either way.
-    fn warn_on_unloadable_gpu_provider(&self) {
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
-        let Some(missing) = crate::setup::gpu::unresolved_provider_deps_at(&exe) else {
-            return;
-        };
-        if missing.is_empty() {
-            return;
-        }
-        let binary = exe
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let fix = crate::setup::gpu::provider_fix_lines(&binary, &missing);
-        tracing::error!(
-            "GPU acceleration unavailable: {} cannot load its GPU execution provider \
-             (missing {}), falling back to CPU. {}",
-            binary,
-            missing.join(", "),
-            fix.join(" ")
-        );
-        crate::notification::send_sync(
-            "Voxtype: GPU unavailable, using CPU",
-            &format!("Missing {}.\n{}", missing.join(", "), fix.join("\n")),
-        );
     }
 
     /// Run the daemon main loop
@@ -8581,16 +8726,12 @@ impl Daemon {
         // Before any model load: did the previous daemon die on the GPU?
         self.check_gpu_quarantine().await;
 
-        // Engine-vs-binary mismatch check at startup so users see a desktop
-        // notification before the first transcription attempt would fail.
-        // create_transcriber() below will surface the same error in logs,
-        // but logs go to journald and most users never see them. A
-        // notify-send pops up where the user is actually looking. See
-        // #450 — the silent v0.6.x to v0.7.0 wrapper-flip incident.
-        let variant_mismatch_notified = self.warn_on_variant_mismatch();
+        // Check for leftover 1.x multi-binary/shim/systemd artifacts and
+        // removed 1.x ONNX/quantization models before preloading.
+        self.warn_on_legacy_1x_artifacts();
+        let variant_mismatch_notified = self.warn_on_legacy_1x_models();
         #[cfg(target_os = "linux")]
         self.warn_on_missing_display_env();
-        self.warn_on_unloadable_gpu_provider();
 
         // On Omarchy, link the packaged Settings panel on first start and
         // rescan it after a package upgrade. Runs on its own thread; it never
@@ -9549,63 +9690,9 @@ impl Daemon {
                             State::EagerRecording { model_override, .. } => model_override.clone(),
                             _ => None,
                         };
-                        let language_key =
-                            self.recording_language.as_ref().map(|l| l.key.clone());
-                        // One lookup, so both decisions below see the same route.
-                        let route = model_override
-                            .as_deref()
-                            .map(|name| model_catalog::override_route(&self.config, name));
-                        let separate_override = language_key.is_some()
-                            || matches!(
-                                route,
-                                Some(Ok(model_catalog::OverrideRoute::Separate { .. }))
-                            );
-                        // An override that does not resolve left the previous
-                        // load in place: never hand that one out.
-                        let override_resolves = !matches!(route, Some(Err(_)));
-                        let model_override = model_override.as_deref();
-                        if let Some(key) = language_key {
-                            // Same as a separate model: chunks wait for the
-                            // transcriber in this recording's language.
-                            eager_transcriber = self.ready_override(&key).await;
-                        } else if separate_override {
-                            // Chunks wait until the override model has loaded;
-                            // whatever is left over is transcribed at stop.
-                            if let Some(name) = model_override {
-                                eager_transcriber = self.ready_override(name).await;
-                            }
-                        } else {
-                            eager_transcriber = self.transcriber_preloaded.clone();
-                        }
-                        if !separate_override
-                            && override_resolves
-                            && eager_transcriber.is_none()
-                            && self.config.on_demand_loading()
-                            && self.dispatch_engine()
-                                != crate::config::TranscriptionEngine::Whisper
-                        {
-                            // Chunks wait until the background load started at
-                            // recording start has finished; the poll retries (#1217).
-                            eager_transcriber = self.ready_on_demand_model(model_override).await;
-                        }
-                        if !separate_override
-                            && eager_transcriber.is_none()
-                            && self.config.engine
-                                == crate::config::TranscriptionEngine::Whisper
-                        {
-                            // Whisper engine: get from model manager
-                            if let Some(ref mut mm) = self.model_manager {
-                                match mm.get_prepared_transcriber(model_override) {
-                                    Ok(t) => {
-                                        tracing::debug!("Created eager transcriber for chunk dispatch");
-                                        eager_transcriber = Some(t);
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!("Failed to create eager transcriber: {}", e);
-                                    }
-                                }
-                            }
-                        }
+                        eager_transcriber = self
+                            .select_eager_transcriber(model_override.as_deref())
+                            .await;
                     }
 
                     if let State::EagerRecording {
@@ -10375,73 +10462,6 @@ mod tests {
         include!("daemon/history_contract_tests.rs");
     }
 
-    #[cfg(all(target_os = "linux", feature = "cohere-gguf"))]
-    #[tokio::test]
-    async fn tray_language_next_backend_receives_hint_resident_and_on_demand() {
-        if std::env::var_os("VOXTYPE_LANGUAGE_BACKEND_CHILD").is_none() {
-            let fixture = tempfile::tempdir().unwrap();
-            let worker = fixture.path().join("worker.py");
-            let python = std::process::Command::new("python3")
-                .args(["-c", "import sys; print(sys.executable)"])
-                .output()
-                .expect("python3 is required for the isolated protocol fixture");
-            assert!(python.status.success());
-            crate::test_support::write_script(
-                &worker,
-                &format!(
-                    "#!{}\n{}",
-                    String::from_utf8(python.stdout).unwrap().trim(),
-                    r#"import sys,json,struct
-config=json.loads(sys.argv[sys.argv.index('--config-json')+1])
-print('READY',flush=True)
-while True:
-    count=sys.stdin.buffer.read(4)
-    if not count: break
-    size=struct.unpack('<I',count)[0]*4
-    data=b''
-    while len(data)<size: data+=sys.stdin.buffer.read(size-len(data))
-    print(json.dumps({'ok':True,'text':'CONFIG_HINT:'+config['language']}),flush=True)
-"#
-                ),
-            );
-
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "daemon::tests::tray_language_next_backend_receives_hint_resident_and_on_demand", "--nocapture"])
-                .env("VOXTYPE_LANGUAGE_BACKEND_CHILD", "1")
-                .env("VOXTYPE_RUNTIME", "legacy")
-                .env("VOXTYPE_GGUF_WORKER", &worker).status().unwrap();
-            assert!(status.success());
-            return;
-        }
-        for on_demand in [false, true] {
-            let dir = tempfile::tempdir().unwrap();
-            let model = dir.path().join("cohere-transcribe-03-2026-Q4_K_M.gguf");
-            std::fs::write(&model, b"protocol fixture, not a model").unwrap();
-            let mut cfg = crate::config::Config::default();
-            cfg.set_model_for(
-                crate::config::TranscriptionEngine::Cohere,
-                model.to_str().unwrap(),
-            );
-            cfg.cohere.as_mut().unwrap().on_demand_loading = on_demand;
-            cfg.audio.feedback.enabled = false;
-            let path = dir.path().join("config.toml");
-            std::fs::write(&path, toml::to_string(&cfg).unwrap()).unwrap();
-            let mut daemon = super::Daemon::new(cfg, Some(path));
-            daemon.prepare_for_recording(None);
-            let old = daemon.get_transcriber_for_recording(None).await.unwrap();
-            assert_eq!(old.transcribe(&[0.0; 16]).unwrap(), "CONFIG_HINT:en");
-            daemon.queue_language("fr").unwrap();
-            assert!(!daemon.apply_pending_language(false));
-            assert_eq!(old.transcribe(&[0.0; 16]).unwrap(), "CONFIG_HINT:en");
-            assert!(daemon.apply_pending_language(true));
-            daemon.prepare_for_recording(None);
-            let next = daemon.get_transcriber_for_recording(None).await.unwrap();
-            assert_eq!(next.transcribe(&[0.0; 16]).unwrap(), "CONFIG_HINT:fr");
-            assert_eq!(old.transcribe(&[0.0; 16]).unwrap(), "CONFIG_HINT:en");
-        }
-        println!("BACKEND_HINT_PASS: real daemon construction + GGUF client/protocol, resident/on-demand, in-flight immutable; fixture worker, not inference");
-    }
-
     #[test]
     fn tray_language_is_deferred_and_rebuilds_cached_runtime_only_at_idle() {
         let dir = tempfile::tempdir().unwrap();
@@ -10590,82 +10610,6 @@ while True:
             super::tray_state_for("transcribing", true),
             TrayState::Transcribing
         );
-    }
-
-    /// After a failed startup preload, the first recording loads the model
-    /// again, so a model fixed since then works without a restart, and the
-    /// startup marker is cleared so the next startup failure notifies.
-    #[cfg(all(target_os = "linux", feature = "cohere-gguf"))]
-    #[tokio::test]
-    async fn a_model_that_failed_at_startup_loads_on_the_next_recording() {
-        if std::env::var_os("VOXTYPE_PRELOAD_RECOVERY_CHILD").is_none() {
-            let fixture = tempfile::tempdir().unwrap();
-            let worker = fixture.path().join("worker.py");
-            let python = std::process::Command::new("python3")
-                .args(["-c", "import sys; print(sys.executable)"])
-                .output()
-                .expect("python3 is required for the isolated protocol fixture");
-            assert!(python.status.success());
-            crate::test_support::write_script(
-                &worker,
-                &format!(
-                    "#!{}\n{}",
-                    String::from_utf8(python.stdout).unwrap().trim(),
-                    r#"import sys,json,struct
-print('READY',flush=True)
-while True:
-    count=sys.stdin.buffer.read(4)
-    if not count: break
-    size=struct.unpack('<I',count)[0]*4
-    data=b''
-    while len(data)<size: data+=sys.stdin.buffer.read(size-len(data))
-    print(json.dumps({'ok':True,'text':'RECOVERED'}),flush=True)
-"#
-                ),
-            );
-            let runtime = fixture.path().join("runtime");
-            std::fs::create_dir_all(&runtime).unwrap();
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "daemon::tests::a_model_that_failed_at_startup_loads_on_the_next_recording",
-                    "--nocapture",
-                ])
-                .env("VOXTYPE_PRELOAD_RECOVERY_CHILD", "1")
-                .env("VOXTYPE_RUNTIME", "legacy")
-                .env("VOXTYPE_GGUF_WORKER", &worker)
-                .env("XDG_RUNTIME_DIR", &runtime)
-                .status()
-                .unwrap();
-            assert!(status.success());
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let model = dir.path().join("cohere-transcribe-03-2026-Q4_K_M.gguf");
-        let mut cfg = crate::config::Config::default();
-        cfg.set_model_for(
-            crate::config::TranscriptionEngine::Cohere,
-            model.to_str().unwrap(),
-        );
-        cfg.cohere.as_mut().unwrap().on_demand_loading = false;
-        cfg.audio.feedback.enabled = false;
-        let marker = Config::runtime_dir().join(super::STARTUP_FAILURE_MARKER);
-        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
-        std::fs::write(&marker, "earlier failure").unwrap();
-
-        let mut daemon = super::Daemon::new(cfg.clone(), None);
-        let mut manager = ModelManager::new(&cfg.whisper, None);
-        // The model file does not exist yet.
-        daemon.preload_at_startup(&mut manager, true).await;
-        assert!(daemon.model_failed_at_startup);
-        assert!(daemon.transcriber_preloaded.is_none());
-
-        std::fs::write(&model, b"protocol fixture, not a model").unwrap();
-        daemon.prepare_for_recording(None);
-        let transcriber = daemon.get_transcriber_for_recording(None).await.unwrap();
-        assert_eq!(transcriber.transcribe(&[0.0; 16]).unwrap(), "RECOVERED");
-        assert!(!daemon.model_failed_at_startup);
-        assert!(!marker.exists());
     }
 
     use super::*;
@@ -10970,9 +10914,11 @@ while True:
     }
 
     /// A recording's `--profile` reaches every stage of the dictation, not
-    /// only the first one that reads its override file (#1097). Each test
-    /// runs in a process of its own, since the profile travels through the
-    /// runtime directory, which must be a scratch one.
+    /// only the first one that reads its override file (#1097), and so does
+    /// its vocabulary: the top-level `[vocabulary]`, then the profile's, for
+    /// the engine and the text correction. Each test runs in a process of its
+    /// own, since the profile travels through the runtime directory, which
+    /// must be a scratch one.
     mod recording_profile {
         use super::*;
         use crate::config::{PostProcessConfig, Profile, VocabularyConfig};
@@ -11021,10 +10967,22 @@ while True:
             config
         }
 
-        /// Transcriber prep, which reads the profile's vocabulary again
+        /// `config(target)` with more top-level tables, written as a user
+        /// writes them in config.toml. `config(target)` serializes an empty
+        /// `[vocabulary]` table; it is removed, so `tables` alone decides
+        /// whether the config has one. A table in `tables` replaces the
+        /// base's table of that name whole; it is not merged.
+        fn config_with(target: &Path, tables: &str) -> Config {
+            let mut document = toml::Table::try_from(config(target)).unwrap();
+            document.remove("vocabulary");
+            document.extend(tables.parse::<toml::Table>().unwrap());
+            document.try_into().unwrap()
+        }
+
+        /// Transcriber prep, which reads the recording's vocabulary again
         /// once the recording stops.
         fn prepare_transcriber(daemon: &mut Daemon) -> Vec<String> {
-            daemon.active_profile_vocabulary_terms()
+            daemon.recording_vocabulary_terms()
         }
 
         async fn deliver(daemon: &mut Daemon, spoken: &str) {
@@ -11080,6 +11038,140 @@ while True:
             assert_eq!(
                 fs::read_to_string(&target).unwrap(),
                 "CALENDAR:PipeWire works\n"
+            );
+        }
+
+        /// #1194: editing a profile's `terms_file` takes effect on the next
+        /// recording without restarting the daemon, while invalid JSON keeps
+        /// the previous terms and a missing file disables file terms until it
+        /// returns. Only the active profile is checked.
+        #[tokio::test]
+        async fn profile_terms_file_reloads_on_change_at_recording_start() {
+            if !in_scratch_runtime("profile_terms_file_reloads_on_change_at_recording_start") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let target = dir.path().join("dictation.txt");
+            let terms_path = dir.path().join("code-terms.json");
+            let other_terms_path = dir.path().join("other-terms.json");
+            fs::write(&terms_path, r#"["PipeWire"]"#).unwrap();
+            fs::write(&other_terms_path, r#"["Waybar"]"#).unwrap();
+
+            let set_mtime = |path: &Path, secs: u64| {
+                let ts =
+                    std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + secs);
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+                    .set_modified(ts)
+                    .unwrap();
+            };
+            set_mtime(&terms_path, 10);
+            set_mtime(&other_terms_path, 10);
+
+            let mut cfg = config(&target);
+            cfg.output.post_process = None;
+            cfg.profiles.insert(
+                "code".to_string(),
+                Profile {
+                    vocabulary: VocabularyConfig {
+                        terms: vec!["Voxtype".to_string()],
+                        terms_file: Some(terms_path.clone()),
+                    },
+                    ..Profile::default()
+                },
+            );
+            cfg.profiles.insert(
+                "other".to_string(),
+                Profile {
+                    vocabulary: VocabularyConfig {
+                        terms: Vec::new(),
+                        terms_file: Some(other_terms_path.clone()),
+                    },
+                    ..Profile::default()
+                },
+            );
+
+            let mut daemon = Daemon::new(cfg, None);
+
+            // Take 1: initial file terms apply to biasing and post-hoc cleanup.
+            cli_names_profile("code");
+            daemon.prepare_for_recording(None);
+            assert_eq!(
+                prepare_transcriber(&mut daemon),
+                vec!["Voxtype", "PipeWire"]
+            );
+            deliver(&mut daemon, "Vox tipe uses pipe wire").await;
+            assert_eq!(
+                fs::read_to_string(&target).unwrap(),
+                "Voxtype uses PipeWire\n"
+            );
+
+            // Edit both files; take 2 runs `code` so only `code` reloads.
+            fs::write(&terms_path, r#"["Hyprland"]"#).unwrap();
+            set_mtime(&terms_path, 20);
+            fs::write(&other_terms_path, r#"["Tailscale"]"#).unwrap();
+            set_mtime(&other_terms_path, 20);
+
+            cli_names_profile("code");
+            daemon.prepare_for_recording(None);
+            assert_eq!(
+                prepare_transcriber(&mut daemon),
+                vec!["Voxtype", "Hyprland"]
+            );
+            let other_terms: Vec<String> = daemon
+                .vocabularies
+                .for_profile(Some("other"))
+                .map(|v| v.terms().map(str::to_string).collect())
+                .unwrap_or_default();
+            assert_eq!(
+                other_terms,
+                vec!["Waybar"],
+                "unrelated profile terms_file must not be stat'd or reloaded"
+            );
+            deliver(&mut daemon, "Vox tipe runs hyper land").await;
+            assert_eq!(
+                fs::read_to_string(&target).unwrap(),
+                "Voxtype runs Hyprland\n"
+            );
+
+            // Invalid JSON keeps the previous terms.
+            fs::write(&terms_path, "{broken json").unwrap();
+            set_mtime(&terms_path, 30);
+            cli_names_profile("code");
+            daemon.prepare_for_recording(None);
+            assert_eq!(
+                prepare_transcriber(&mut daemon),
+                vec!["Voxtype", "Hyprland"]
+            );
+            deliver(&mut daemon, "hyper land stays").await;
+            assert_eq!(fs::read_to_string(&target).unwrap(), "Hyprland stays\n");
+
+            // Missing file disables file terms while keeping inline terms.
+            fs::remove_file(&terms_path).unwrap();
+            cli_names_profile("code");
+            daemon.prepare_for_recording(None);
+            assert_eq!(prepare_transcriber(&mut daemon), vec!["Voxtype"]);
+            deliver(&mut daemon, "Vox tipe and hyper land").await;
+            assert_eq!(
+                fs::read_to_string(&target).unwrap(),
+                "Voxtype and hyper land\n"
+            );
+
+            // File returns with new terms.
+            fs::write(&terms_path, r#"["Tailscale"]"#).unwrap();
+            set_mtime(&terms_path, 40);
+            cli_names_profile("code");
+            daemon.prepare_for_recording(None);
+            assert_eq!(
+                prepare_transcriber(&mut daemon),
+                vec!["Voxtype", "Tailscale"]
+            );
+            deliver(&mut daemon, "Vox tipe over tail scale").await;
+            assert_eq!(
+                fs::read_to_string(&target).unwrap(),
+                "Voxtype over Tailscale\n"
             );
         }
 
@@ -11155,9 +11247,7 @@ while True:
             // The event pump looks the vocabulary up for each final segment.
             for segment in ["pipe wire starts", "pipe wire stops"] {
                 let profile = daemon.recording_profile();
-                let vocabulary = profile
-                    .as_ref()
-                    .and_then(|name| daemon.profile_vocabularies.get(name));
+                let vocabulary = daemon.vocabularies.for_profile(profile.as_deref());
                 session
                     .commit_segment(
                         &chain,
@@ -11217,6 +11307,406 @@ while True:
             assert!(state.is_idle());
             assert_eq!(fs::read_to_string(&target).unwrap(), "PipeWire works\n");
             assert_eq!(daemon.recording_profile(), None, "outlived its dictation");
+        }
+
+        #[tokio::test]
+        async fn global_vocabulary_applies_without_a_profile() {
+            if !in_scratch_runtime("global_vocabulary_applies_without_a_profile") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let target = dir.path().join("dictation.txt");
+            let config = config_with(&target, "[vocabulary]\nterms = [\"Voxtype\"]");
+            let mut daemon = Daemon::new(config, None);
+
+            daemon.prepare_for_recording(None);
+            assert_eq!(prepare_transcriber(&mut daemon), vec!["Voxtype"]);
+            deliver(&mut daemon, "vox type works").await;
+
+            assert_eq!(
+                fs::read_to_string(&target).unwrap(),
+                "DEFAULT:Voxtype works\n"
+            );
+        }
+
+        #[tokio::test]
+        async fn global_terms_come_first_and_profile_repeats_drop() {
+            if !in_scratch_runtime("global_terms_come_first_and_profile_repeats_drop") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let target = dir.path().join("dictation.txt");
+            let mut config =
+                config_with(&target, "[vocabulary]\nterms = [\"Voxtype\", \"PipeWire\"]");
+            config
+                .profiles
+                .get_mut("calendar")
+                .unwrap()
+                .vocabulary
+                .terms = vec!["Tailscale".to_string(), "pipewire".to_string()];
+            let mut daemon = Daemon::new(config, None);
+
+            cli_names_profile("calendar");
+            daemon.prepare_for_recording(None);
+            assert_eq!(
+                prepare_transcriber(&mut daemon),
+                vec!["Voxtype", "PipeWire", "Tailscale"]
+            );
+            deliver(&mut daemon, "vox type and pipe wire over tail scale").await;
+
+            assert_eq!(
+                fs::read_to_string(&target).unwrap(),
+                "CALENDAR:Voxtype and PipeWire over Tailscale\n"
+            );
+        }
+
+        #[tokio::test]
+        async fn absent_or_empty_global_vocabulary_changes_nothing() {
+            if !in_scratch_runtime("absent_or_empty_global_vocabulary_changes_nothing") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            for (name, tables) in [("absent", ""), ("empty", "[vocabulary]\nterms = []")] {
+                let target = dir.path().join(format!("{name}.txt"));
+                let mut daemon = Daemon::new(config_with(&target, tables), None);
+
+                daemon.prepare_for_recording(None);
+                assert!(prepare_transcriber(&mut daemon).is_empty(), "{name}");
+                deliver(&mut daemon, "vox type works").await;
+
+                assert_eq!(
+                    fs::read_to_string(&target).unwrap(),
+                    "DEFAULT:vox type works\n",
+                    "{name}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn streamed_file_output_gets_the_global_vocabulary() {
+            if !in_scratch_runtime("streamed_file_output_gets_the_global_vocabulary") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let target = dir.path().join("dictation.txt");
+            let config = config_with(&target, "[vocabulary]\nterms = [\"Voxtype\"]");
+            let mut daemon = Daemon::new(config, None);
+
+            daemon.prepare_for_recording(None);
+            let mut state = streaming_state(Some(target.clone()));
+            let mut session = StreamingSession::new(0);
+            session.commit_segment_silent("vox type works");
+            daemon
+                .end_streaming(
+                    &mut state,
+                    &mut None,
+                    &mut None,
+                    &mut Some(session),
+                    &mut None,
+                    StreamingEndReason::Completed,
+                )
+                .await;
+
+            assert!(state.is_idle());
+            assert_eq!(fs::read_to_string(&target).unwrap(), "Voxtype works\n");
+        }
+
+        /// The post-process command reads the recording's vocabulary, the
+        /// same merged list the engine gets, one term per line.
+        #[tokio::test]
+        async fn post_process_command_gets_the_recording_vocabulary() {
+            if !in_scratch_runtime("post_process_command_gets_the_recording_vocabulary") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let target = dir.path().join("dictation.txt");
+            let mut config =
+                config_with(&target, "[vocabulary]\nterms = [\"Voxtype\", \"PipeWire\"]");
+            let print_vocabulary = "printf '%s' \"$VOXTYPE_VOCABULARY\" | tr '\\n' ','";
+            config.output.post_process.as_mut().unwrap().command = print_vocabulary.to_string();
+            let calendar = config.profiles.get_mut("calendar").unwrap();
+            calendar.vocabulary.terms = vec!["Tailscale".to_string()];
+            calendar.post_process_command = Some(print_vocabulary.to_string());
+            let mut daemon = Daemon::new(config, None);
+
+            daemon.prepare_for_recording(None);
+            prepare_transcriber(&mut daemon);
+            deliver(&mut daemon, "hello there").await;
+            assert_eq!(
+                fs::read_to_string(&target).unwrap(),
+                "Voxtype,PipeWire\n",
+                "no profile: the global terms"
+            );
+
+            cli_names_profile("calendar");
+            daemon.prepare_for_recording(None);
+            prepare_transcriber(&mut daemon);
+            deliver(&mut daemon, "hello there").await;
+            assert_eq!(
+                fs::read_to_string(&target).unwrap(),
+                "Voxtype,PipeWire,Tailscale\n",
+                "a profile: global terms, then the profile's"
+            );
+        }
+
+        /// Records the vocabulary it was last given, and the one each
+        /// transcription ran with.
+        #[derive(Default)]
+        struct VocabularyProbe {
+            last_set: std::sync::Mutex<Vec<String>>,
+            per_transcription: std::sync::Mutex<Vec<Vec<String>>>,
+        }
+
+        impl VocabularyProbe {
+            fn terms(&self) -> Vec<String> {
+                self.last_set.lock().unwrap().clone()
+            }
+
+            fn transcribed_with(&self) -> Vec<Vec<String>> {
+                self.per_transcription.lock().unwrap().clone()
+            }
+        }
+
+        impl Transcriber for VocabularyProbe {
+            fn transcribe(
+                &self,
+                _samples: &[f32],
+            ) -> std::result::Result<String, crate::error::TranscribeError> {
+                self.per_transcription.lock().unwrap().push(self.terms());
+                Ok(String::new())
+            }
+
+            fn set_vocabulary(&self, terms: &[String]) {
+                *self.last_set.lock().unwrap() = terms.to_vec();
+            }
+        }
+
+        /// Load `probe` as dictation's local Whisper model, as `run` does
+        /// with `on_demand_loading = false`.
+        fn load_whisper_model(daemon: &mut Daemon, probe: Arc<VocabularyProbe>) {
+            let mut manager = crate::model_manager::ModelManager::new(&daemon.config.whisper, None);
+            let model = daemon.config.whisper.model.clone();
+            manager.insert_loaded_model_for_test(&model, probe, true);
+            daemon.model_manager = Some(manager);
+        }
+
+        /// A meeting on dictation's loaded model does not inherit the
+        /// vocabulary the last dictation set on it.
+        #[tokio::test]
+        async fn a_meeting_on_the_resident_model_gets_no_dictation_vocabulary() {
+            if !in_scratch_runtime("a_meeting_on_the_resident_model_gets_no_dictation_vocabulary") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let config = config_with(
+                &dir.path().join("unused.txt"),
+                "[vocabulary]\nterms = [\"Voxtype\"]",
+            );
+            let mut daemon = Daemon::new(config, None);
+            let probe = Arc::new(VocabularyProbe::default());
+            load_whisper_model(&mut daemon, probe.clone());
+
+            daemon.get_transcriber_for_recording(None).await.unwrap();
+            assert_eq!(
+                probe.terms(),
+                ["Voxtype"],
+                "the dictation set its vocabulary"
+            );
+
+            let meeting = daemon.config.clone();
+            assert!(
+                daemon.resident_transcriber_for(&meeting).is_some(),
+                "the meeting shares dictation's model"
+            );
+            assert!(
+                probe.terms().is_empty(),
+                "the meeting got {:?}",
+                probe.terms()
+            );
+        }
+
+        /// Eager processing on dictation's cached local Whisper model sends
+        /// its chunks, and what is left at stop, with the recording's
+        /// vocabulary.
+        #[tokio::test]
+        async fn eager_whisper_chunks_get_the_recording_vocabulary() {
+            if !in_scratch_runtime("eager_whisper_chunks_get_the_recording_vocabulary") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let config = config_with(
+                &dir.path().join("unused.txt"),
+                "[vocabulary]\nterms = [\"Voxtype\"]",
+            );
+            let mut daemon = Daemon::new(config, None);
+            let probe = Arc::new(VocabularyProbe::default());
+            load_whisper_model(&mut daemon, probe.clone());
+
+            daemon.prepare_for_recording(None);
+            assert!(daemon.select_eager_transcriber(None).await.is_some());
+            assert_eq!(probe.terms(), ["Voxtype"]);
+        }
+
+        /// A meeting that takes dictation's model mid-dictation clears its
+        /// vocabulary; the eager tail is still transcribed with the
+        /// recording's terms.
+        #[tokio::test]
+        async fn the_eager_tail_gets_the_recording_vocabulary_after_a_meeting_clears_it() {
+            if !in_scratch_runtime(
+                "the_eager_tail_gets_the_recording_vocabulary_after_a_meeting_clears_it",
+            ) {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let mut config = config_with(
+                &dir.path().join("unused.txt"),
+                "[vocabulary]\nterms = [\"Voxtype\"]",
+            );
+            config.vad.enabled = false;
+            let mut daemon = Daemon::new(config, None);
+            let probe = Arc::new(VocabularyProbe::default());
+            load_whisper_model(&mut daemon, probe.clone());
+
+            daemon.prepare_for_recording(None);
+            let selected = daemon.select_eager_transcriber(None).await.unwrap();
+            let meeting = daemon.config.clone();
+            assert!(daemon.resident_transcriber_for(&meeting).is_some());
+            assert!(probe.terms().is_empty(), "the meeting cleared them");
+
+            let mut state = State::EagerRecording {
+                started_at: std::time::Instant::now(),
+                model_override: None,
+                accumulated_audio: vec![0.2; 16_000],
+                chunks_sent: 0,
+                chunk_results: Vec::new(),
+                tasks_in_flight: 0,
+            };
+            daemon.finish_eager_recording(&mut state, selected).await;
+
+            assert_eq!(probe.transcribed_with(), [vec!["Voxtype".to_string()]]);
+        }
+
+        /// A streaming session that ends without text is recovered by a
+        /// freshly built batch transcriber, which gets the recording's
+        /// vocabulary like any other.
+        #[tokio::test]
+        async fn streaming_recovery_gets_the_recording_vocabulary() {
+            if !in_scratch_runtime("streaming_recovery_gets_the_recording_vocabulary") {
+                return;
+            }
+            let server = crate::llm::fake_server::FakeServer::start(vec![
+                crate::llm::fake_server::Reply::status(200, r#"{"text":"ok"}"#),
+            ]);
+            let dir = TempDir::new().unwrap();
+            let mut config = config_with(
+                &dir.path().join("unused.txt"),
+                "[vocabulary]\nterms = [\"Voxtype\"]",
+            );
+            config.vad.enabled = false;
+            config.whisper.mode = Some(crate::config::WhisperMode::Remote);
+            config.whisper.remote_endpoint = Some(format!("http://127.0.0.1:{}", server.port()));
+            let mut daemon = Daemon::new(config, None);
+
+            let mut state = streaming_state(None);
+            daemon
+                .recover_streaming_audio(&mut state, None, vec![0.0; 16_000])
+                .await;
+            let task = daemon.transcription_task.take().expect("recovery started");
+            assert_eq!(task.await.unwrap().unwrap(), "ok");
+
+            let requests = server.requests();
+            assert_eq!(requests.len(), 1);
+            assert!(
+                requests[0]
+                    .body
+                    .contains("name=\"prompt\"\r\n\r\nVoxtype\r\n"),
+                "no vocabulary prompt in the request"
+            );
+        }
+
+        /// `probe` as dictation's streaming engine: the sliding-window
+        /// adapter over it, preloaded as `[whisper] streaming = true` has it.
+        fn load_streaming_model(daemon: &mut Daemon, probe: Arc<VocabularyProbe>) {
+            let adapter = crate::transcribe::SlidingWindowStreamingTranscriber::new(
+                probe,
+                crate::transcribe::SlidingWindowConfig::default(),
+            );
+            daemon.transcriber_preloaded = Some(Arc::new(adapter));
+        }
+
+        /// Start a streaming session on a capture that delivers nothing.
+        async fn start_streaming(daemon: &mut Daemon) {
+            daemon.history_test_capture = Some(Box::new(FakeCapture(None)));
+            let mut state = State::Idle;
+            let (mut capture, mut handle, mut session, mut chain) = (None, None, None, None);
+            assert!(
+                daemon
+                    .try_start_streaming(
+                        &mut state,
+                        &mut capture,
+                        &mut handle,
+                        &mut session,
+                        &mut chain,
+                        None,
+                        false,
+                    )
+                    .await
+            );
+        }
+
+        /// A streaming session on the preloaded engine gets the recording's
+        /// vocabulary.
+        #[tokio::test]
+        async fn streaming_session_gets_the_recording_vocabulary() {
+            if !in_scratch_runtime("streaming_session_gets_the_recording_vocabulary") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let config = config_with(
+                &dir.path().join("unused.txt"),
+                "[vocabulary]\nterms = [\"Voxtype\"]",
+            );
+            let mut daemon = Daemon::new(config, None);
+            let probe = Arc::new(VocabularyProbe::default());
+            load_streaming_model(&mut daemon, probe.clone());
+
+            daemon.prepare_for_recording(None);
+            start_streaming(&mut daemon).await;
+
+            assert_eq!(probe.terms(), ["Voxtype"]);
+        }
+
+        /// The terms a recovery sets on the shared streaming engine do not
+        /// carry over to the next session.
+        #[tokio::test]
+        async fn recovery_terms_do_not_reach_the_next_streaming_session() {
+            if !in_scratch_runtime("recovery_terms_do_not_reach_the_next_streaming_session") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let mut config = config_with(
+                &dir.path().join("unused.txt"),
+                "[vocabulary]\nterms = [\"Voxtype\"]",
+            );
+            config.vad.enabled = false;
+            let mut daemon = Daemon::new(config, None);
+            let probe = Arc::new(VocabularyProbe::default());
+            load_streaming_model(&mut daemon, probe.clone());
+
+            cli_names_profile("calendar");
+            daemon.prepare_for_recording(None);
+            let mut state = streaming_state(None);
+            daemon
+                .recover_streaming_audio(&mut state, None, vec![0.0; 16_000])
+                .await;
+            let task = daemon.transcription_task.take().expect("recovery started");
+            let _ = task.await;
+            assert_eq!(probe.terms(), ["Voxtype", "PipeWire"], "the recovery");
+            daemon.discard_recording_overrides();
+
+            daemon.prepare_for_recording(None);
+            start_streaming(&mut daemon).await;
+            assert_eq!(probe.terms(), ["Voxtype"], "the next session");
         }
 
         #[tokio::test]
@@ -12865,6 +13355,7 @@ while True:
         fs::write(runtime.join("model_override"), "large-v3").unwrap();
         fs::write(runtime.join("profile_override"), "slack").unwrap();
         fs::write(runtime.join("no_osd_override"), "true").unwrap();
+        fs::write(runtime.join("no_feedback_override"), "true").unwrap();
         fs::write(runtime.join("cancel"), "1").unwrap();
         fs::write(runtime.join(START_REQUEST_FILE), "1").unwrap();
         let state_file = runtime.join("state");
@@ -12878,6 +13369,7 @@ while True:
 
         for name in RECORDING_OVERRIDE_FILES.iter().copied().chain([
             "no_osd_override",
+            "no_feedback_override",
             "cancel",
             START_REQUEST_FILE,
             "state",
@@ -13083,6 +13575,186 @@ while True:
         let parsed: serde_json::Value = serde_json::from_str(body.trim()).unwrap();
         assert_eq!(parsed["status"], "error");
         assert_eq!(parsed["message"], "disk went away");
+    }
+
+    #[tokio::test]
+    async fn end_streaming_file_output_writes_ok_sidecar() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("streamed.txt");
+        let mut config = Config::default();
+        config.output.mode = OutputMode::File;
+        config.output.file_path = Some(target.clone());
+        config.output.fallback_to_clipboard = false;
+        config.output.notification.on_transcription = false;
+        config.state_file = None;
+        let mut daemon = Daemon::new(config, None);
+
+        let mut state = State::Streaming {
+            started_at: Instant::now(),
+            model_override: None,
+            partial_buffer: String::new(),
+            finalized_text: String::new(),
+            typed_chars: 0,
+            file_output_path: Some(target.clone()),
+        };
+        let mut session = StreamingSession::new(0);
+        session.commit_segment_silent("hello streamed world");
+
+        daemon
+            .end_streaming(
+                &mut state,
+                &mut None,
+                &mut None,
+                &mut Some(session),
+                &mut None,
+                StreamingEndReason::Completed,
+            )
+            .await;
+
+        assert!(state.is_idle());
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "hello streamed world\n"
+        );
+        let sidecar = fs::read_to_string(result_sidecar_path(&target)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(sidecar.trim()).unwrap();
+        assert_eq!(parsed["status"], "ok");
+        assert_eq!(parsed["chars"], "hello streamed world".chars().count());
+        assert!(parsed.get("message").is_none());
+    }
+
+    #[tokio::test]
+    async fn end_streaming_file_output_empty_writes_empty_sidecar_without_file() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("empty.txt");
+        let mut config = Config::default();
+        config.output.mode = OutputMode::File;
+        config.output.file_path = Some(target.clone());
+        config.output.fallback_to_clipboard = false;
+        config.output.notification.on_transcription = false;
+        config.state_file = None;
+        let mut daemon = Daemon::new(config, None);
+
+        let mut state = State::Streaming {
+            started_at: Instant::now(),
+            model_override: None,
+            partial_buffer: String::new(),
+            finalized_text: String::new(),
+            typed_chars: 0,
+            file_output_path: Some(target.clone()),
+        };
+        let session = StreamingSession::new(0);
+
+        daemon
+            .end_streaming(
+                &mut state,
+                &mut None,
+                &mut None,
+                &mut Some(session),
+                &mut None,
+                StreamingEndReason::Completed,
+            )
+            .await;
+
+        assert!(state.is_idle());
+        assert!(
+            !target.exists(),
+            "empty stream must not write a transcript file"
+        );
+        let sidecar = fs::read_to_string(result_sidecar_path(&target)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(sidecar.trim()).unwrap();
+        assert_eq!(parsed["status"], "empty");
+        assert_eq!(parsed["chars"], 0);
+    }
+
+    #[tokio::test]
+    async fn end_streaming_file_output_failed_empty_writes_error_sidecar() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("failed.txt");
+        let mut config = Config::default();
+        config.output.mode = OutputMode::File;
+        config.output.file_path = Some(target.clone());
+        config.output.fallback_to_clipboard = false;
+        config.output.notification.on_transcription = false;
+        config.state_file = None;
+        let mut daemon = Daemon::new(config, None);
+
+        let mut state = State::Streaming {
+            started_at: Instant::now(),
+            model_override: None,
+            partial_buffer: String::new(),
+            finalized_text: String::new(),
+            typed_chars: 0,
+            file_output_path: Some(target.clone()),
+        };
+        let session = StreamingSession::new(0);
+
+        daemon
+            .end_streaming(
+                &mut state,
+                &mut None,
+                &mut None,
+                &mut Some(session),
+                &mut None,
+                StreamingEndReason::Failed(Some("stream dropped".to_string())),
+            )
+            .await;
+
+        assert!(state.is_idle());
+        assert!(!target.exists());
+        let sidecar = fs::read_to_string(result_sidecar_path(&target)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(sidecar.trim()).unwrap();
+        assert_eq!(parsed["status"], "error");
+        assert_eq!(parsed["chars"], 0);
+        assert_eq!(parsed["message"], "stream dropped");
+    }
+
+    #[tokio::test]
+    async fn end_streaming_file_output_write_error_writes_error_sidecar() {
+        let dir = TempDir::new().unwrap();
+        // Pointing at an existing directory forces a write error while keeping
+        // the sibling `<target>.done` path writable.
+        let target = dir.path().join("unwritable_dir");
+        fs::create_dir(&target).unwrap();
+        let mut config = Config::default();
+        config.output.mode = OutputMode::File;
+        config.output.file_path = Some(target.clone());
+        config.output.fallback_to_clipboard = false;
+        config.output.notification.on_transcription = false;
+        config.state_file = None;
+        let mut daemon = Daemon::new(config, None);
+
+        let mut state = State::Streaming {
+            started_at: Instant::now(),
+            model_override: None,
+            partial_buffer: String::new(),
+            finalized_text: String::new(),
+            typed_chars: 0,
+            file_output_path: Some(target.clone()),
+        };
+        let mut session = StreamingSession::new(0);
+        session.commit_segment_silent("will fail to write");
+
+        daemon
+            .end_streaming(
+                &mut state,
+                &mut None,
+                &mut None,
+                &mut Some(session),
+                &mut None,
+                StreamingEndReason::Completed,
+            )
+            .await;
+
+        assert!(state.is_idle());
+        let sidecar = fs::read_to_string(result_sidecar_path(&target)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(sidecar.trim()).unwrap();
+        assert_eq!(parsed["status"], "error");
+        assert_eq!(parsed["chars"], 0);
+        assert!(
+            parsed["message"].as_str().is_some_and(|m| !m.is_empty()),
+            "error sidecar must carry a diagnostic message"
+        );
     }
 
     #[test]
@@ -13855,6 +14527,82 @@ while True:
         assert_eq!(
             log.text().matches("Failed to play feedback sound").count(),
             1
+        );
+    }
+
+    /// #1141: `no_feedback_override` suppresses every cue (start, stop,
+    /// complete, cancel, error) for that recording only and leaves subsequent
+    /// recordings with feedback enabled.
+    #[tokio::test]
+    async fn no_feedback_override_suppresses_only_one_recording() {
+        if !own_scratch_process("daemon::tests::no_feedback_override_suppresses_only_one_recording")
+        {
+            return;
+        }
+        let dir = TempDir::new().unwrap();
+        for cue in [
+            "start.wav",
+            "stop.wav",
+            "complete.wav",
+            "cancel.wav",
+            "error.wav",
+        ] {
+            fs::write(dir.path().join(cue), b"not a wav").unwrap();
+        }
+        let feedback_config = crate::config::AudioFeedbackConfig {
+            enabled: true,
+            theme: dir.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let mut config = Config::default();
+        config.whisper.on_demand_loading = false;
+        let mut daemon = Daemon::new(config, None);
+        daemon.audio_feedback = Some(AudioFeedback::new(&feedback_config).unwrap());
+        let log = crate::test_support::LogCapture::at(tracing::Level::WARN);
+
+        let runtime_dir = Config::runtime_dir();
+        fs::create_dir_all(&runtime_dir).unwrap();
+        let override_path = runtime_dir.join("no_feedback_override");
+        fs::write(&override_path, "true").unwrap();
+
+        daemon.prepare_for_recording(None);
+        assert!(
+            !override_path.exists(),
+            "no_feedback_override should be consumed at recording start"
+        );
+        daemon.update_state("recording");
+        daemon.play_feedback(SoundEvent::RecordingStart);
+        daemon.play_feedback(SoundEvent::RecordingStop);
+        daemon.play_feedback(SoundEvent::TranscriptionComplete);
+        daemon.play_feedback(SoundEvent::Error);
+
+        // Cancelling the suppressed recording must also stay silent and reset
+        // suppression when returning to idle.
+        let mut state = State::Recording {
+            started_at: std::time::Instant::now(),
+            model_override: None,
+        };
+        daemon
+            .cancel_requested_session(
+                &mut state, &mut None, &mut None, &mut None, &mut None, &mut None,
+            )
+            .await;
+        assert!(state.is_idle());
+        assert_eq!(
+            log.text().matches("Failed to play feedback sound").count(),
+            0,
+            "every cue during the --no-feedback recording must be suppressed"
+        );
+
+        // Next recording without the override plays feedback normally again.
+        daemon.prepare_for_recording(None);
+        daemon.update_state("recording");
+        daemon.play_feedback(SoundEvent::RecordingStart);
+        daemon.play_feedback(SoundEvent::RecordingStop);
+        assert_eq!(
+            log.text().matches("Failed to play feedback sound").count(),
+            2,
+            "subsequent recordings must play feedback normally"
         );
     }
 

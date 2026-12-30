@@ -3,7 +3,8 @@ use super::{
     EngineLanguage, EngineSection, GgufConfig, HotkeyConfig, MeetingConfig, MoonshineConfig,
     OmnilingualConfig, OpenVinoConfig, OutputConfig, ParaformerConfig, ParakeetConfig, Profile,
     SenseVoiceConfig, SonioxConfig, StatusConfig, StreamingConfig, StreamingRecoveryConfig,
-    TextConfig, TranscriptionEngine, VadConfig, VoxtypeCloudConfig, WhisperConfig, XaiConfig,
+    TextConfig, TranscriptionEngine, VadConfig, VocabularyConfig, VoxtypeCloudConfig,
+    WhisperConfig, XaiConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -129,6 +130,11 @@ pub struct Config {
     /// Text processing configuration (replacements, spoken punctuation)
     #[serde(default)]
     pub text: TextConfig,
+
+    /// Vocabulary for every recording, with or without a profile. A
+    /// profile's own vocabulary is added after it.
+    #[serde(default)]
+    pub vocabulary: VocabularyConfig,
 
     /// Voice Activity Detection configuration
     /// When enabled, filters silence-only recordings before transcription
@@ -260,6 +266,7 @@ impl Default for Config {
             deepgram: None,
             inference: super::InferenceConfig::default(),
             text: TextConfig::default(),
+            vocabulary: VocabularyConfig::default(),
             vad: VadConfig::default(),
             status: StatusConfig::default(),
             osd: crate::osd::config::OsdConfig::default(),
@@ -1669,19 +1676,15 @@ mod tests {
             &["tiny.en", "base.en", "small.en", "medium.en"],
         ),
         (
-            TranscriptionEngine::Parakeet,
+            TranscriptionEngine::Gguf,
             &[
-                "parakeet-tdt-0.6b-v2",
-                "parakeet-tdt-0.6b-v2-int8",
-                "parakeet-unified-en-0.6b",
+                "moonshine-streaming-small-Q8_0.gguf",
+                "paraformer-en-Q8_0.gguf",
+                "moonshine-tiny-Q8_0.gguf",
+                "moonshine-base-Q8_0.gguf",
             ],
         ),
-        (TranscriptionEngine::Moonshine, &["base", "tiny"]),
-        (TranscriptionEngine::Paraformer, &["paraformer-en"]),
-        (
-            TranscriptionEngine::Gguf,
-            &["moonshine-streaming-small-Q8_0.gguf"],
-        ),
+        #[cfg(feature = "openvino-whisper")]
         (
             TranscriptionEngine::OpenVino,
             &[

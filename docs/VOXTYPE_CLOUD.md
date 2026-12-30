@@ -15,6 +15,21 @@ Use it in one of two ways:
   disk, voxtype switches to it and says so. From then on dictation stays on
   this computer.
 
+## Plans
+
+| Plan | Status | What it covers |
+|------|--------|----------------|
+| **Free / Early Tester** | Available now | 160 min/mo (60 min/day) with no account via `voxtype cloud trial`, or an issued early-tester license key. |
+| **Voxtype Cloud Pro** | Coming soon | Higher monthly limits, priority capacity, and hosted models for daily dictation and meetings. |
+| **Voxtype Enterprise** | Coming soon | Team key management, higher volume, and dedicated or custom endpoints. |
+
+Public billing and self-serve upgrades for **Voxtype Cloud Pro** and
+**Voxtype Enterprise** are not open yet. If you have an issued early-tester
+license key, configure it now using [Credentials](#credentials).
+
+Run `voxtype cloud plans` (or `voxtype cloud plans --json`) to inspect the
+plan lineup and key configuration paths from the CLI.
+
 ## The free tier
 
 ```bash
@@ -100,13 +115,17 @@ token; the license key is sent only to renew it.
 Voxtype refuses to read either file if another user owns it or could read
 it. `voxtype doctor` says which file and gives the `chmod 600` that fixes it.
 
-A license key can also come from:
+A license key (including an early-tester key) can be set in any of these ways:
 
 | Source | Example |
 |--------|---------|
+| Key helper (stdin, writes 0600 default file) | `voxtype keys set voxtype-cloud` |
 | Environment | `VOXTYPE_CLOUD_LICENSE_KEY=...` |
 | Key file | `[voxtype-cloud] license_key_file = "~/keys/cloud"` |
 | systemd credential | `LoadCredential=voxtype-cloud-license-key:...` |
+
+In the TUI (`voxtype settings`), pick **Voxtype Cloud** under **Cloud** and
+press `e` to paste an issued license key without echoing it to the terminal.
 
 ## Configuration
 
@@ -171,6 +190,7 @@ show when each line was said.
 ```bash
 voxtype cloud status           # key source, cached token, device, upload format
 voxtype cloud status --online  # also this month's usage
+voxtype cloud plans            # plan lineup (Free / Early Tester, Pro, Enterprise)
 voxtype doctor                 # includes the cloud.* checks
 ```
 

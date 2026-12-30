@@ -12,10 +12,6 @@ pkgbase = voxtype-git
 	makedepends = cmake
 	makedepends = git
 	makedepends = pkgconf
-	makedepends = shaderc
-	makedepends = spirv-headers
-	makedepends = vulkan-headers
-	makedepends = vulkan-icd-loader
 	makedepends = gtk4
 	makedepends = gtk4-layer-shell
 	makedepends = wayland
@@ -35,8 +31,7 @@ pkgbase = voxtype-git
 	optdepends = libnotify: desktop notifications
 	optdepends = pipewire-alsa: ALSA compatibility for PipeWire
 	optdepends = pulseaudio-alsa: ALSA compatibility for PulseAudio
-	optdepends = vulkan-icd-loader: GPU acceleration for Whisper and GGUF models, and native OSD rendering
-	optdepends = onnxruntime>=1.24.0: CPU inference for the ONNX engines
+	optdepends = vulkan-icd-loader: GPU acceleration via Vulkan (auto-detected at runtime) and native OSD rendering
 	optdepends = gtk4: GTK4 OSD frontend and meetings window
 	optdepends = gtk4-layer-shell: GTK4 OSD frontend
 	optdepends = cairo: GTK4 OSD frontend
@@ -59,6 +54,6 @@ pkgbase = voxtype-git
 	source = voxtype::git+https://github.com/peteonrails/voxtype.git#branch=dev
 	source = voxtype-git.install
 	sha256sums = SKIP
-	sha256sums = adf57e1d197f1a8ed93ed1f555f14b3ec2c6710fcdeb3f410edba439c8bfe4da
+	sha256sums = 2b043edf7eb208c59ba357f7e1f2919662e484fd1d75e70bf81f49de4d0bf09e
 
 pkgname = voxtype-git

@@ -50,9 +50,21 @@ const RELABEL_MS: u64 = 150_000;
 /// Turns kept: enough to relabel lines [`RELABEL_MS`] back.
 const KEEP_MS: u64 = RELABEL_MS + NEAREST_MS + 30_000;
 
-/// Shown once when a slot holds more voices than L2 can place.
+/// Shown once when a 4-slot Sortformer stream holds more voices than L2 can place.
 pub const FIFTH_VOICE_NOTICE: &str =
     "More than four remote voices: some speakers may share a label";
+
+/// Shown once when an 8-slot Nemotron-3 stream holds more voices than L2 can place.
+pub const NINTH_VOICE_NOTICE: &str =
+    "More than eight remote voices: some speakers may share a label";
+
+fn overflow_notice_for(max_slots: usize) -> String {
+    match max_slots {
+        4 => FIFTH_VOICE_NOTICE.to_string(),
+        8 => NINTH_VOICE_NOTICE.to_string(),
+        n => format!("More than {n} remote voices: some speakers may share a label"),
+    }
+}
 
 /// Version of the [`Snapshot`] format.
 const SNAPSHOT_VERSION: u32 = 3;
@@ -265,13 +277,13 @@ impl State {
     }
 
     /// Apply what L2 found in the last stretch.
-    fn apply(&mut self, events: Vec<L2Event>) {
+    fn apply(&mut self, events: Vec<L2Event>, backend_name: &str, max_slots: usize) {
         let mut relabel_from: Option<u64> = None;
         for e in events {
             match e {
                 L2Event::Merge { drop, keep, sim } => {
                     tracing::info!(
-                        "Sortformer speakers {drop} and {keep} are one voice ({sim:.2})"
+                        "{backend_name} speakers {drop} and {keep} are one voice ({sim:.2})"
                     );
                     let d = self.auto.iter().position(|&a| a == Some(drop));
                     let k = self.auto.iter().position(|&a| a == Some(keep));
@@ -293,7 +305,7 @@ impl State {
                 L2Event::Rebind {
                     slot, from_ms, to, ..
                 } => {
-                    tracing::info!("Sortformer slot {slot} is speaker {to} from {from_ms} ms");
+                    tracing::info!("{backend_name} slot {slot} is speaker {to} from {from_ms} ms");
                     relabel_from = Some(relabel_from.map_or(from_ms, |f| f.min(from_ms)));
                 }
                 L2Event::Establish { from_ms, .. } => {
@@ -301,9 +313,9 @@ impl State {
                 }
                 L2Event::FifthVoice { slot, at_ms } => {
                     tracing::warn!(
-                        "A fifth remote voice shares Sortformer slot {slot} from {at_ms} ms"
+                        "An extra remote voice shares {backend_name} slot {slot} from {at_ms} ms"
                     );
-                    self.notice = Some(FIFTH_VOICE_NOTICE.to_string());
+                    self.notice = Some(overflow_notice_for(max_slots));
                 }
             }
         }
@@ -398,14 +410,16 @@ struct Snapshot {
     stream: String,
 }
 
-/// Sortformer over one track, labelling lines by slot or, with an
-/// embedder, by speaker.
+/// Streaming neural diarizer (Sortformer or Nemotron-3) over one track,
+/// labelling lines by slot or, with an embedder, by speaker.
 pub struct SortformerDiarizer {
     source: Mutex<Box<dyn TurnSource>>,
     embedder: Option<Mutex<Box<dyn SpeakerEmbedder>>>,
     /// Whether snapshots may hold L2's pooled fragments, which are raw
     /// audio: only when the meeting keeps its audio anyway.
     snapshot_audio: bool,
+    backend_name: &'static str,
+    max_slots: usize,
     state: Mutex<State>,
 }
 
@@ -414,27 +428,53 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl SortformerDiarizer {
-    /// Slots as speakers, without slot identity.
+    /// Slots as speakers, without slot identity (Sortformer, 4 slots).
     pub fn new(source: Box<dyn TurnSource>) -> Self {
+        Self::new_for(source, "sortformer", 4)
+    }
+
+    /// Slots as speakers for a named neural diarizer (`"sortformer"` or `"nemotron3"`).
+    pub fn new_for(
+        source: Box<dyn TurnSource>,
+        backend_name: &'static str,
+        max_slots: usize,
+    ) -> Self {
         Self {
             source: Mutex::new(source),
             embedder: None,
             snapshot_audio: false,
+            backend_name,
+            max_slots,
             state: Mutex::new(State::default()),
         }
     }
 
-    /// With L2 slot identity on `embedder`. `snapshot_audio`: the meeting
-    /// keeps its audio, so snapshots may carry pooled fragments too.
+    /// With L2 slot identity on `embedder` (Sortformer, 4 slots).
+    /// `snapshot_audio`: the meeting keeps its audio, so snapshots may carry
+    /// pooled fragments too.
     pub fn with_identity(
         source: Box<dyn TurnSource>,
         embedder: Box<dyn SpeakerEmbedder>,
         snapshot_audio: bool,
     ) -> Self {
+        Self::with_identity_for(source, embedder, snapshot_audio, "sortformer", 4)
+    }
+
+    /// With L2 slot identity on `embedder` for a named neural diarizer
+    /// (`"sortformer"` or `"nemotron3"`) and speaker slot capacity.
+    pub fn with_identity_for(
+        source: Box<dyn TurnSource>,
+        embedder: Box<dyn SpeakerEmbedder>,
+        snapshot_audio: bool,
+        backend_name: &'static str,
+        max_slots: usize,
+    ) -> Self {
         Self {
             source: Mutex::new(source),
             embedder: Some(Mutex::new(embedder)),
             snapshot_audio,
+            backend_name,
+            max_slots,
             state: Mutex::new(State {
                 l2: Some(L2::default()),
                 ..Default::default()
@@ -463,7 +503,7 @@ impl SortformerDiarizer {
         let l2 = state.l2.as_mut().expect("checked");
         let events = l2.chunk(c0, c1, &activity, &pcm, embedder.as_mut());
         state.l2_ms = c1;
-        state.apply(events);
+        state.apply(events, self.backend_name, self.max_slots);
     }
 }
 
@@ -610,21 +650,24 @@ impl Diarizer for SortformerDiarizer {
 
     fn describe(&self) -> String {
         if self.embedder.is_some() {
-            "sortformer".to_string()
+            self.backend_name.to_string()
         } else {
-            "sortformer-slots".to_string()
+            format!("{}-slots", self.backend_name)
         }
     }
 
     fn name(&self) -> &'static str {
-        "sortformer"
+        self.backend_name
     }
 }
 
-/// The Sortformer GGUF voxtype downloads.
+/// The default Sortformer GGUF filename in the models directory (4 speakers, 80 ms).
 pub const DEFAULT_MODEL: &str = "diar_streaming_sortformer_4spk-v2.1-Q8_0.gguf";
 
-/// Sortformer on voxtype's own engine.
+/// The default Nemotron-3-Diarization GGUF filename in the models directory (8 speakers, 10 ms).
+pub const DEFAULT_NEMOTRON3_MODEL: &str = "Nemotron-3-Diarization-Q8_0.gguf";
+
+/// Neural streaming diarizer (Sortformer or Nemotron-3-Diarization) on voxasr.
 ///
 /// After every feed it keeps the stream's state. A feed that fails (a lost
 /// GPU, an engine error) loses that call's partial results, so the stream
@@ -641,7 +684,8 @@ pub struct NativeStream {
 
 impl NativeStream {
     /// Mode A, committing as much of each feed as the model's context
-    /// allows.
+    /// allows. Works identically for Sortformer (4 speakers, 80 ms) and
+    /// Nemotron-3-Diarization (8 speakers, 10 ms).
     pub fn open(
         path: &str,
         choice: voxasr::device::Choice,
@@ -653,11 +697,18 @@ impl NativeStream {
         };
         let model = crate::transcribe::native::shared_model(path, &choice, threads)?;
         if !model.is_diarizer() {
-            return Err(format!("{path} is not a Sortformer diarization model"));
+            return Err(format!(
+                "{path} is not a neural diarization model (Sortformer or Nemotron-3)"
+            ));
         }
         let stream = model.diarizer(params).map_err(|e| e.to_string())?;
         let last_good = stream.snapshot();
-        tracing::info!("Sortformer diarizer loaded on {}", model.device);
+        tracing::info!(
+            "Neural diarizer loaded on {} ({} speakers, {} ms frames)",
+            model.device,
+            stream.n_speakers(),
+            stream.frame_ms()
+        );
         Ok(Self {
             path: path.to_string(),
             choice,
@@ -666,6 +717,12 @@ impl NativeStream {
             stream,
             last_good,
         })
+    }
+
+    /// Number of speaker slots exposed by the loaded model (4 for Sortformer,
+    /// 8 for Nemotron-3-Diarization).
+    pub fn n_speakers(&self) -> usize {
+        self.stream.n_speakers()
     }
 
     fn rebuild(&mut self, lost: bool) -> Result<(), String> {
@@ -1294,6 +1351,67 @@ pub(crate) mod tests {
         assert_eq!(
             continuous.state.lock().unwrap().l2,
             resumed.state.lock().unwrap().l2
+        );
+    }
+
+    #[test]
+    fn nemotron3_supports_eight_speaker_slots_distinct_identity_and_crowd_threshold() {
+        let script: Vec<(u32, u64, u64)> = (0..8u32)
+            .map(|slot| (slot, slot as u64 * 1_000, (slot as u64 + 1) * 1_000))
+            .collect();
+        let lines: Vec<TranscriptSegment> = (0..8u32)
+            .map(|slot| {
+                line(
+                    slot,
+                    slot as u64 * 1_000 + 100,
+                    (slot as u64 + 1) * 1_000 - 100,
+                )
+            })
+            .collect();
+
+        let n3 = SortformerDiarizer::new_for(Box::new(FakeStream::new(&script)), "nemotron3", 8);
+        assert_eq!(n3.name(), "nemotron3");
+        assert_eq!(n3.describe(), "nemotron3-slots");
+
+        let out = n3.diarize(&secs(8.0), AudioSource::Loopback, 0, &lines);
+        assert_eq!(
+            speakers(&out),
+            (0..8).map(SpeakerId::Auto).collect::<Vec<_>>()
+        );
+
+        // Snapshot isolation: a nemotron3 snapshot must not restore into sortformer.
+        let snap = n3.snapshot().expect("nemotron3 snapshot");
+        let sf = SortformerDiarizer::new(Box::new(FakeStream::new(&script)));
+        assert!(sf.restore(&snap).unwrap_err().contains("nemotron3"));
+
+        // Hybrid wrapper reports hybrid+nemotron3-slots.
+        let hybrid = super::super::hybrid::HybridDiarizer::new(Box::new(
+            SortformerDiarizer::new_for(Box::new(FakeStream::new(&script)), "nemotron3", 8),
+        ));
+        assert_eq!(hybrid.describe(), "hybrid+nemotron3-slots");
+
+        // Crowd triggers for 8-slot Nemotron-3 keep 5..=8 speakers on neural
+        // diarization and only switch to ECAPA once 9+ voices persist.
+        let mut triggers = super::super::crowd::Triggers::default();
+        let eight_speakers = vec![20_000u64; 8];
+        for _ in 0..5 {
+            assert_eq!(
+                triggers.step_with_thresholds(&eight_speakers, false, 9, 8),
+                None
+            );
+        }
+        let nine_speakers = vec![20_000u64; 9];
+        assert_eq!(
+            triggers.step_with_thresholds(&nine_speakers, false, 9, 8),
+            None
+        );
+        assert_eq!(
+            triggers.step_with_thresholds(&nine_speakers, false, 9, 8),
+            None
+        );
+        assert_eq!(
+            triggers.step_with_thresholds(&nine_speakers, false, 9, 8),
+            Some(super::super::crowd::Reason::Crowd)
         );
     }
 }

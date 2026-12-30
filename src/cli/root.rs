@@ -29,32 +29,41 @@ Voxtype is a push-to-talk voice-to-text tool for Linux.\n\
 Optimized for Wayland, works on X11 too.")]
 #[command(after_help = "\
 QUICK START:
-  voxtype                     Start daemon with hotkey detection
-  voxtype record toggle       Toggle recording (for compositor keybindings)
-  voxtype setup model         Interactive model selection
-  voxtype setup gpu           Manage GPU acceleration
-  voxtype status --follow     Watch daemon status (Waybar integration)
-  voxtype doctor              Check the setup and show how to fix problems
+  voxtype                        Start daemon with hotkey detection
+  voxtype record toggle          Toggle recording via daemon (compositor keybinding)
+  voxtype --oneshot record toggle  Zero-daemon one-shot dictation (0 MB idle RAM)
+  voxtype setup model            Interactive model selection
+  voxtype setup gpu              Manage GPU acceleration
+  voxtype status --follow        Watch daemon status (Waybar integration)
+  voxtype doctor                 Check the setup and show how to fix problems
 
 See 'voxtype --help' for all options or 'man voxtype' for full docs.")]
 #[command(after_long_help = "\
 QUICK START:
-  voxtype                     Start daemon with hotkey detection
-  voxtype daemon              Same as above (explicit)
-  voxtype record toggle       Toggle recording (for compositor keybindings)
-  voxtype record start        Start recording
-  voxtype record stop         Stop recording and transcribe
-  voxtype record cancel       Cancel current recording
-  voxtype status              Show daemon status
-  voxtype setup               Check dependencies and download models
-  voxtype doctor              Check the setup and show how to fix problems
-  voxtype config              Show current configuration
+  voxtype                        Start daemon with hotkey detection
+  voxtype daemon                 Same as above (explicit)
+  voxtype record toggle          Toggle recording via daemon (compositor keybinding)
+  voxtype record start           Start recording via daemon
+  voxtype record stop            Stop recording and transcribe
+  voxtype record cancel          Cancel current recording
+  voxtype --oneshot record toggle  Zero-daemon one-shot dictation (0 MB idle RAM)
+  voxtype --oneshot record start   Start zero-daemon recording (loads model while speaking)
+  voxtype --oneshot record stop    Stop zero-daemon recording, transcribe, deliver, exit
+  voxtype --oneshot status         Show zero-daemon recording status ('recording' or 'idle')
+  voxtype status                 Show daemon status
+  voxtype setup                  Check dependencies and download models
+  voxtype doctor                 Check the setup and show how to fix problems
+  voxtype config                 Show current configuration
 
 EXAMPLES:
-  voxtype setup model         Interactive model selection (Whisper, Parakeet, or Moonshine)
-  voxtype setup waybar        Show Waybar integration config
-  voxtype setup gpu           Manage GPU acceleration (Vulkan/CUDA/MIGraphX)
-  voxtype setup onnx          Switch between Whisper and ONNX engines
+  voxtype setup model            Interactive model selection (Whisper, Parakeet, Cohere, or GGUF)
+  voxtype setup migrate          Migrate 1.x models/binaries to 2.0 single-binary GGUF
+  voxtype --oneshot record toggle --paste   Zero-daemon paste dictation
+  voxtype --oneshot record start --stdout   Zero-daemon foreground dictation to stdout
+  voxtype transcribe --raw --plain -        Transcribe raw 16kHz s16le PCM from stdin
+  voxtype setup waybar           Show Waybar integration config
+  voxtype setup gpu              Check GPU acceleration status (Vulkan/Metal/CUDA/ROCm)
+  voxtype config set cohere.transcript_mode clean   Switch Cohere 2.0 between verbatim and clean
   voxtype status --follow --format json   Waybar integration
 
 See 'voxtype <command> --help' for more info on a command.
@@ -63,6 +72,16 @@ pub struct Cli {
     /// Path to config file
     #[arg(short, long, value_name = "FILE")]
     pub config: Option<std::path::PathBuf>,
+
+    /// Zero-daemon one-shot mode for `record` and `status` (0 MB idle RAM)
+    ///
+    /// Works anywhere on the command line (`voxtype --oneshot record toggle`
+    /// or `voxtype record --oneshot toggle`). Captures audio immediately while
+    /// loading VoxASR and TextProcessor in the background, delivers the result
+    /// on stop using your configured output driver (or `--stdout` / `--exec`),
+    /// and exits cleanly with zero resident memory.
+    #[arg(long, global = true)]
+    pub oneshot: bool,
 
     /// Increase verbosity (-v = debug, -vv = trace). Dictated text is only
     /// logged from debug up
@@ -96,10 +115,9 @@ pub struct Cli {
         help_heading = "Transcription",
         long_help = "Override model for transcription.\n\
         Whisper: tiny, base, small, medium, large-v3, large-v3-turbo (and .en variants).\n\
-        Parakeet: parakeet-tdt-0.6b-v3, parakeet-tdt-0.6b-v3-int8.\n\
-        Other engines take the directory-form names from `voxtype info models`\n\
-        (e.g. moonshine-base, cohere-transcribe-q4f16). A model from another\n\
-        engine selects that engine; a Whisper name only sets [whisper] model.\n\
+        Parakeet: parakeet-ultra-Q8_0.gguf, parakeet-tdt-0.6b-v3-Q8_0.gguf.\n\
+        Cohere: cohere-transcribe-03-2026-Q4_K_M.gguf (set cohere.transcript_mode = clean|verbatim).\n\
+        Other engines take the .gguf filenames from `voxtype info models`.\n\
         With `record start`, applies to that one recording on any engine."
     )]
     pub model: Option<String>,
@@ -132,9 +150,10 @@ pub struct Cli {
         long,
         value_name = "ENGINE",
         help_heading = "Transcription",
-        long_help = "Engine of the local setup, overriding [dictation] local_engine. Any engine\n\
-        that runs on this machine: whisper, parakeet, moonshine, sensevoice, paraformer,\n\
-        dolphin, omnilingual, cohere, gguf, openvino. Its settings stay in its own table."
+        long_help = "Engine of the local setup, overriding [dictation] local_engine. Active\n\
+        2.0 local engines: whisper, parakeet, cohere, gguf. Retired 1.x ONNX engines\n\
+        (moonshine, sensevoice, paraformer, dolphin, omnilingual) are kept for config\n\
+        migration via `voxtype setup migrate`. Its settings stay in its own table."
     )]
     pub local_engine: Option<String>,
 
@@ -930,7 +949,7 @@ pub struct Cli {
         value_name = "DRIVERS",
         help_heading = "Output",
         long_help = "Output driver order (comma-separated).\n\
-        Available: uinput, wtype, eitype, portal, dotool, xdotool, kwtype, ydotool, clipboard, xclip, hyprland, fcitx5.\n\
+        Available: uinput, wtype, eitype, portal, dotool, xdotool, kwtype, kwin-type, ydotool, clipboard, xclip, hyprland, fcitx5.\n\
         Paste mode uses the keystroke drivers in this order (wtype, eitype,\n\
         ydotool, hyprland). hyprland sends the paste keystroke through\n\
         Hyprland's own dispatcher; it is paste-only and opt-in.\n\
@@ -1921,7 +1940,7 @@ mod tests {
     fn test_transcribe_engine_flag() {
         let cli = Cli::parse_from(["voxtype", "transcribe", "test.wav", "--engine", "moonshine"]);
         match cli.command {
-            Some(Commands::Transcribe { file, engine }) => {
+            Some(Commands::Transcribe { file, engine, .. }) => {
                 assert_eq!(file, std::path::PathBuf::from("test.wav"));
                 assert_eq!(engine, Some("moonshine".to_string()));
             }

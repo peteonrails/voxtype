@@ -472,6 +472,16 @@ fn real_meeting_names_are_kept() {
             "Budget review",
         ),
         (
+            "Microsoft Teams (web)",
+            Some("Budget review | Microsoft Teams - Helium"),
+            "Budget review",
+        ),
+        (
+            "Google Meet",
+            Some("Meet - Weekly sync - Helium"),
+            "Weekly sync",
+        ),
+        (
             "Zoom",
             Some("Pete's Personal Meeting Room"),
             "Pete's Personal Meeting Room",

@@ -1,5 +1,5 @@
 Name:           voxtype
-Version:        1.4.5
+Version:        2.0.0
 Release:        1%{?dist}
 Summary:        Push-to-talk voice-to-text for Linux
 
@@ -7,9 +7,9 @@ License:        MIT
 URL:            https://github.com/peteonrails/voxtype
 Source0:        %{url}/archive/v%{version}/%{name}-%{version}.tar.gz
 
-# Binaries live in /usr/lib/voxtype on every architecture, not %%{_libdir}
-# (/usr/lib64 on Fedora x86_64): `voxtype setup gpu`, the wrapper script and
-# the OSD launcher all look for them there.
+# Companion binaries (OSD launcher/frontends, meetings window, native host)
+# live in /usr/lib/voxtype on every architecture, not %%{_libdir}
+# (/usr/lib64 on Fedora x86_64).
 %global vt_libdir %{_prefix}/lib/voxtype
 
 # Build with the same flags as the release Docker images, not the LTO and
@@ -18,16 +18,13 @@ Source0:        %{url}/archive/v%{version}/%{name}-%{version}.tar.gz
 # Release profile strips the binaries, so there is no debuginfo to extract.
 %global debug_package %{nil}
 
-# GGUF engines (Parakeet and Cohere .gguf models) run in voxtype-gguf-worker,
-# which links transcribe.cpp; the daemon only carries the client.
-%global vt_gguf gguf,cohere-gguf,parakeet-gguf
-
-# Same AVX-512/GFNI floor for every build.
-# CMAKE_*_FLAGS replace the flags the cmake crate would pass to whisper.cpp,
-# -fPIC included. Ubuntu's and Arch's GCC build PIE by default so the loss
-# goes unnoticed there; Fedora's does not, and the link fails with
-# "relocation R_X86_64_32S against .bss" unless -fPIC is put back.
-%global vt_haswell_env RUSTFLAGS="-C target-cpu=haswell -C target-feature=-avx512f,-avx512bw,-avx512cd,-avx512dq,-avx512vl,-gfni" GGML_NATIVE=OFF GGML_AVX512=OFF CMAKE_C_FLAGS="-fPIC -mno-avx512f -mno-gfni" CMAKE_CXX_FLAGS="-fPIC -mno-avx512f -mno-gfni"
+# x86-64-v2 baseline on x86_64; voxasr runtime-dispatches AVX2/AVX-512
+# (x86_64) and NEON/dotprod/i8mm (aarch64).
+%ifarch x86_64
+%global vt_build_env RUSTFLAGS="-C target-cpu=x86-64-v2"
+%else
+%global vt_build_env RUSTFLAGS="-C target-cpu=generic"
+%endif
 
 BuildRequires:  cargo
 BuildRequires:  rust
@@ -37,20 +34,15 @@ BuildRequires:  systemd-rpm-macros
 BuildRequires:  cmake
 BuildRequires:  gcc-c++
 BuildRequires:  pkgconfig
-# voxtype-vulkan
-BuildRequires:  vulkan-headers
-BuildRequires:  vulkan-loader-devel
-BuildRequires:  glslc
-# voxtype-gguf-worker-vulkan (ggml-vulkan's find_package(SPIRV-Headers))
-BuildRequires:  spirv-headers-devel
 # voxtype-osd-gtk4 and voxtype-meetings-gtk4
 BuildRequires:  gtk4-devel
 BuildRequires:  gtk4-layer-shell-devel
 
 Requires:       curl
-Requires:       pipewire-alsa
+Recommends:     pipewire-alsa
 Recommends:     wtype
 Recommends:     wl-clipboard
+Recommends:     libvulkan.so.1()(64bit)
 Recommends:     %{name}-osd-gtk4 = %{version}-%{release}
 Recommends:     %{name}-meetings-gtk4 = %{version}-%{release}
 Suggests:       ydotool
@@ -64,8 +56,10 @@ Hold a hotkey while speaking, release to transcribe and output text at
 your cursor position.
 
 Features:
-- Fully offline transcription using whisper.cpp, plus Parakeet and Cohere
-  GGUF models through transcribe.cpp
+- Unified 2.0 single binary backed by voxasr: native GGUF inference across
+  Whisper, Parakeet, Cohere, Canary, Qwen3-ASR, Voxtral, Kyutai, Moonshine,
+  SenseVoice, Paraformer, GigaAM, Dolphin, and Omnilingual
+- Automatic runtime CPU SIMD dispatch and dlopen Vulkan GPU acceleration
 - Native compositor keybinding support (Hyprland, Sway, River)
 - Fallback chain: wtype (Wayland, CJK support), ydotool (X11), clipboard
 - Configurable hotkeys, models, and output modes
@@ -73,13 +67,6 @@ Features:
 
 Recommended: Use compositor keybindings (no special permissions needed).
 See post-install instructions for setup.
-
-This package includes two builds:
-- voxtype-avx2: CPU - Compatible with most CPUs from 2013+ (Intel Haswell, AMD Zen)
-- voxtype-vulkan: GPU - Vulkan acceleration (NVIDIA, AMD, Intel)
-
-The CPU build is used by default.
-GPU acceleration can be enabled with: voxtype setup gpu --enable
 
 It also includes the OSD launcher (voxtype-osd), the Quickshell OSD
 frontend and its audio bridge, OSD styles, and the Omarchy Settings
@@ -110,38 +97,16 @@ installed.
 
 %build
 export CARGO_HOME=%{_builddir}/cargo
-# Each variant is copied to variants/ because the `cargo clean` before the
-# next variant wipes everything under target/.
 
-# Build AVX2 baseline binary (compatible with most CPUs from 2013+)
-# Disable AVX-512 and GFNI in both Rust code and whisper.cpp to prevent SIGILL on older CPUs
-# -C target-feature disables these in rustc/LLVM (affects Rust std lib and deps)
-# CMAKE_*_FLAGS disable them in whisper.cpp
-# GGML_AVX512=OFF disables whisper.cpp's auto-detection of AVX-512 on build machine
-# GFNI (Galois Field New Instructions) is separate from AVX-512 and unsupported on Zen 3
-%{vt_haswell_env} cargo build --release --locked --features %{vt_gguf}
-install -D -m 755 target/release/voxtype variants/voxtype-avx2
-
-# CPU GGUF worker for the AVX2 binary. .cargo/config.toml
-# holds its transcribe.cpp ISA floor (TRANSCRIBE_CMAKE_ARGS).
-%{vt_haswell_env} cargo build --release --locked -p voxtype-gguf-worker
-install -D -m 755 target/release/voxtype-gguf-worker variants/voxtype-gguf-worker
-
-# Build Vulkan GPU binary (for GPU acceleration)
-cargo clean
-%{vt_haswell_env} cargo build --release --locked --features gpu-vulkan
-install -D -m 755 target/release/voxtype variants/voxtype-vulkan
-
-# Vulkan GGUF worker. voxtype-vulkan looks beside itself for
-# voxtype-gguf-worker-vulkan before the generic CPU worker.
-%{vt_haswell_env} cargo build --release --locked -p voxtype-gguf-worker --features vulkan
-install -D -m 755 target/release/voxtype-gguf-worker variants/voxtype-gguf-worker-vulkan
+# Unified 2.0 binary: voxasr runtime-dispatches CPU SIMD kernels
+# (AVX-512/AVX2 on x86_64; NEON/dotprod/i8mm on aarch64) and
+# dlopens libvulkan.so.1 for GPU acceleration.
+%{vt_build_env} cargo build --release --locked --bin voxtype
 
 # OSD launcher, its GTK4 and Quickshell frontends, the audio bridge the
-# Quickshell OSD reads levels from, and the GTK4 meetings window. Same
-# invocation as Dockerfile.onnx, so the daemon binaries above stay free of
-# GTK4.
-%{vt_haswell_env} cargo build --release --locked --features osd-gtk4,meetings-gtk4 \
+# Quickshell OSD reads levels from, and the GTK4 meetings window, in their own
+# invocation so the daemon binary stays free of GTK4.
+%{vt_build_env} cargo build --release --locked --features osd-gtk4,meetings-gtk4 \
     --bin voxtype-osd --bin voxtype-osd-gtk4 \
     --bin voxtype-osd-quickshell --bin voxtype-audio-bridge \
     --bin voxtype-meetings-gtk4
@@ -150,11 +115,8 @@ install -D -m 755 target/release/voxtype-gguf-worker variants/voxtype-gguf-worke
 cargo xtask man target/man
 
 %install
-# Install tiered binaries to /usr/lib/voxtype/
-install -D -m 755 variants/voxtype-avx2 %{buildroot}%{vt_libdir}/voxtype-avx2
-install -D -m 755 variants/voxtype-vulkan %{buildroot}%{vt_libdir}/voxtype-vulkan
-install -D -m 755 variants/voxtype-gguf-worker %{buildroot}%{vt_libdir}/voxtype-gguf-worker
-install -D -m 755 variants/voxtype-gguf-worker-vulkan %{buildroot}%{vt_libdir}/voxtype-gguf-worker-vulkan
+# Install unified 2.0 binary directly to /usr/bin/voxtype
+install -D -m 755 target/release/voxtype %{buildroot}%{_bindir}/voxtype
 
 # OSD. The launcher finds its frontends in its own directory, so only it
 # gets a /usr/bin link. The Quickshell launcher execs the audio bridge by
@@ -164,7 +126,6 @@ install -D -m 755 target/release/voxtype-osd-gtk4 %{buildroot}%{vt_libdir}/voxty
 # `voxtype meeting view` finds the meetings window beside the daemon.
 install -D -m 755 target/release/voxtype-meetings-gtk4 %{buildroot}%{vt_libdir}/voxtype-meetings-gtk4
 install -D -m 755 target/release/voxtype-osd-quickshell %{buildroot}%{vt_libdir}/voxtype-osd-quickshell
-install -d %{buildroot}%{_bindir}
 ln -s ../lib/voxtype/voxtype-osd %{buildroot}%{_bindir}/voxtype-osd
 install -D -m 755 target/release/voxtype-audio-bridge %{buildroot}%{_bindir}/voxtype-audio-bridge
 
@@ -238,27 +199,22 @@ install -D -m 644 assets/icon.png \
 
 %check
 export CARGO_HOME=%{_builddir}/cargo
-# Only test with AVX2 build to avoid SIGILL in build environments
-%{vt_haswell_env} cargo test --release --locked
+%{vt_build_env} cargo test --release --locked
 
 %post
 %systemd_user_post voxtype.service
 
-# Both builds in this package are compiled for Haswell (AVX2). The x86-64-v2
-# baseline build that runs without AVX2 ships only in the prebuilt release
-# packages.
+# Prebuilt x86_64 binaries require x86-64-v2 (SSE4.2 + POPCNT).
 if [ "$(uname -m)" = "x86_64" ] && [ -r /proc/cpuinfo ] \
-    && ! grep -qw avx2 /proc/cpuinfo; then
+    && { ! grep -qw sse4_2 /proc/cpuinfo || ! grep -qw popcnt /proc/cpuinfo; }; then
     echo ""
-    echo "WARNING: This CPU has no AVX2, and the voxtype builds in this"
-    echo "package need it: they stop with an illegal instruction error."
-    echo "Install the prebuilt .rpm from"
-    echo "https://github.com/peteonrails/voxtype/releases instead; it"
-    echo "includes voxtype-baseline, which runs on this CPU."
+    echo "WARNING: This CPU lacks SSE4.2 or POPCNT (x86-64-v2), which"
+    echo "prebuilt voxtype 2.0 x86_64 binaries require. Build from source"
+    echo "with RUSTFLAGS=\"-C target-cpu=native\" if needed."
 fi
 
 if [ "$1" -eq 1 ]; then
-    # Detect GPU for Vulkan acceleration recommendation
+    # Detect GPU for Vulkan acceleration note
     GPU_DETECTED=""
     if [ -d /dev/dri ] && ls /dev/dri/renderD* >/dev/null 2>&1; then
         if command -v lspci >/dev/null 2>&1; then
@@ -272,16 +228,14 @@ if [ "$1" -eq 1 ]; then
     echo ""
     echo "=== Voxtype Post-Installation ==="
     echo ""
-    echo "CPU build: voxtype-avx2"
+    echo "Installed unified binary: %{_bindir}/voxtype"
+    echo "CPU SIMD and Vulkan GPU acceleration are detected automatically at runtime."
 
     if [ -n "$GPU_DETECTED" ]; then
         echo ""
         echo "GPU detected: $GPU_DETECTED"
-        echo ""
-        echo "  For GPU acceleration (faster inference), run:"
-        echo "    sudo voxtype setup gpu --enable"
-        echo ""
-        echo "  Requires: vulkan-loader package"
+        echo "  Ensure vulkan-loader and your GPU's Vulkan ICD are installed."
+        echo "  Verify active acceleration with: voxtype info accel"
     fi
 
     echo ""
@@ -310,21 +264,32 @@ echo "to teach it to configure voxtype for this machine."
 echo ""
 
 %posttrans
-# /usr/bin/voxtype is a symlink to the variant in use. Runs in %%posttrans
-# because the %%postun of packages built from earlier versions of this spec
-# deletes the link unconditionally, after the new %%post has run.
-#
-# An existing link that still resolves is kept: `voxtype setup gpu --enable`
-# points it at voxtype-vulkan, and an upgrade must not undo that. A missing
-# or dangling one is recreated: older packages put the binaries in
-# /usr/lib64/voxtype, and 1.2.2-rc3 shipped a voxtype-avx512 variant that
-# this package no longer has.
-if [ ! -e %{_bindir}/voxtype ]; then
-    rm -f %{_bindir}/voxtype
-    ln -s %{vt_libdir}/voxtype-avx2 %{_bindir}/voxtype
-    if command -v restorecon >/dev/null 2>&1; then
-        restorecon %{_bindir}/voxtype 2>/dev/null || true
-    fi
+# Remove obsolete 1.x multi-binary/worker/ONNX artifacts left from earlier
+# packages while preserving all 2.0 companion binaries (voxtype-osd*,
+# voxtype-audio-bridge, voxtype-meetings-gtk4, meeting-speaker-host).
+for dir in /usr/lib/voxtype /usr/lib64/voxtype; do
+    [ -d "$dir" ] || continue
+    for name in voxtype-avx2 voxtype-avx512 voxtype-vulkan voxtype-rocm voxtype-baseline \
+        voxtype-native voxtype-cpu voxtype-wrapper.sh; do
+        rm -f "$dir/$name"
+    done
+    for path in "$dir"/voxtype-cuda* "$dir"/voxtype-rocm* "$dir"/voxtype-onnx* \
+        "$dir"/voxtype-parakeet* "$dir"/voxtype-gguf-worker* "$dir"/voxtype-aarch64-*; do
+        [ -e "$path" ] || [ -L "$path" ] || continue
+        rm -f "$path"
+    done
+    for subdir in cuda-12 cuda-13 migraphx package-variants; do
+        if [ -L "$dir/$subdir" ] || [ -f "$dir/$subdir" ]; then
+            rm -f "$dir/$subdir"
+        elif [ -d "$dir/$subdir" ]; then
+            rm -rf "$dir/$subdir"
+        fi
+    done
+done
+rm -f /run/voxtype-backend-upgrade
+
+if command -v restorecon >/dev/null 2>&1; then
+    restorecon %{_bindir}/voxtype 2>/dev/null || true
 fi
 
 %preun
@@ -332,10 +297,6 @@ fi
 
 %postun
 %systemd_user_postun_with_restart voxtype.service
-# Remove the symlink only on erase; on upgrade %%posttrans keeps it.
-if [ "$1" -eq 0 ]; then
-    rm -f %{_bindir}/voxtype
-fi
 
 %files
 %{_licensedir}/%{name}/LICENSE
@@ -343,15 +304,10 @@ fi
 %{_docdir}/%{name}/INSTALL.md
 %{_docdir}/%{name}/THIRD_PARTY.md
 %dir %{vt_libdir}
-%{vt_libdir}/voxtype-avx2
-%{vt_libdir}/voxtype-vulkan
-%{vt_libdir}/voxtype-gguf-worker
-%{vt_libdir}/voxtype-gguf-worker-vulkan
 %{vt_libdir}/voxtype-osd
 %{vt_libdir}/voxtype-osd-quickshell
 %{vt_libdir}/meeting-speaker-host
-# The symlink is created by %%posttrans, mark as ghost so rpm -V doesn't complain
-%ghost %{_bindir}/voxtype
+%{_bindir}/voxtype
 %{_bindir}/voxtype-osd
 %{_bindir}/voxtype-audio-bridge
 %{_datadir}/voxtype/
@@ -375,34 +331,18 @@ fi
 %{vt_libdir}/voxtype-meetings-gtk4
 
 %changelog
-* Sun Dec 27 2026 Peter Jackson <pete@peteonrails.com> - 1.4.5-1
-- Set RuntimeDirectoryPreserve=restart in systemd units so GPU crash quarantine survives automatic restarts (#1294)
-
-* Sun Dec 27 2026 Peter Jackson <pete@peteonrails.com> - 1.4.4-1
-- Add automatic language detection (language = "auto") for Cohere
-  Transcribe 2.0 and 2.0 Nano (#1284)
-- Stop push-to-talk standby capture from keeping the mic open and GTK4
-  OSD visible during transcription (#1285)
-- Fix voxtype keys check doubled URL on Groq, OpenAI, Together, and
-  Mistral (#1287, #1289)
-- Read ~/.config/voxtype/keys/custom during dictation for custom remote
-  endpoints (#1288)
-- Stop skipping dotool for non-ASCII text (#1290)
-
-* Sat Dec 26 2026 Peter Jackson <pete@peteonrails.com> - 1.4.3-1
-- Stop Quickshell OSD from relaunching in a tight loop when Wayland is
-  unavailable (#1282)
-- Fix macOS build (add HotkeyEvent::TooShort and gate Linux-only window tests)
-- Fix VitePress docs build on docs/TROUBLESHOOTING.md
-
-* Sat Dec 26 2026 Peter Jackson <pete@peteonrails.com> - 1.4.2-1
-- Add native voxasr support for GigaAM-v4 and Cohere Transcribe 2.0 / 2.0 Nano
-- Fix Intel Vulkan SIMD8 transcription in voxasr
-- Stop Linux rtkit SIGKILL crashes with DISABLE_RTKIT=1 and RLIMIT_RTPRIO=0
-- Add voxtype learn, per-app auto-submit, per-recording --language, and
-  opt-in portal, fcitx5, and uinput output drivers
-- Fix spoken punctuation, start-cue warmup, GTK4 OSD glassy backdrop,
-  macOS signing/menubar, and Nix consumer overlay
+* Tue Dec 29 2026 Peter Jackson <pete@peteonrails.com> - 2.0.0-1
+- Unified single-binary 2.0 release backed by voxasr (native GGUF engines,
+  runtime CPU SIMD dispatch, dlopen Vulkan GPU acceleration, and cross-distro
+  RPM soname/Recommends dependencies).
+- Remove 1.x multi-variant binaries, ONNX Runtime companion libraries, and
+  the separate voxtype-gguf-worker process.
+- Add zero-daemon --oneshot dictation and stdin piping, pure-Rust ELECTRA
+  disfluency cleanup (DCL1/DCL2), 8-speaker Nemotron-3 meeting diarization,
+  native 1.x Whisper quantizations, 1.x-to-2.0 migration and cleanup
+  (`voxtype setup migrate`), Configuration Advisor (`voxtype advise`),
+  Guided Voice Calibration (`voxtype setup calibrate`), Cohere Clean Verbatim,
+  `kwin-type` output support, and unified `[vocabulary]`.
 
 * Mon Nov 30 2026 Peter Jackson <pete@peteonrails.com> - 1.4.0-1
 - First-run setup, local and cloud dictation, and graphical settings.

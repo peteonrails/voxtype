@@ -57,23 +57,35 @@ async fn registered(w: &Watcher) -> String {
 type Layout = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
 type Pixmaps = Vec<(i32, i32, Vec<u8>)>;
 type Tooltip = (String, Pixmaps, String, String);
+fn collect_layouts(children: Vec<OwnedValue>, out: &mut Vec<Layout>) {
+    for child in children {
+        if let Ok((id, props, grand)) = Layout::try_from(child) {
+            let grand_copy: Vec<OwnedValue> =
+                grand.iter().map(|v| v.try_clone().unwrap()).collect();
+            out.push((id, props, grand));
+            collect_layouts(grand_copy, out);
+        }
+    }
+}
+
 async fn menu(p: &zbus::Proxy<'_>) -> Vec<Layout> {
     let (_, layout): (u32, Layout) = p
         .call("GetLayout", &(0_i32, -1_i32, Vec::<String>::new()))
         .await
         .unwrap();
-    layout
-        .2
-        .into_iter()
-        .map(|child| child.try_into().unwrap())
-        .collect()
+    let mut out = Vec::new();
+    collect_layouts(layout.2, &mut out);
+    out
 }
+
+fn find_item<'a>(menu: &'a [Layout], label: &str) -> Option<&'a Layout> {
+    menu.iter().find(|(_, props, _)| {
+        props.get("label").and_then(|v| <&str>::try_from(v).ok()) == Some(label)
+    })
+}
+
 fn item<'a>(menu: &'a [Layout], label: &str) -> &'a Layout {
-    menu.iter()
-        .find(|(_, props, _)| {
-            props.get("label").and_then(|v| <&str>::try_from(v).ok()) == Some(label)
-        })
-        .unwrap()
+    find_item(menu, label).unwrap_or_else(|| panic!("menu missing item {label:?}"))
 }
 async fn click(p: &zbus::Proxy<'_>, id: i32) {
     p.call::<_, _, ()>("Event", &(id, "clicked", Value::from(0_i32), 0_u32))
@@ -144,7 +156,10 @@ async fn tray_waits_for_late_watcher() {
         .await
         .unwrap();
     let idle = menu(&dbusmenu).await;
-    assert!(!bool::try_from(&item(&idle, "Cancel").1["enabled"]).unwrap());
+    assert!(
+        !has(&idle, "Cancel"),
+        "Cancel is hidden while idle to keep the tray menu compact"
+    );
     assert!(
         !has(&idle, "Meetings..."),
         "no Meetings... while meeting mode is off"
@@ -335,9 +350,7 @@ fn label_enabled(menu: &[Layout], label: &str) -> bool {
 }
 
 fn has(menu: &[Layout], label: &str) -> bool {
-    menu.iter().any(|(_, props, _)| {
-        props.get("label").and_then(|v| <&str>::try_from(v).ok()) == Some(label)
-    })
+    find_item(menu, label).is_some()
 }
 
 /// Poll the menu until `label` shows up: updates reach dbusmenu asynchronously.

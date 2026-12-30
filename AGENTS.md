@@ -836,6 +836,21 @@ objdump -d voxtype-*-onnx-avx2 | grep -c zmm
 
 For now, ONNX binaries may contain AVX-512 instructions from ONNX Runtime but should still run on pre-AVX-512 CPUs via runtime fallback. Test on target hardware to verify.
 
+### Packaging and Distribution Artifacts (Binaries + Docs Parity)
+
+Every release must keep **every supported distribution artifact AND its documentation** in sync. Never ship updated binaries while leaving Homebrew, AppImage, Nix, AUR, macOS, `.deb`/`.rpm`, or install docs stale — and never publish doc/website links pointing at an artifact that was not actually built and uploaded to the release.
+
+| Channel | Artifact / Packaging Files | Docs & Metadata to Update Together |
+|---------|---------------------------|------------------------------------|
+| **Linux Unified Binaries & Companions** | `.github/workflows/build-linux.yml`, `Dockerfile.{x86_64,aarch64,companions}`, `SHA256SUMS.txt` | `docs/INSTALL.md` (Standalone), `website/download/index.html`, GitHub Release notes |
+| **Debian & RPM** | `scripts/package.sh`, `packaging/debian/`, `packaging/rpm/voxtype.spec` | `packaging/debian/changelog`, `packaging/rpm/voxtype.spec`, `docs/INSTALL.md`, `website/index.html`, `website/download/index.html` |
+| **AppImage** | `scripts/build-appimage.sh`, `packaging/appimage/` | If shipped: attach signed `.AppImage` + checksums and update `docs/INSTALL.md`, `website/download/index.html`, `README.md`, `scripts/check-website-versions.sh`, and `scripts/test-install-appimage-guidance.py`. If NOT shipped: keep `python3 scripts/test-install-appimage-guidance.py` green so no broken `.AppImage` download links exist. |
+| **Homebrew (Formula + Cask)** | `peteonrails/homebrew-voxtype` (`Formula/voxtype.rb`, `Casks/voxtype.rb`), mirrored in `packaging/homebrew/` | Formula/Cask `caveats`, tap README, `docs/INSTALL.md`, `docs/INSTALL_MACOS.md`, `README.md`, `website/download/index.html` |
+| **AUR** | `voxtype-bin`, `voxtype`, `voxtype-bin-rc` (mirrored in `packaging/arch-bin-rc/`), `voxtype-git` (`packaging/arch-git/`) | `.install` `post_upgrade()` highlights, `docs/INSTALL.md` (`### Arch Linux`), `website/download/index.html` |
+| **NixOS & Cachix** | `flake.nix`, `nix/packages.nix`, `.github/workflows/build-nix.yml` (`https://voxtype.cachix.org`) | `docs/INSTALL.md` (`### NixOS` + Cachix), `README.md`, `website/download/index.html` |
+| **macOS `.dmg`** | `.github/workflows/build-macos.yml`, `scripts/build-macos-dmg.sh`, `macos/` | `docs/INSTALL_MACOS.md`, `docs/INSTALL.md` (`### macOS`), `Casks/voxtype.rb`, `website/download/index.html` |
+| **Omarchy Settings Plugin** | `omarchy-plugin/manifest.json`, `scripts/stage-omarchy-plugin.sh`, `packaging/omarchy/` | `omarchy-plugin/manifest.json` version (must match `Cargo.toml`), `packaging/omarchy/README.md` |
+
 ### Packaging Deb and RPM
 
 After binaries are built and validated:
@@ -1009,13 +1024,16 @@ option = "value"</code></pre>
 ```
 
 **Checklist for releases:**
-1. Create GitHub release with notes following the style above
-2. Add matching article to `website/news/index.html`
-3. Update pinned download URLs and version badges in `website/index.html`, `website/download/index.html`, `website/compare/*.html`, and `docs/INSTALL.md`. Run `./scripts/check-website-versions.sh` to find them; CI runs it against `main`.
-4. Update `packaging/arch-bin/voxtype-bin.install` post_upgrade() message with current version highlights
-5. Check `skills/voxtype-setup/SKILL.md` against the release: every command, flag and config key it names still exists (`voxtype --help`, `voxtype config schema`), and its engine, model and output advice covers what shipped. Features it calls "on the roadmap" (such as built-in history, #209) get rewritten once they ship
-6. Commit and push website changes
-7. Push AUR package updates
+1. Create GitHub release by hand immediately after pushing the tag, with notes following the style above
+2. Add matching article to `website/news/index.html` and update `CHANGELOG.md`
+3. Update pinned download URLs, version badges, and install docs across `website/index.html`, `website/download/index.html`, `website/compare/*.html`, `docs/INSTALL.md`, `docs/INSTALL_MACOS.md`, and `README.md` for **every** supported artifact (Linux unified binaries + companions, `.deb`, `.rpm`, AppImage, Homebrew Formula & Cask, AUR, NixOS + Cachix, macOS `.dmg`). Run `./scripts/check-website-versions.sh` and `python3 scripts/test-install-appimage-guidance.py` (or verify live AppImage URLs if shipped); CI runs the version check against `main`
+4. Update Homebrew tap (`peteonrails/homebrew-voxtype`: `Formula/voxtype.rb` with Linux prebuilt binaries + macOS source, and `Casks/voxtype.rb` whenever macOS `.dmg` ships), mirror into `packaging/homebrew/`, and keep formula/cask `caveats` and tap docs current
+5. Update AppImage build + release assets (when shipped) and verify AppImage docs/website match reality (never link to an unshipped `.AppImage`)
+6. Verify `nix/packages.nix` / `flake.nix` and confirm `Build (Nix)` populates `https://voxtype.cachix.org` for `x86_64-linux` and `aarch64-linux`
+7. Update `packaging/arch-bin/voxtype-bin.install` (or `packaging/arch-bin-rc/voxtype-bin-rc.install` for RCs) `post_upgrade()` message with current version highlights, and keep `omarchy-plugin/manifest.json` version in sync with `Cargo.toml`
+8. Check `skills/voxtype-setup/SKILL.md` against the release: every command, flag and config key it names still exists (`voxtype --help`, `voxtype config schema`), and its engine, model and output advice covers what shipped. Features it calls "on the roadmap" get rewritten once they ship
+9. Commit and push website and documentation changes (only after release assets exist on GitHub)
+10. Push AUR package updates (`voxtype-bin` + `voxtype` for stable, `voxtype-bin-rc` for RCs, `voxtype-git` on layout changes) and Homebrew tap updates
 
 ### Shipping a Release: Sequencing
 
@@ -1033,20 +1051,24 @@ afterward: `isPrerelease` on the release, and that `releases/latest` points
 where it should.
 
 **Full ship order:**
-1. Push the signed tag
-2. Create the release by hand with notes and flags (above)
-3. Wait for all tag builds to go green and the full asset set to upload
-4. Only then merge the release branch to `main` - the website deploys from
+1. Pre-tag sync: `Cargo.toml`, `Cargo.lock`, `Dockerfile.{x86_64,aarch64}`, `omarchy-plugin/manifest.json`, `nix/packages.nix`, `CHANGELOG.md`
+2. Push the signed tag
+3. Create the release by hand with notes and flags (above)
+4. Wait for all tag builds (`build-linux.yml`, `build-macos.yml`, `build-nix.yml` / Cachix) to go green and the full asset set (binaries, companions, `.deb`, `.rpm`, macOS `.dmg`, AppImage if shipped, `SHA256SUMS.txt` + `.asc`) to upload
+5. Update downstream package channels and their in-repo mirrors from CI-signed `SHA256SUMS.txt`:
+   - AUR (`voxtype-bin` + `voxtype` for stable; `voxtype-bin-rc` for RCs; `voxtype-git` on layout changes)
+   - Homebrew (`peteonrails/homebrew-voxtype` `Formula/voxtype.rb` + `Casks/voxtype.rb` when `.dmg` ships, mirrored to `packaging/homebrew/`)
+   - AppImage (attach if built, or keep unshipped-guidance guard green)
+6. Verify every doc and website page matches the live uploaded artifacts (`docs/INSTALL.md`, `docs/INSTALL_MACOS.md`, `README.md`, `website/index.html`, `website/download/index.html`, `website/news/index.html`, `skills/voxtype-setup/SKILL.md`), and run `./scripts/check-website-versions.sh` + `python3 scripts/test-install-appimage-guidance.py`
+7. Only then merge the release branch to `main` - the website deploys from
    main, and merging earlier publishes download links that 404 until the
    assets exist
-5. Back-merge to `dev` (the default branch; this is what auto-closes issues)
-6. Cascade the downstream rc/ stack in version order and push it (this is
+8. Back-merge to `dev` (the default branch; this is what auto-closes issues)
+9. Cascade the downstream rc/ stack in version order and push it (this is
    the milestone push - see the branch-push policy)
-7. Close any milestone issues the back-merge did not auto-close, then close
-   the milestone
-8. AUR pushes (sums cross-checked against the CI-signed SHA256SUMS.txt from
-   the release, never against local downloads alone)
-9. Draft announcements for review - never post without approval
+10. Close any milestone issues the back-merge did not auto-close, then close
+    the milestone
+11. Draft announcements for review - never post without approval
 
 **Branch-push policy during development:** every push to an `rc/*` branch
 triggers three workflows, one of which is a ten-variant Docker matrix.

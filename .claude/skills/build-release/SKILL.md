@@ -1,6 +1,6 @@
 ---
 name: build-release
-description: Build all voxtype binaries for release. Builds Whisper (AVX2, AVX-512, Vulkan) and ONNX (AVX2, AVX-512, CUDA) binaries using Docker. Use when preparing a new release.
+description: Build and publish voxtype release binaries across Linux, macOS, and Nix. Covers the 2.0 unified Linux binary + companions, GitHub release sequencing, checksum verification, and handoff to packaging and docs. Use when preparing a new release.
 user-invocable: true
 allowed-tools:
   - Bash
@@ -10,176 +10,81 @@ allowed-tools:
 
 # Build Release Binaries
 
-Build all 6 voxtype binaries for a release:
-- **Whisper**: AVX2, AVX-512, Vulkan
-- **ONNX** (Parakeet + Moonshine): AVX2, AVX-512, CUDA
+Build and publish all release binaries for Voxtype 2.0+.
 
-## Prerequisites
+## Release Artifacts Produced by CI on a Tag Push
 
-- Docker with remote context `truenas` configured (pre-AVX-512 server)
-- Local AVX-512 capable CPU for AVX-512 builds
-- Current branch pushed to origin
+Tagging `vX.Y.Z` (stable) or `vX.Y.Z-rc.N` (pre-release) triggers three build workflows:
 
-## Quick Reference
+| Workflow | Outputs |
+|----------|---------|
+| `.github/workflows/build-linux.yml` | Unified Linux binaries (`voxtype-<ver>-linux-{x86_64,aarch64}`), 5 companion binaries per arch (`-osd`, `-osd-gtk4`, `-osd-quickshell`, `-audio-bridge`, `-meetings-gtk4`), `x86_64`/`aarch64` AppImages + `.zsync`, detached `.asc` signatures (CI key `9CCF7915B750CAE8B095ED1AA3FC9F33FD209279`), `SHA256SUMS.txt` + `SHA256SUMS.txt.asc` |
+| `.github/workflows/build-macos.yml` | Universal macOS `.dmg` (`Voxtype-<ver>-macos-universal.dmg`, signed/notarized when Apple secrets are present, ad-hoc signed otherwise) |
+| `.github/workflows/build-nix.yml` | Builds `.#default`, `.#meetings-gtk4`, `.#osd-gtk4` on `x86_64-linux` and `aarch64-linux` and pushes closures to Cachix (`https://voxtype.cachix.org`) |
 
-```bash
-# Set version
-export VERSION=X.Y.Z
-
-# Build remote binaries (AVX2, Vulkan, ONNX-AVX2, ONNX-CUDA)
-docker context use truenas
-docker compose -f docker-compose.build.yml build --no-cache avx2 vulkan onnx-avx2 onnx-cuda
-docker compose -f docker-compose.build.yml up avx2 vulkan onnx-avx2 onnx-cuda
-
-# Build local AVX-512 binaries
-docker context use default
-cargo clean && cargo build --release
-cp target/release/voxtype releases/${VERSION}/voxtype-${VERSION}-linux-x86_64-avx512
-cargo clean && RUSTFLAGS="-C target-cpu=native" cargo build --release --features parakeet,moonshine
-cp target/release/voxtype releases/${VERSION}/voxtype-${VERSION}-linux-x86_64-onnx-avx512
-
-# Verify versions
-for bin in releases/${VERSION}/voxtype-*; do echo "$(basename $bin): $($bin --version)"; done
-
-# Generate checksums
-cd releases/${VERSION} && sha256sum voxtype-* > SHA256SUMS
-
-# Create pre-release
-gh release create v${VERSION} --prerelease --target BRANCH releases/${VERSION}/*
-```
-
-## Suggested Bash Permissions
-
-To avoid prompts during the build process, add these to your allowed commands:
-
-```
-- tool: Bash
-  prompt: switch docker context
-- tool: Bash
-  prompt: build docker images
-- tool: Bash
-  prompt: run docker containers
-- tool: Bash
-  prompt: copy docker container files
-- tool: Bash
-  prompt: cargo build
-- tool: Bash
-  prompt: copy binaries
-- tool: Bash
-  prompt: verify binary versions
-- tool: Bash
-  prompt: generate checksums
-- tool: Bash
-  prompt: create github release
-- tool: Bash
-  prompt: git push
-```
+> **Legacy 1.x note:** The old 6-11 variant Docker matrix (`avx2`, `avx512`, `vulkan`, `onnx-*`) is retired in 2.0. Unified 2.0 Linux binaries use `Dockerfile.x86_64`, `Dockerfile.aarch64`, and `Dockerfile.companions` (runtime CPU SIMD dispatch + `dlopen` Vulkan via `voxasr`).
 
 ## Workflow
 
-### 1. Prepare Version
+### 1. Pre-Tag Version Sync
 
-Ensure Cargo.toml is updated and committed:
-```bash
-# Edit Cargo.toml with new version
-cargo build  # Updates Cargo.lock
-git add Cargo.toml Cargo.lock
-git commit -S -m "Bump to vX.Y.Z"
-git push
-```
+Before cutting a tag, keep every versioned file in sync:
+- `Cargo.toml` and `Cargo.lock` (`cargo check` updates `Cargo.lock` so `cargo fetch --locked` works for source builders)
+- `Dockerfile.x86_64` and `Dockerfile.aarch64` (`ARG VERSION=...`)
+- `omarchy-plugin/manifest.json` (`"version": "<ver>"`, verified by `stage-omarchy-plugin.sh`)
+- `nix/packages.nix` (verify `voxasr` rev and NAR SRI hash if `Cargo.lock` changed)
+- `CHANGELOG.md`
 
-### 2. Build Remote Binaries (AVX2, Vulkan, ONNX)
+Commit signed (`git commit -S`) and push the release branch.
 
-These builds use Ubuntu 22.04 to avoid AVX-512 instruction contamination:
+### 2. Push Signed Tag and Create the GitHub Release Immediately
 
-```bash
-export VERSION=X.Y.Z
-docker context use truenas
-mkdir -p releases/${VERSION}
-
-# Build all Docker images (takes ~10-15 min)
-docker compose -f docker-compose.build.yml build --no-cache avx2 vulkan onnx-avx2 onnx-cuda
-
-# Extract binaries
-docker compose -f docker-compose.build.yml up avx2 vulkan onnx-avx2 onnx-cuda
-```
-
-### 3. Build Local AVX-512 Binaries
-
-AVX-512 builds require a host CPU with AVX-512 support:
+**Race-proof rule:** Always run `gh release create` by hand right after pushing the signed tag, BEFORE any CI workflow's `action-gh-release` step finishes (otherwise the first workflow creates a stub release with default flags and can flip `releases/latest` on an RC).
 
 ```bash
-docker context use default
+export VERSION=2.0.0-rc.3   # or 2.0.0 for stable
+git tag -s "v${VERSION}" -m "Release v${VERSION}"
+git push origin "v${VERSION}"
 
-# Whisper AVX-512
-cargo clean && cargo build --release
-cp target/release/voxtype releases/${VERSION}/voxtype-${VERSION}-linux-x86_64-avx512
-
-# ONNX AVX-512
-cargo clean && RUSTFLAGS="-C target-cpu=native" cargo build --release --features parakeet,moonshine
-cp target/release/voxtype releases/${VERSION}/voxtype-${VERSION}-linux-x86_64-onnx-avx512
-```
-
-### 4. Verify All Binaries
-
-```bash
-for bin in releases/${VERSION}/voxtype-*; do
-  echo -n "$(basename $bin): "
-  $bin --version
-done
-```
-
-All binaries must report the same version. If any differ, the Docker cache is stale.
-
-### 5. Generate Checksums
-
-```bash
-cd releases/${VERSION}
-sha256sum voxtype-* > SHA256SUMS
-cat SHA256SUMS
-```
-
-### 6. Create GitHub Release
-
-```bash
-gh release create v${VERSION} \
-  --title "vX.Y.Z: Title" \
+# For RC tags, always pass --prerelease:
+gh release create "v${VERSION}" \
+  --verify-tag \
   --prerelease \
-  --target BRANCH \
-  releases/${VERSION}/*
+  --title "v${VERSION}: Title" \
+  --notes-file ~/Documents/markdown-notes/Voxtype/v2-launch/v${VERSION}-release-notes.md
 ```
 
-## Troubleshooting
+Verify immediately afterward that `isPrerelease` is right and `releases/latest` still points where expected.
 
-### Wrong binary version
+### 3. Wait for All Tag Builds and Verify Uploaded Assets
 
-Docker caches aggressively. Rebuild with `--no-cache`:
+Avoid tight `gh run watch` loops (they burn GitHub REST API quota); check with one-shot `gh run view` or direct `curl` of `SHA256SUMS.txt`.
+
+Confirm before proceeding to packaging or website merge:
+- Both `linux-x86_64` and `linux-aarch64` unified binaries + all 10 companion binaries + `.asc` signatures are attached
+- `SHA256SUMS.txt` and `SHA256SUMS.txt.asc` are attached and verify with `9CCF7915B750CAE8B095ED1AA3FC9F33FD209279`
+- `.deb` / `.rpm` packages (and AppImage if shipped on this release) are attached
+- macOS `.dmg` status is checked and matches what docs/Homebrew Cask claim
+- `Build (Nix)` passed and seeded `voxtype.cachix.org`
+
+### 4. Local Docker Build (When Testing Locally Before Tagging)
+
 ```bash
-docker compose -f docker-compose.build.yml build --no-cache avx2 vulkan
+export VERSION=2.0.0-rc.3
+mkdir -p "releases/${VERSION}"
+
+# Core unified x86_64 binary (Ubuntu 22.04, GLIBC_2.35 cap)
+docker build --no-cache -f Dockerfile.x86_64 -t voxtype-x86_64 --build-arg "VERSION=${VERSION}" .
+docker run --rm -e "VERSION=${VERSION}" -v "${PWD}/releases/${VERSION}:/output" voxtype-x86_64
+
+# Verify version, glibc cap, and dynamic deps (must NOT link libonnxruntime, libstdc++, libggml, or libvulkan)
+"releases/${VERSION}/voxtype-${VERSION}-linux-x86_64" --version
+objdump -p "releases/${VERSION}/voxtype-${VERSION}-linux-x86_64" | awk '/NEEDED/{print $2}'
 ```
 
-### Remote build output missing
+### 5. Handoff — Keep Every Artifact AND Its Docs Up to Date
 
-If `docker compose up` shows old binaries, the containers are stale. Use `docker run` to run fresh containers from the new images.
-
-### AVX-512 contamination in AVX2 binary
-
-Check with objdump:
-```bash
-objdump -d releases/${VERSION}/voxtype-*-avx2 | grep -c zmm
-```
-
-Should be 0. If not, rebuild on a pre-AVX-512 host.
-
-## Expected Output
-
-After successful build, `releases/${VERSION}/` should contain:
-```
-voxtype-X.Y.Z-linux-x86_64-avx2
-voxtype-X.Y.Z-linux-x86_64-avx512
-voxtype-X.Y.Z-linux-x86_64-vulkan
-voxtype-X.Y.Z-linux-x86_64-onnx-avx2
-voxtype-X.Y.Z-linux-x86_64-onnx-avx512
-voxtype-X.Y.Z-linux-x86_64-onnx-cuda
-SHA256SUMS
-```
+A release is NOT done when GitHub binaries finish uploading. Run all three follow-up skills in order:
+1. **`/package-release`** — update `.deb`/`.rpm`, AppImage, Homebrew (`Formula/voxtype.rb` + `Casks/voxtype.rb` for stable GA ONLY; `Formula/voxtype-rc.rb` for `-rc` pre-releases ONLY — never push RC builds to `Formula/voxtype.rb`), Nix/Cachix, and macOS artifacts.
+2. **`/aur-publish`** — update AUR (`voxtype-bin` + `voxtype` for stable, `voxtype-bin-rc` for RCs, `voxtype-git` on layout changes) from CI-signed `SHA256SUMS.txt`.
+3. **`/update-docs`** — update `docs/INSTALL.md`, `docs/INSTALL_MACOS.md`, `website/news/index.html`, `website/index.html`, `website/download/index.html`, `website/compare/*.html`, `README.md`, `CHANGELOG.md`, `skills/voxtype-setup/SKILL.md`, and run `./scripts/check-website-versions.sh` before merging to `main`.

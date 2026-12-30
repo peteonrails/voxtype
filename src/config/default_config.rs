@@ -364,7 +364,7 @@ fallback_to_clipboard = true
 # Custom driver order for type mode (optional)
 # Default order: wtype -> dotool -> ydotool -> clipboard
 # Customize to prefer a specific driver or change the fallback order.
-# Available drivers: wtype, eitype, portal, dotool, xdotool, kwtype, ydotool, clipboard, xclip, fcitx5
+# Available drivers: wtype, eitype, portal, dotool, xdotool, kwtype, kwin-type, ydotool, clipboard, xclip, fcitx5
 # fcitx5 (opt-in) commits text through the fcitx5 input method and the
 # separate fcitx5-dictation add-on, without key presses; with no text field
 # focused, the next driver (clipboard) takes the text:
@@ -707,6 +707,13 @@ enabled = true
 # transcribing = "⏳"
 # stopped = ""
 
+# [vocabulary]
+# Names and jargon for every recording, with or without a profile: they bias
+# the engine and correct the final text. A profile's own vocabulary is added
+# after these terms.
+# terms = ["Voxtype", "Hyprland", "PipeWire"]
+# terms_file = "~/.config/voxtype/vocabulary.json"
+
 # [profiles]
 # Named profiles for context-specific vocabulary and post-processing
 # Use with: voxtype record start --profile slack
@@ -719,11 +726,48 @@ enabled = true
 # output_mode = "clipboard"
 #
 # [profiles.code.vocabulary]
-# terms = ["Voxtype", "Hyprland", "PipeWire"]
+# terms = ["Tokio", "serde", "rustfmt"]
 # terms_file = "/path/to/team-terms.json"
 "#;
 
-/// Return the default config content with platform-appropriate hotkey
+/// Curated Omarchy desktop mishearing replacements seeded on fresh Omarchy
+/// installs (#1132). Aggressive short stems (e.g. "marchi", "marchy") and real
+/// names ("omari", "omachi") are intentionally omitted to avoid false positives.
+const OMARCHY_REPLACEMENTS: &str = r#"
+[text.replacements]
+# Omarchy was found when this file was written, so common mishearings of
+# Omarchy and its desktop terms are prefilled here. Edit or remove any entry
+# here or in Settings.
+"oh marky" = "Omarchy"
+"oh marchy" = "Omarchy"
+"omar g" = "Omarchy"
+"omar key" = "Omarchy"
+"oma key" = "Omarchy"
+"o'marchy" = "Omarchy"
+"a marchy" = "Omarchy"
+"omarchi" = "Omarchy"
+"omarchie" = "Omarchy"
+"omarchey" = "Omarchy"
+"omarci" = "Omarchy"
+"omarji" = "Omarchy"
+"omargie" = "Omarchy"
+"amarji" = "Omarchy"
+"amarchi" = "Omarchy"
+"amarkey" = "Omarchy"
+"amarchy" = "Omarchy"
+"ohmachi" = "Omarchy"
+"omaki" = "Omarchy"
+"omarchibot" = "Omarchy Bot"
+"omarchybot" = "Omarchy Bot"
+"hyperland" = "Hyprland"
+"hyper land" = "Hyprland"
+"quick shell" = "Quickshell"
+"vox type" = "Voxtype"
+"voxtape" = "Voxtype"
+"vox tape" = "Voxtype"
+"moxta" = "Voxtype"
+"#;
+
 /// What the generated config adds on an Omarchy install, after `[meeting]`:
 /// summaries and Ask use Omarchy's local text model when one is running.
 const OMARCHY_SUMMARY: &str = r#"
@@ -736,28 +780,39 @@ const OMARCHY_SUMMARY: &str = r#"
 backend = "omarchy"
 "#;
 
-/// The config a new installation gets. On an Omarchy install it also
-/// chooses Omarchy's local text model for meeting summaries. Existing
-/// configs are never rewritten, so they keep whatever they chose.
-pub fn generated_config_content(omarchy: bool) -> String {
-    let content = default_config_content();
-    if !omarchy {
-        return content;
-    }
-    const ANCHOR: &str = "voxtype meeting start`, the tray, or Voxtype Meetings.\nenabled = true\n";
-    match content.find(ANCHOR) {
+fn insert_after(content: String, anchor: &str, addition: &str) -> String {
+    match content.find(anchor) {
         Some(at) => {
-            let end = at + ANCHOR.len();
-            format!("{}{}{}", &content[..end], OMARCHY_SUMMARY, &content[end..])
+            let end = at + anchor.len();
+            format!("{}{}{}", &content[..end], addition, &content[end..])
         }
         None => content,
     }
 }
 
-/// The config written by `voxtype setup`, deciding Omarchy by its public
-/// commands (`omarchy-models` or `omarchy`).
+/// The config a new installation gets. On an Omarchy install it also
+/// prefills curated Omarchy mishearing replacements and chooses Omarchy's
+/// local text model for meeting summaries. Existing configs are never
+/// rewritten, so they keep whatever they chose.
+pub fn generated_config_content(omarchy: bool) -> String {
+    let content = default_config_content();
+    if !omarchy {
+        return content;
+    }
+    const TEXT_ANCHOR: &str = "repair_sentence_breaks = true\n";
+    const MEETING_ANCHOR: &str =
+        "voxtype meeting start`, the tray, or Voxtype Meetings.\nenabled = true\n";
+    let content = insert_after(content, TEXT_ANCHOR, OMARCHY_REPLACEMENTS);
+    insert_after(content, MEETING_ANCHOR, OMARCHY_SUMMARY)
+}
+
+/// The config written by `voxtype setup` and first run, deciding Omarchy by
+/// its public commands (`omarchy-models` or `omarchy`) or shell context.
 pub fn new_config_content() -> String {
-    generated_config_content(crate::llm::omarchy::is_omarchy_install())
+    generated_config_content(
+        crate::llm::omarchy::is_omarchy_install()
+            || crate::setup::omarchy::Context::from_env().is_omarchy(),
+    )
 }
 
 pub fn default_config_content() -> String {
@@ -892,6 +947,94 @@ mod tests {
         assert!(
             config.meeting.offer_enable,
             "and get the tray offer instead"
+        );
+    }
+
+    #[test]
+    fn an_omarchy_install_prefills_curated_replacements_only_on_fresh_configs() {
+        let omarchy_toml = generated_config_content(true);
+        let config: Config =
+            toml::from_str(&omarchy_toml).expect("the Omarchy template must be valid TOML");
+
+        for (from, to) in [
+            ("oh marky", "Omarchy"),
+            ("oh marchy", "Omarchy"),
+            ("omar g", "Omarchy"),
+            ("omar key", "Omarchy"),
+            ("omarchi", "Omarchy"),
+            ("omarchie", "Omarchy"),
+            ("omarchibot", "Omarchy Bot"),
+            ("hyperland", "Hyprland"),
+            ("hyper land", "Hyprland"),
+            ("quick shell", "Quickshell"),
+            ("vox type", "Voxtype"),
+            ("voxtape", "Voxtype"),
+            ("vox tape", "Voxtype"),
+            ("moxta", "Voxtype"),
+        ] {
+            assert_eq!(
+                config.text.replacements.get(from).map(String::as_str),
+                Some(to),
+                "missing Omarchy replacement {from:?} -> {to:?}"
+            );
+        }
+
+        // Aggressive stems and real names stay out of the defaults.
+        for omitted in ["marchi", "marchie", "marchy", "omari", "omachi"] {
+            assert!(
+                !config.text.replacements.contains_key(omitted),
+                "overly broad key {omitted:?} should not be prefilled"
+            );
+        }
+
+        let processor = TextProcessor::new_for_language(&config.text, Some("en"));
+        assert_eq!(
+            processor.process("I use oh marky with hyperland, quick shell, and vox tape."),
+            "I use Omarchy with Hyprland, Quickshell, and Voxtype."
+        );
+        // Normal prose is untouched.
+        assert_eq!(
+            processor.process("Omari visited Marchi in Omachi."),
+            "Omari visited Marchi in Omachi."
+        );
+
+        // Non-Omarchy fresh installs keep an empty replacement table.
+        let elsewhere: Config = toml::from_str(&generated_config_content(false)).unwrap();
+        assert!(elsewhere.text.replacements.is_empty());
+
+        // Existing configs without [text.replacements] or with custom entries
+        // are never implicitly populated.
+        let existing_empty: Config =
+            toml::from_str("[text]\nspoken_punctuation = false\n").unwrap();
+        assert!(existing_empty.text.replacements.is_empty());
+
+        let existing_custom: Config =
+            toml::from_str("[text.replacements]\n\"oh marky\" = \"custom\"\n").unwrap();
+        assert_eq!(existing_custom.text.replacements.len(), 1);
+        assert_eq!(
+            existing_custom
+                .text
+                .replacements
+                .get("oh marky")
+                .map(String::as_str),
+            Some("custom")
+        );
+
+        // Individual prefilled entries can be deleted via config_set::unset_key.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, &omarchy_toml).unwrap();
+        let out = crate::config_set::unset_key(path.clone(), "text.replacements.oh marky").unwrap();
+        assert!(out.changed);
+        let reloaded: Config = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(!reloaded.text.replacements.contains_key("oh marky"));
+        assert_eq!(
+            reloaded
+                .text
+                .replacements
+                .get("hyperland")
+                .map(String::as_str),
+            Some("Hyprland")
         );
     }
 

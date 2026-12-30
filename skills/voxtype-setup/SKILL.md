@@ -1,26 +1,29 @@
 ---
 name: voxtype-setup
-description: Configure Voxtype (push-to-talk voice-to-text for Linux) for the best speed, accuracy and battery life on the user's own hardware. Use when the user wants to set up, tune or speed up Voxtype, pick a transcription engine or model, enable GPU acceleration, cut idle memory or battery drain, or fix slow or inaccurate dictation. Triggers on "set up voxtype", "configure voxtype", "make voxtype faster", "which voxtype model should I use", "voxtype GPU", "voxtype on my laptop", "voxtype battery".
+description: Configure Voxtype 2.0 (push-to-talk voice-to-text and meeting transcription for Linux) for the best speed, accuracy and battery life on the user's own hardware. Use when the user wants to set up, tune, migrate or speed up Voxtype, pick a transcription engine or GGUF model, run the Configuration Advisor or voice calibration, enable GPU acceleration, set up zero-daemon one-shot dictation, cut idle memory or battery drain, or fix slow or inaccurate dictation. Triggers on "set up voxtype", "configure voxtype", "make voxtype faster", "which voxtype model should I use", "voxtype GPU", "voxtype on my laptop", "voxtype battery", "voxtype 2.0", "voxtype oneshot", "voxtype advise", "voxtype calibrate".
 ---
 
-# Configuring Voxtype for this machine
+# Configuring Voxtype 2.0 for this machine
 
-Voxtype runs many engines, models and binary variants. The right choice depends
-on four things: the languages the user speaks, the GPU, whether it is a laptop
-on battery, and how much memory there is. Work in this order: look, ask, plan,
-confirm, change, verify.
+Voxtype 2.0 ships as a single unified binary per architecture backed by
+`voxasr` (runtime-dispatched CPU SIMD + `dlopen` Vulkan GPU, plus Qualcomm
+Hexagon NPU detection on Snapdragon X). There are no separate variant binaries
+to swap, no ONNX Runtime dependencies, and no separate GGUF worker process.
+
+The right setup depends on four things: the languages the user speaks, the GPU,
+whether it is a laptop on battery, and how much memory is available. Work in
+this order: look, ask, plan, confirm, change, verify.
 
 ## Ground rules
 
 - **Look before you touch anything.** Every command in step 1 is read-only.
-- **Show the plan and get a yes before changing anything.** Commands that need
-  `sudo` (`setup gpu`, `setup onnx`) swap system binaries, so name them
-  explicitly when you ask. `setup npu` only edits the user's config and runs
-  without `sudo`.
+- **Show the plan and get a yes before changing anything.** Name any command
+  that needs elevation (such as `voxtype setup migrate --cleanup-binaries --elevate`
+  for removing leftover root-owned 1.x shims) before running it.
 - **Back up the config first:** `cp ~/.config/voxtype/config.toml ~/.config/voxtype/config.toml.bak`
 - **Change config with `voxtype config set <key> <value>`**, not by editing the
-  file. It type-checks the value, keeps comments, and rejects keys this binary
-  doesn't support. `voxtype config schema` lists every key it accepts.
+  file. It type-checks the value, keeps comments, and rejects unsupported keys.
+  `voxtype config schema --json` lists every key it accepts.
 - **Don't guess flags.** If a command here fails, run it with `--help`. The
   `--help` output is Voxtype's documentation.
 - **Never pick an off-device engine without explicit opt-in.** Off-device
@@ -38,193 +41,181 @@ Run these and read the output:
 
 ```bash
 voxtype --version
-voxtype setup first-run --json # whether first-run setup is needed and the recommended local model
-voxtype info variants          # CPU/GPU detected, installed variants, and a ★ recommendation
-voxtype setup gpu --status     # active backend, every GPU, Vulkan runtime
-voxtype info engines --json    # engines compiled into this binary, local/cloud location, credential status
-voxtype info presets --json    # built-in Remote Whisper presets (groq, openai, together, mistral) and key status
-voxtype info models            # downloadable and installed models per engine
-voxtype keys status            # saved API keys and environment overrides across providers and presets
-voxtype config get --json      # current effective settings
-voxtype setup migrate --json   # upgrade offers for the current model (GGUF, Parakeet Ultra)
-voxtype doctor                 # every check voxtype knows, with a Fix: line under each problem
+voxtype setup first-run --json   # whether first-run setup is needed and recommended model
+voxtype doctor --json            # full health check with Fix: lines (exits 1 if broken)
+voxtype advise                   # Configuration Advisor: hardware & setting recommendations
+voxtype info accel               # detected CPU SIMD, Vulkan GPU(s), Hexagon NPU, active backend
+voxtype info engines --json      # engines, local/cloud location, credential status
+voxtype info presets --json      # built-in Remote Whisper presets (groq, openai, together, mistral)
+voxtype info models --json       # downloadable and installed models grouped by model family
+voxtype keys status              # saved API keys and env overrides across providers/presets
+voxtype config get --json        # current effective settings
+voxtype setup migrate --json     # 1.x ONNX/binary migration offers and cleanup status
 ```
 
-`voxtype doctor` marks each line `✓` (fine), `!` (degraded) or `✗` (broken),
-exits 1 when a check failed, and has `--json` for scripts. It only checks
-features the config turns on. `voxtype setup check` prints the same report
-under its old name and always exits 0.
-
-And the hardware Voxtype doesn't report:
+And the hardware Voxtype does not report:
 
 ```bash
 lscpu | grep -E '^(Model name|Core\(s\) per socket|Socket\(s\))'   # physical cores
-free -h                                                                # memory
-ls /sys/class/power_supply/ | grep -i '^BAT'                           # any output = laptop
+free -h                                                            # memory
+ls /sys/class/power_supply/ | grep -i '^BAT'                       # any output = laptop
 ```
 
-The `★` lines in `voxtype info variants` are Voxtype's own recommendation for
-this hardware. Start from them.
+Start from `voxtype doctor`, `voxtype advise`, and `voxtype info recommend --language <lang>`:
+they inspect the host CPU, GPU, memory, compositor, and current config directly.
 
-### Older installs are probably not optimal
+### Upgrading from Voxtype 1.x
 
 Upgrading Voxtype never rewrites the user's `config.toml`, by design, so an
-upgrade can't change how someone's dictation behaves. The catch is that a user
-who installed an older version keeps that version's settings. Better defaults,
-new engines, GPU paths and cleanup features reach new installs through the
-config template, not existing users. Someone who has used Voxtype for a year
-is probably missing things they would want.
+install from 1.x keeps old settings, retired ONNX models, or leftover 1.x
+multi-binary wrappers/shims.
 
-So don't treat the existing config as a set of deliberate choices to protect.
-Look for improvements and suggest them. Packages ship the current template at
-`/etc/voxtype/config.toml`, and comparing against it shows what an older
-config lacks:
-
-```bash
-voxtype --config /etc/voxtype/config.toml config get --json   # current template
-voxtype config get --json                                     # this user
-```
-
-Two keys in that file are not what `voxtype setup` writes for a new user, so
-don't read them as recommendations: it sets `output.paste_keys` to
-`shift+insert` (a new user config leaves the key out, which means `auto`, see
-step 6), and it leaves `meeting.enabled` off (a new user config turns it on).
-
-Most differences are personal choices: hotkey, engine, language, OSD style,
-output mode. Leave those alone unless the user wants to revisit them. What is
-worth raising:
-
-- **Settings the template now turns on**, such as `vad.enabled` (skips
-  transcribing silence and stops Whisper inventing text when the key is
-  pressed by accident), `text.filter_filler_words`, `text.format_numbers` and
-  `text.repair_sentence_breaks`. With `vad.enabled` on and no `vad.backend`
-  in the file, the backend is `auto`: the Whisper engine then wants the Silero
-  model (`voxtype setup vad`) and falls back to Energy VAD without it. The
-  template sets `vad.backend` to `energy`, which needs no model
-- **Meeting mode**, which stays off on an upgraded install until the user
-  turns it on (`voxtype config set meeting.enabled true`, then a restart).
-  Ask whether they record calls before suggesting it
-- **Model upgrade offers**: `voxtype setup migrate` lists them for the
-  configured model
-- **An OSD frontend pinned explicitly** (`gtk4` or `native`) when `auto`
-  would pick a better one: `voxtype setup osd --status` says so
-- **An ONNX engine or model** that has a Whisper or GGUF alternative, since
-  2.0 removes ONNX Runtime
-- **Settings tuned around an old bug or an old machine**, for example a
-  thread count from a previous CPU, or a short `audio.max_duration_secs`
-
-Present them as a short list: what each change does and why it helps. Apply
-only the ones the user picks. If `/etc/voxtype/config.toml` is missing (a
-manual or source install), compare against the recommendations in this skill
-instead.
+1. **Retired ONNX models and leftover 1.x shims:** Run `voxtype setup migrate --json`.
+   - `voxtype setup migrate --accept <offer>` downloads the 2.0 GGUF replacement,
+     verifies its SHA-256, updates `config.toml` (preserving `[dictation] source`
+     and profiles), and leaves old model files on disk until `--cleanup --yes`
+     after a confirmed transcription.
+   - `voxtype setup migrate --cleanup-binaries` removes user-writable 1.x wrapper
+     binaries and systemd drop-ins; add `--elevate` to remove unowned root-owned
+     1.x shims via one `pkexec` prompt.
+   - All standard 1.x Whisper ggml quantizations (`F32`, `F16`, `BF16`, `Q8_0`,
+     `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q2_K..Q6_K`, including aliases like
+     `base.en-q5_0` and `large-v3-turbo-q4_0`) load natively in 2.0 and do not
+     require migration.
+2. **Compare against current defaults:** Packages ship the current template at
+   `/etc/voxtype/config.toml`:
+   ```bash
+   voxtype --config /etc/voxtype/config.toml config get --json   # current template
+   voxtype config get --json                                     # this user
+   ```
+   Check `voxtype advise` first; it covers high-impact improvements including
+   paste mode, type delay, clipboard restoration, VAD silence trimming, on-demand
+   vs. streaming conflicts, Opus uploads for cloud engines, Cohere Clean Verbatim,
+   CTC punctuation/casing, and English disfluency cleanup. Present recommendations
+   as a short list and apply only what the user approves.
 
 ## 2. Ask
 
-Ask only what the output can't tell you:
+Ask only what the output cannot tell you:
 
 1. Which languages do you dictate in?
-2. On a laptop: is battery life or speed the priority?
-3. Do you want dictation to stay strictly on this machine, or are you open to
-   sending audio off-device? Off-device options fall into three groups:
-   - **Voxtype Cloud (Hosted free tier):** 160 minutes of audio a month, no
-     account or API key, audio transcribed and discarded.
-   - **Your own cloud account:** Deepgram, ElevenLabs, Soniox, AssemblyAI,
-     xAI, or a Remote Whisper preset (Groq, OpenAI, Together, Mistral) billed
-     to your own API key.
-   - **Self-hosted remote Whisper:** your own OpenAI-compatible or
-     `whisper-server` endpoint.
+2. On a laptop: is battery life (or 0 MB idle RAM) or instant response the priority?
+3. Do you want dictation strictly on this machine, or are you open to off-device
+   engines?
+   - **Voxtype Cloud:** Free / Early Tester tier (160 min/month, 60 min/day, no
+     account or API key; check `voxtype cloud plans`). Pro and Enterprise tiers
+     are listed as coming soon.
+   - **Your own cloud account:** Deepgram, ElevenLabs, Soniox, AssemblyAI, xAI,
+     or a Remote Whisper preset (Groq, OpenAI, Together, Mistral).
+   - **Self-hosted remote Whisper:** your own OpenAI-compatible or `whisper-server`
+     endpoint.
    (Default: local only.)
-4. Do you want words to appear while you are still speaking (streaming), or
-   only after you release the key?
-5. Where do you dictate most: terminals, chat apps or AI agents, editors,
-   remote desktop sessions? Is your keyboard layout something other than US?
-
-Questions 1 to 4 drive the hardware setup in steps 3 to 5. Question 5 drives
-the output settings in step 6, which come after the basics work.
+4. Do you want words to appear while speaking (streaming), after releasing the
+   key (daemon batch), or with zero idle RAM (`--oneshot` CLI)?
+5. Where do you dictate most (terminals, chat apps/AI agents, editors, KDE/GNOME/wlroots,
+   remote desktop)? Is your keyboard layout non-US?
 
 ## 3. Plan
 
-### Engine and model
+### Engine and model (VoxASR native GGUF & Whisper ggml)
 
-| Situation | Engine and model |
-|-----------|------------------|
-| English, or one of the 25 European languages Parakeet covers | Parakeet in GGUF format. If `voxtype setup migrate` offers `parakeet-ultra` or `format-gguf`, take it, since that is the supported path forward |
-| Any other language, or a mix that includes one | Whisper `large-v3-turbo` on a GPU, `small` on CPU only |
-| English only, CPU only, and responsiveness matters most | Whisper `base.en` or `small.en` |
-| Chinese, Japanese, Korean, Cantonese | Whisper `large-v3-turbo`, or the smaller and faster `SenseVoiceSmall-Q8_0.gguf` or a `Qwen3-ASR` GGUF model under the `gguf` engine, when `voxtype info models` lists them for this binary |
-| A language nothing else covers | Whisper first. A `Qwen3-ASR` GGUF model covers about 30 languages. Omnilingual covers the most, but it runs on ONNX Runtime (see below) |
-| Long recordings (meetings, files over a few minutes) | Parakeet. It splits long audio into windows. Whisper on very long files can get stuck repeating a sentence. Meetings use the dictation engine and model unless `voxtype meeting start --engine` or `--model` picks another for that meeting |
+Run `voxtype info recommend --language <lang>` to get a hardware-matched pick.
+All local models run in-process through `voxasr` without ONNX Runtime:
 
-If the user dictates in one language only and the plan uses a model that
-handles several and detects them automatically (Parakeet v3 or `parakeet-ultra`,
-Whisper with `language = "auto"`, SenseVoice, Dolphin, Omnilingual, Soniox),
-record that language for text cleanup:
-`voxtype config set text.language en`. It is not passed to the engine and does
-not change transcription. It tells cleanup that depends on the language what
-it is reading, which is what lets the English-only `text.lard_disfluency` stage
-run with such a model. Skip it for an English-only model (`base.en`,
-`parakeet-tdt-0.6b-v2`) or when the engine's own `language` is already set:
-both answer the question on their own. Leave it on `auto` for a user who
-switches languages.
+| Situation | Recommended model(s) |
+|-----------|----------------------|
+| English or 25 European languages (best all-around) | Parakeet GGUF: `parakeet-ultra-Q8_0.gguf`, `parakeet-tdt-0.6b-v3` (GGUF), or `parakeet-tdt-0.6b-v2` (English). Also NVIDIA `canary-1b-v2` (25 European languages + speech translation) |
+| High-accuracy multilingual (14 languages) with built-in Clean Verbatim | Cohere Transcribe 2.0 / 2.0 Nano GGUF (`[cohere] transcript_mode = "clean"` or `"verbatim"`) |
+| Chinese, Japanese, Korean, Cantonese | `SenseVoiceSmall-Q8_0.gguf`, `Qwen3-ASR` GGUF (~30 languages), `moonshine-base-ja-Q8_0.gguf`, `paraformer` GGUF, or `whisper` `large-v3-turbo` |
+| Broadest multilingual / rare languages | Whisper (`large-v3-turbo` on GPU, `small` on CPU), `omnilingual-300m-Q8_0.gguf`, `dolphin-base-Q8_0.gguf`, `voxtral-mini-3b`, or `kyutai-stt-1b` |
+| Russian specialist | `gigaam` v3/v4 GGUF |
+| CPU-only, minimal RAM, fastest English | `whisper` `base.en` / `small.en` (including `Q4_0`/`Q5_0`/`Q8_0`), `moonshine` GGUF, or `parakeet` GGUF |
+| Long recordings / meetings | Parakeet or Cohere GGUF (windowed long audio). Meetings inherit the dictation model unless `voxtype meeting start --engine` / `--model` overrides it |
 
-Voxtype 2.0 removes ONNX Runtime. Prefer Whisper and GGUF models (the `.gguf`
-names in `voxtype info models`) over the ONNX model directories for anything you
-set up now, so it keeps working after the upgrade. If an ONNX-only engine is the
-best fit for the user's language, say so and let them choose.
+If the user is unsure which installed model sounds best on their own mic and
+voice, offer **Guided Voice Calibration** (`voxtype setup calibrate`), which
+records short voice samples and benchmarks installed models locally.
 
 ### Acceleration
 
-| GPU | What to do |
-|-----|------------|
-| AMD, Intel, or NVIDIA, for Whisper | `sudo voxtype setup gpu --enable`, which selects the Vulkan build |
-| Any GPU, for a GGUF model | `voxtype config set <engine>.gguf_backend vulkan` (for example `parakeet.gguf_backend`). Only some installed variants ship a Vulkan-capable GGUF worker, so run `voxtype config validate-selection` afterwards and fall back to `auto` if it fails |
-| No GPU | Stay on CPU, set threads to the physical core count (below) |
-| Intel Core Ultra with an NPU | `voxtype setup npu --status`, then `--enable` if it reports a usable NPU |
-| Two GPUs (an iGPU plus a discrete card) | `voxtype setup gpu --status` explains how to choose the device |
+In 2.0, GPU acceleration is built into the single binary via `dlopen` Vulkan —
+never run `sudo voxtype setup gpu` or swap binaries:
+
+| Hardware | Configuration |
+|----------|---------------|
+| AMD, Intel, or NVIDIA GPU (Vulkan) | Automatic by default (`[inference] device = "auto"`). Pin with `voxtype config set inference.device vulkan` (or `vulkan:0` / `vulkan:1` on multi-GPU systems). Set `whisper.gpu_required true` to fail instead of falling back to CPU |
+| CPU only | `voxtype config set inference.device cpu` (or leave `auto`) and set threads to the physical core count |
+| Snapdragon X (ARM64 Linux) | Qualcomm Hexagon NPU is detected automatically (`/dev/fastrpc-cdsp`, `libcdsprpc.so`); `voxtype info accel` reports status |
+| Intel Core Ultra NPU (OpenVINO build) | `voxtype setup npu --status`, then `--enable` if available |
 
 ### CPU threads
 
 Set threads to the **physical** core count from `lscpu` (cores per socket times
-sockets), not the hyperthread count, for the engine in use:
+sockets), not the hyperthread count:
 
 ```bash
-voxtype config set whisper.threads 8      # or parakeet.threads, cohere.threads, gguf.threads
+voxtype config set inference.threads 8
 ```
 
-### Laptops and memory
+### Laptops, memory, and zero-daemon `--oneshot` mode
 
-On battery, or with little free RAM or VRAM, load the model only while
-transcribing. Each recording then starts a little later, but nothing sits in
-memory between dictations:
+Choose between three memory profiles:
+
+1. **Desktop / lowest latency (default):** Keep the model resident in the daemon
+   (`on_demand_loading = false`).
+2. **Daemon with low idle RAM:** Load the model only while transcribing:
+   ```bash
+   voxtype config set whisper.on_demand_loading true   # or parakeet/cohere/gguf
+   ```
+   On a laptop with a discrete GPU using Whisper, `whisper.gpu_isolation true`
+   runs inference in a short-lived subprocess so the dGPU can power down between
+   dictations.
+3. **Zero-daemon one-shot mode (0 MB idle RAM):** Skip the daemon altogether and
+   bind compositor hotkeys directly to:
+   ```bash
+   voxtype --oneshot record start
+   voxtype --oneshot record stop
+   # or single-key toggle:
+   voxtype --oneshot record toggle
+   voxtype --oneshot record cancel
+   voxtype --oneshot status
+   ```
+   (Alias: `voxtype dictate start|stop|toggle|cancel|status [--stdout | --exec CMD... | --output-mode ...]`).
+   `--oneshot` uses crash-safe `flock()` locking (`dictate.lock`) and spoken-order
+   delivery (`dictate.turn`), overlaps mic capture with model loading, benefits
+   from `voxasr`'s read-only `mmap` CPU panel cache (`VXPC0001`, ~2 ms cold CPU
+   load), and includes an adaptive quiet-mic speech gate (`-68 dBFS` to `-50 dBFS`)
+   with trailing-silence trimming so quiet mics work without ending hallucinations.
+
+For shell pipelines, `voxtype transcribe` accepts stdin (`-`) with WAV
+auto-detection or raw 16 kHz mono s16le PCM:
 
 ```bash
-voxtype config set whisper.on_demand_loading true   # or <engine>.on_demand_loading
+pw-record --raw --rate=16000 --channels=1 --format=s16 - | voxtype transcribe --raw --plain -
 ```
 
-This also applies to meetings. With the model kept loaded, a meeting starts on
-dictation's loaded model at once. With on-demand loading, each meeting loads
-its own copy when it starts, so its first lines arrive a little later.
-
-On a laptop with a discrete GPU using Whisper, also run
-`voxtype config set whisper.gpu_isolation true`. Transcription then runs in a
-subprocess that exits afterwards, so the discrete GPU can power down between
-dictations. It costs almost nothing in latency. On a desktop, leave both off for the fastest
-response.
+Add `--output` to route stdin transcripts through the configured `[output]`
+driver chain instead of stdout.
 
 ### Hotkey
 
-Compositor keybindings need no special permissions and are the recommended
-setup: bind a key to `voxtype record start` and its release to
-`voxtype record stop`, or one key to `voxtype record toggle`, then turn the
-built-in hotkey off with `voxtype config set hotkey.enabled false`. On
-Hyprland, Sway and River, `voxtype setup compositor <hyprland|sway|river>`
-adds the config that stops held modifier keys from interfering with typed
-text. Run it with `--help` first.
+Compositor keybindings need no special permissions and are the recommended setup:
+bind press to `voxtype record start` and release to `voxtype record stop` (or
+one key to `voxtype record toggle`), or use `voxtype --oneshot record ...` for
+zero-daemon operation, then set `voxtype config set hotkey.enabled false`. On
+Hyprland, Sway, and River, `voxtype setup compositor <hyprland|sway|river>`
+writes the modifier-safe bindings.
 
-The built-in evdev hotkey works everywhere but needs the user in the `input`
-group. If it is on and voxtype can't open a keyboard, a notification titled
-"Voxtype: built-in hotkey unavailable" says so once. For a user on compositor
-keybindings the fix is `hotkey.enabled false`, not the `input` group.
+The built-in evdev hotkey works everywhere (including mouse buttons and
+`min_hold_ms` tap filtering) but requires the user to be in the `input` group.
+
+### Packaging note (immutable distros)
+
+On Fedora Silverblue, Bazzite, and other atomic Linux desktops, Voxtype 2.0
+ships self-contained `x86_64` and `aarch64` AppImages (FUSE3 runtime, `.zsync`
+delta updates) with all companion binaries bundled. Arch preview users can track
+`voxtype-bin-rc` on AUR; Homebrew preview users can install
+`peteonrails/voxtype/voxtype-rc` (stable Homebrew is `peteonrails/voxtype/voxtype`).
 
 ## 4. Change
 
@@ -234,168 +225,124 @@ After the user approves the plan:
 2. **Keep Local and Cloud setups separate.** Voxtype stores both a Local setup
    (`dictation.local_engine`) and a Cloud setup (`dictation.cloud_engine`),
    while `dictation.source` (`local` or `cloud`) chooses which one plain
-   dictation uses. Editing one side does not switch to it until you change
-   `dictation.source`.
-   - **First run:** if `voxtype setup first-run --json` reports
-     `needs_choice: true`, either download the recommended local model with
-     `voxtype setup first-run --download` or set up a cloud provider and switch
-     `dictation.source` to `cloud`.
-   - **Local model:** download with `voxtype setup --download --model <name>`
-     (downloading does not select it), then select with
-     `voxtype config select-model <engine> <model>`. Add `--keep-source` when
-     preparing the Local side while `dictation.source` is `cloud` so you do not
-     flip the active source. Or accept a migrate offer with
-     `voxtype setup migrate --accept <offer>`, which downloads, verifies and
-     switches in one step.
-   - **Your own cloud provider or preset:** save the API key via stdin (never
-     on a command line or in `config.toml`) with `voxtype keys set <id>` where
-     `<id>` is an engine (`deepgram`, `elevenlabs`, `soniox`, `assemblyai`,
-     `xai`) or a Remote Whisper preset (`groq`, `openai`, `together`,
-     `mistral`, `custom`). Verify with `voxtype keys check <id>` or
-     `voxtype keys status`, and remove with `voxtype keys remove <id>`.
-   - **Voxtype Cloud (Hosted free tier):** run `voxtype cloud device-id` and
-     show the disclosure to the user first. Only after explicit confirmation,
-     run `voxtype cloud trial` (or `voxtype cloud trial --no-activate` to set
-     up the Cloud side without switching away from Local). Never run
+   dictation uses.
+   - **First run:** `voxtype setup first-run --language <lang> --download`
+     downloads and selects the recommended local model in one step.
+   - **Local model:** `voxtype setup --download --model <name>`, then
+     `voxtype config select-model <engine> <model>` (add `--keep-source` to
+     update the Local side without switching away from Cloud). Or accept a
+     migration offer with `voxtype setup migrate --accept <offer>`.
+   - **Your own cloud provider or preset:** save API keys via stdin (never on a
+     command line or in `config.toml`) with `voxtype keys set <id>` (`deepgram`,
+     `elevenlabs`, `soniox`, `assemblyai`, `xai`, `groq`, `openai`, `together`,
+     `mistral`, `custom`). Verify with `voxtype keys check <id>`.
+   - **Voxtype Cloud:** show `voxtype cloud device-id` and get explicit consent
+     before running `voxtype cloud trial` (or `--no-activate`). Never run
      `voxtype keys set voxtype-cloud`.
-   - **Profiles:** a profile under `[profiles.<name>]` can set `engine =
-     "local"`, `engine = "cloud"`, or a specific engine name so a second
-     shortcut uses the other setup without changing plain dictation.
-3. Apply the acceleration, threads and memory settings from the plan.
-4. Check the selection before restarting: `voxtype config validate-selection`
-5. Restart the daemon: `systemctl --user restart voxtype`
+   - **Profiles:** `[profiles.<name>]` can set `engine = "local"`, `engine = "cloud"`,
+     a specific engine/model/language, `vocabulary`, and `post_process_command`.
+3. Apply acceleration, threads, memory, and advisor suggestions (`voxtype advise apply <id>`).
+4. Validate before restarting: `voxtype config validate-selection`
+5. Restart the daemon (if running daemon mode): `systemctl --user restart voxtype`
 
 ## 5. Verify
 
-1. Ask the user to dictate one sentence. Acceleration can't be confirmed until
-   a model has loaded.
-2. Run `voxtype info accel`. It should report the backend you planned. For a
-   GGUF model that is the `<engine>.gguf_backend` the worker bound (for
-   example `vulkan`) and its device, not the binary variant.
-3. Run `voxtype status --format json --extended` to confirm the engine and model.
-4. If anything is off, run `voxtype doctor` again before reading logs. It
-   names the problem and the fix. Since 1.3.0 the daemon also shows a desktop
-   notification when the microphone, the model, the output tools, VAD, the
-   OSD, a post-process command or the GPU fails, and one grouped notification
-   at startup. Read those to the user: each says what to run.
-5. If the daemon fails to start, read `journalctl --user -u voxtype -n 50`. If
-   that prints nothing, the user journal has no entries for the daemon: use
-   `journalctl _SYSTEMD_USER_UNIT=voxtype.service -n 50`. To undo everything,
+1. Ask the user to dictate one sentence. Acceleration is verified after a model loads.
+2. Run `voxtype info accel` to confirm CPU SIMD / Vulkan / Hexagon selection.
+3. Run `voxtype status --format json --extended` to confirm active engine and model.
+4. Run `voxtype doctor` — every active check should be `✓`.
+5. If the daemon fails to start, read `journalctl --user -u voxtype -n 50` (or
+   `journalctl _SYSTEMD_USER_UNIT=voxtype.service -n 50`). To undo everything,
    restore `config.toml.bak` and restart.
 
-The log does not contain what the user said. A dictation is logged as
-`Transcribed 29 chars (whisper engine)`. To see the words when chasing a
-recognition problem, run the daemon with `-v` and tell the user that the log
-then holds every dictation until they turn it off again.
-
-Report what you changed, why each choice fits this machine, and the command to
-undo it.
+Report what changed, why each choice fits this machine, and how to undo it.
 
 ## 6. Beyond the basics
 
-Once dictation works and is fast, go through these with the user. Each one is
-optional. Explain the trade-off, recommend one, and let them choose. Every
-`output.*` setting needs a daemon restart to take effect.
+Each option below is optional. Explain the trade-off, recommend one, and let
+the user choose. Every `output.*` setting requires a daemon restart.
 
 ### How text reaches the cursor: type or paste
 
-`voxtype config get output.mode` shows the current mode.
+`voxtype config get output.mode` shows the active mode (`type`, `paste`,
+`clipboard`, `file`).
 
-| Mode | What it does | Good for | Costs |
-|------|--------------|----------|-------|
-| `type` | Simulates keystrokes, character by character | Apps that block pasting, keeping the clipboard untouched, CJK text through `wtype` | Slower for long text. Can produce wrong characters on non-US layouts unless the driver knows the layout |
-| `paste` | Copies to the clipboard, then sends the paste keystroke | Long dictations, non-US layouts (no layout mapping involved), apps where typing is slow | Overwrites the clipboard unless `output.restore_clipboard` is on. The paste keystroke has to match the app |
-| `clipboard` | Copies only, the user pastes | Anything where typing into the focused window is unwanted | One extra keystroke every time |
-| `file` | Appends or writes to `output.file_path` | Logging dictation somewhere instead of typing it | Nothing reaches the cursor |
-
-Settings that matter for each:
-
-- **Paste in terminals.** Many terminals don't paste on `ctrl+v`. With
-  `output.paste_keys` set to `auto` (the default when the key is absent),
+- **Paste in terminals:** With `output.paste_keys = "auto"` (default when unset),
   paste mode sends `ctrl+v` to GUI apps and `output.paste_keys_terminal`
-  (default `ctrl+shift+v`) to terminals on Hyprland, Sway and niri. On other
-  desktops `auto` sends `ctrl+v` everywhere, so a user who dictates into
-  terminals there needs `output.paste_keys` set to `ctrl+shift+v`, or to
-  `shift+insert` if their terminals paste the clipboard with it (Omarchy's
-  do. Stock Ghostty, Kitty, Alacritty, foot and WezTerm paste the primary
-  selection instead). A config that already sets `paste_keys` explicitly keeps
-  sending that keystroke everywhere. `voxtype config set output.paste_keys auto`
-  switches it to the per-window choice.
-- **Keep the clipboard.** `voxtype config set output.restore_clipboard true`
-  puts the previous clipboard back after pasting.
-- **Typing on a non-US layout.** Set the layout for the driver in use, for
-  example `voxtype config set output.dotool_xkb_layout de`. Without it, a German
-  layout gets `y` and `z` swapped. Paste mode avoids the problem entirely.
-- **Typing driver order.** `wtype` (wlroots compositors such as Hyprland and
-  Sway, best Unicode), `eitype` (GNOME, KDE), `dotool`, `ydotool`. The order is
-  `driver_order` under `[output]` in `config.toml`. For remote desktop clients
-  such as `xfreerdp`, put `ydotool` first, because `wtype`'s keycodes don't
-  match the remote session.
-- **Chat apps and AI agents.** `output.shift_enter_newlines true` types line
-  breaks as Shift+Enter so a multi-line dictation doesn't send early.
-  `output.auto_submit true` presses Return after the text, which is handy when
-  dictating prompts to an agent and risky everywhere else.
+  (default `ctrl+shift+v`) to terminals on Hyprland, Sway, and niri. Elsewhere,
+  set `output.paste_keys` to `ctrl+shift+v` or `shift+insert`.
+- **Keep the clipboard:** `voxtype config set output.restore_clipboard true`.
+- **Typing drivers and order (`output.driver_order`):**
+  - `wtype` (wlroots Wayland: Hyprland, Sway, River — best Unicode/CJK)
+  - `kwin-type` (opt-in KDE Plasma Wayland driver)
+  - `eitype` (GNOME, KDE via libei)
+  - `uinput` (opt-in clipboard-free Linux kernel driver)
+  - `fcitx5` (opt-in D-Bus input method, no keystrokes)
+  - `portal` (opt-in XDG Desktop Portal `RemoteDesktop`)
+  - `dotool` (Wayland/X11/TTY with XKB layout via `output.dotool_xkb_layout`)
+  - `ydotool` (Wayland/X11/TTY, good for remote desktop clients like `xfreerdp`)
+  - `xdotool` (opt-in X11)
+- **Chat apps and AI agents:** `output.shift_enter_newlines true` sends
+  Shift+Enter for newlines; `output.auto_submit true` presses Return (also
+  configurable per app).
+
+### Text cleanup, vocabulary, and learning
+
+Check built-in `[text]` and `[vocabulary]` features before reaching for an LLM
+post-process hook:
+
+- **Unified `[vocabulary]`:** Configure `terms = [...]` and/or `terms_file = "~/..."`
+  (JSON array, hot-reloaded automatically on mtime change, or `VOXTYPE_VOCABULARY`).
+  Feeds backend biasing plus post-hoc correction using Double Metaphone and
+  confusion-weighted phonetic 1–3 word span matching (fixing ASR splits like
+  `"oh mar key"` -> `"Omarchy"` and `"kuber netees"` -> `"Kubernetes"`).
+- **Disfluency cleanup (`text.lard_disfluency`):** Auto-detects three formats
+  under `text.lard_model_path` (or the default installed LARD model via
+  `voxtype setup lard`):
+  - `VXDFL001` (64 KB LARD, English-only, CC BY-SA 4.0)
+  - `DCL1` (pure-Rust int8 ELECTRA `cleanup.bin`, English-only, ~3.3 ms VNNI)
+  - `DCL2` (pure-Rust int8 multilingual `cleanup.bin`, 14 languages including CJK)
+- **Auto-English detection:** When `language = "auto"`, Voxtype combines
+  ASR-detected language with `is_english_text` so English ITN (`text.format_numbers`)
+  and `DCL1` cleanup run on English utterances without corrupting other languages.
+- **Built-in rules:** `text.filter_filler_words`, `text.collapse_restarts`,
+  `text.repair_sentence_breaks`, `text.format_numbers`, `text.punctuation_casing`
+  (native XLM-R GGUF for plain CTC models), `text.spoken_punctuation`,
+  `text.strip_model_punctuation`, and `text.replacements.<spoken> <written>`.
+- **Learn from edits:** `voxtype learn` diffs your edited dictation against the
+  last raw transcript and suggests `[text.replacements]` entries.
+
+### Meeting mode & neural diarization
+
+Meeting mode runs natively in-process via `voxasr`:
+
+- **Dual-channel capture + echo cancellation:** `[meeting.audio] source = "both"`
+  captures mic + PipeWire/PulseAudio loopback (`loopback_device = "auto"`) with
+  native GTCRN denoising.
+- **Diarization backends (`[meeting.diarization]`):**
+  - `backend = "simple"`: mic (`You`) vs. loopback (`Remote`), good for 1:1s.
+  - `backend = "hybrid"` (recommended): mic is `You`, remote track split by
+    ECAPA-TDNN clustering or a streaming neural diarizer.
+  - `remote = "sortformer"`: 4-speaker 80 ms streaming neural diarizer + ECAPA
+    slot identity + `CrowdPolicy` fallback at 5+ remote voices.
+  - `remote = "nemotron3"` (or `"nemotron3_diar"`): 8-speaker 10 ms NVIDIA
+    Nemotron-3-Diarization (`Nemotron-3-Diarization-Q8_0.gguf`) + ECAPA slot
+    identity + `CrowdPolicy` fallback at 9+ remote voices.
+- **Summarization (`[meeting.summary]`):** Supports local `ollama` or any
+  OpenAI-compatible endpoint (`backend = "openai"`, including local `llama-server`).
 
 ### The post-process command
 
-`output.post_process.command` is a shell command that receives every finished
-transcription on stdin. Whatever it prints on stdout is what gets typed. It is
-Voxtype's general-purpose hook, and it is worth explaining to the user even if
-they don't want it today, because it is usually the answer when they later ask
-for something Voxtype doesn't do on its own:
+`output.post_process.command` pipes every finished transcript through a shell
+command on stdin and types stdout (falling back to the original transcript on
+error, timeout, or empty output, with a desktop notification on failure).
+Raise `output.post_process.timeout_ms` (30000–60000) for local LLMs, use
+instruct/chat models rather than reasoning models, and remember that it also
+runs on meeting lines unless scoped to a `[profiles.<name>]`.
 
-- **Cleanup or rewriting with a local LLM**, for example
-  `ollama run llama3.2:1b 'Clean up this transcription. Output only the cleaned text:'`
-- **Translation** into another language before typing
-- **Domain vocabulary**: fixing medical, legal or product terms the model gets
-  wrong, with `sed` or a small script
-- **Logging or side effects**: saving a copy of everything dictated, or sending
-  it somewhere else as well (see history below)
+### Dictation history and safety buffers
 
-What to tell the user about it:
-
-- It adds latency. `sed` is instant, a local LLM takes seconds. Raise
-  `output.post_process.timeout_ms` for an LLM (30000 to 60000).
-- If the command fails, times out or prints nothing, the original
-  transcription is typed instead, so a broken command never loses dictation.
-- It does not run when streaming is enabled, unless
-  `[output] streaming_commit = "on_stop"`.
-- Use instruct or chat models, not reasoning models, which print their
-  thinking into the output.
-- A failing command is no longer silent: a notification names the failure
-  (not found, exit code, timeout, empty output) after the text is delivered.
-- It also runs on every line of a meeting transcript, so a slow command slows
-  meetings and a logging command logs calls.
-- `[profiles.<name>]` sections can hold different commands. With the built-in
-  hotkey a profile is chosen by holding a modifier. With compositor
-  keybindings, bind `voxtype record start --profile <name>`.
-  `docs/CONFIGURATION.md` covers profiles.
-- Check the built-in `[text]` options before reaching for an LLM:
-  `text.filter_filler_words`, `text.spoken_punctuation` and
-  `text.replacements.<spoken> <written>` handle the common cases with no latency.
-  For English, `text.lard_disfluency` removes fillers and false starts with a
-  small trained model: install it with `voxtype setup lard` (a 64 KB download,
-  licensed CC BY-SA 4.0), turn the key on and restart. It needs an explicit
-  English engine language, and `voxtype doctor` says when it is on but not
-  running.
-
-### Dictation history (on and off)
-
-Check the installed executable before choosing the built-in history or a legacy
-workaround. Inspect the exact `history.enabled` and `history.paused` keys in
-`voxtype config schema --json`, and check `voxtype history --help`. A mention of
-history in a description is not proof that those settings are supported.
-
-```bash
-voxtype config schema --json
-voxtype history --help
-```
-
-When those keys and the command exist, use the built-in feature and skip the
-legacy logger below. Ask before enabling it for an upgrading user: old configs
-stay off, while newly generated configs turn it on. Explain that the files
-contain dictated text, including failed and cancelled results, and are not
-encrypted by Voxtype.
+Built-in history is controlled without restarting the daemon:
 
 ```bash
 voxtype history enable --json
@@ -405,73 +352,14 @@ voxtype history resume --json
 voxtype history disable --json     # keeps existing files
 ```
 
-These changes apply without a manual restart, unless a daemon flag or environment
-override takes precedence. The files live under the XDG data directory, normally
-`~/.local/share/voxtype/history/YYYY-MM-DD.jsonl`, with older days compressed as
-`.jsonl.gz`. Retention is 30 days; `history.retention_days = 0` keeps everything.
-Common password managers are excluded by `history.exclude_apps`. Focus detection
-supports Hyprland, Sway/i3 and niri; on other desktops or a failed lookup the app
-is unknown and exclusions cannot apply. Pause instead of trusting exclusions in
-those cases. Window titles require explicit `history.record_window_title = true`.
+Entries live under `~/.local/share/voxtype/history/YYYY-MM-DD.jsonl` (older days
+`.jsonl.gz`), 30-day default retention (`history.retention_days = 0` keeps all),
+with automatic password-manager exclusions (`history.exclude_apps` on Hyprland,
+Sway/i3, and niri). Separate safety buffers (`audio.keep_failed_recordings` and
+`output.keep_undelivered_text`, both on by default) save failed audio and
+undelivered text under `~/.local/state/voxtype/`.
 
-Two things voxtype keeps on its own are not history, and both are on by
-default since 1.3.0:
+### Keeping this skill current
 
-- `audio.keep_failed_recordings`: when a transcription fails, the recording is
-  saved to `~/.local/state/voxtype/failed-audio/` (the 20 newest, readable only
-  by the user) so `voxtype transcribe <file>` can retry it.
-- `output.keep_undelivered_text`: text that could be neither typed nor copied
-  is saved to `~/.local/state/voxtype/undelivered/` (the 200 newest).
-
-A user who wants nothing written to disk turns both off with
-`voxtype config set audio.keep_failed_recordings false` and
-`voxtype config set output.keep_undelivered_text false`. Files saved earlier
-stay until they are deleted.
-
-Only for an older executable without the built-in history command, the
-post-process logger below is a legacy workaround. It does not honor history
-pause or app exclusions and does not capture failed or cancelled dictations.
-Ask first and explain that its separate log contains dictated text, including
-anything sensitive. The command also runs on meeting transcripts, so with
-meeting mode in use the log gets every line of every recorded call, including
-what other people said. Do not combine it with built-in history. Remove the legacy
-post-process hook when upgrading, preserving any unrelated cleanup command;
-enabling or pausing built-in history cannot control this separate logger.
-
-To turn it on, install this script as `~/.local/bin/voxtype-history`:
-
-```sh
-#!/bin/sh
-# Voxtype post-process command: log each transcription, pass it through unchanged.
-umask 077
-log="${VOXTYPE_HISTORY_FILE:-$HOME/.local/share/voxtype/history.tsv}"
-mkdir -p "$(dirname "$log")"
-text=$(cat)
-printf '%s\t%s\n' "$(date -Iseconds)" "$(printf '%s' "$text" | tr '\t\n' '  ')" >> "$log"
-printf '%s' "$text"
-```
-
-Then:
-
-```bash
-chmod +x ~/.local/bin/voxtype-history
-voxtype config get output.post_process.command      # check for an existing command first
-voxtype config set output.post_process.command "$HOME/.local/bin/voxtype-history"
-systemctl --user restart voxtype
-```
-
-If a post-process command already exists, keep it and chain the logger after
-it, for example `sed 's/uh, //g' | ~/.local/bin/voxtype-history`, so the log
-records the text as typed.
-
-Each line of `~/.local/share/voxtype/history.tsv` is a timestamp, a tab and
-one dictation. The file is readable only by the user.
-
-To turn it off, remove the command, or put back the user's previous command:
-
-```bash
-voxtype config unset output.post_process.command
-systemctl --user restart voxtype
-```
-
-Turning it off keeps the existing log. Delete `history.tsv` only if the user asks.
+Re-run `voxtype setup skill` after upgrading Voxtype to sync the installed agent
+skill with the running version.

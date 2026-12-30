@@ -6,14 +6,14 @@ All GGUF choices use preexisting real model files, with no model transfer.
 import json, os, pathlib, subprocess, tempfile, tomllib
 assert os.environ.get('RC2_DESKTOP_ISOLATED') == '1'
 assert pathlib.Path('/proc/1/comm').read_text().strip() == 'bwrap'
-binary = '/bundle/voxtype-vulkan'
+binary = os.environ.get('VOXTYPE_BIN', '/bundle/voxtype')
 results=[]
 with tempfile.TemporaryDirectory(dir='/evidence') as temp:
     root = pathlib.Path(temp)
     config = root / 'config.toml'
     original = '# selection transaction\nengine = "parakeet"\n[parakeet]\nmodel = "/models/parakeet-ultra-F16.gguf" # preserve\n[gguf]\nlanguage = "de" # hint\ngguf_backend = "vulkan"\n'
     config.write_text(original)
-    env = dict(os.environ, XDG_DATA_HOME=str(root/'data'), VOXTYPE_GGUF_WORKER='/bundle/voxtype-gguf-worker-vulkan')
+    env = dict(os.environ, XDG_DATA_HOME=str(root/'data'))
     def select(engine, model, *extra, success=True):
         before=config.read_bytes()
         p = subprocess.run([binary, '--config', str(config), 'config', 'select-model', engine, str(model), *extra], env=env, cwd=root, capture_output=True, text=True)
@@ -34,9 +34,6 @@ with tempfile.TemporaryDirectory(dir='/evidence') as temp:
     select('cohere', '/models/parakeet-ultra-Q4_K_M.gguf', success=False)
     select('parakeet', 'parakeet-tdt-0.6b-v2', success=False)
     select('gguf','/models/Qwen3-ASR-0.6B-Q8_0.gguf','--language','invalid-language',success=False)
-    env['VOXTYPE_GGUF_WORKER']='/missing-worker'
-    select('gguf','/models/Qwen3-ASR-0.6B-Q8_0.gguf',success=False)
-    env['VOXTYPE_GGUF_WORKER']='/bundle/voxtype-gguf-worker-vulkan'
     custom=root/'custom.gguf';custom.symlink_to('/models/Qwen3-ASR-0.6B-Q8_0.gguf')
     select('gguf',custom)
     select('gguf','./'+custom.name)
