@@ -531,7 +531,7 @@ impl RecordAction {
             RecordAction::Stop {
                 no_post_process, ..
             } => (*no_post_process).then_some(false),
-            RecordAction::Cancel => None,
+            RecordAction::Cancel | RecordAction::Recover { .. } => None,
         }
     }
 }
