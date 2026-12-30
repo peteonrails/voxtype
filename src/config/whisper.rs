@@ -144,14 +144,20 @@ pub struct WhisperConfig {
     #[serde(default = "default_context_window_optimization")]
     pub context_window_optimization: bool,
 
-    // --- Eager processing settings ---
-    /// Enable eager input processing (transcribe chunks while recording continues)
-    /// When enabled, audio is split into chunks and transcribed in parallel with
-    /// continued recording. This reduces perceived latency on slower machines.
+    // --- Eager processing settings (deprecated fallbacks for [eager]) ---
+    /// DEPRECATED: use the shared `[eager] enabled` instead. Kept as a
+    /// backwards-compatible fallback when `config.toml` has no `[eager]`
+    /// section — see `EagerConfig::resolve`.
+    ///
+    /// Enable eager input processing (transcribe chunks while recording continues).
     #[serde(default)]
     pub eager_processing: bool,
 
-    /// Duration of each audio chunk in seconds for eager processing
+    /// DEPRECATED: use the shared `[eager] chunk_secs` instead. Kept as a
+    /// backwards-compatible fallback when `config.toml` has no `[eager]`
+    /// section — see `EagerConfig::resolve`.
+    ///
+    /// Duration of each audio chunk in seconds for eager processing.
     #[serde(default = "default_eager_chunk_secs")]
     pub eager_chunk_secs: f32,
 

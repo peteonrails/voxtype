@@ -2762,8 +2762,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "eager_processing",
         KeyType::Bool,
         "Advanced",
-        "Transcribe while recording",
-        "Transcribe overlapping chunks while you are still speaking to cut perceived latency.",
+        "Transcribe while recording (legacy)",
+        "Deprecated alias for eager.enabled. Transcribe chunks while you are still speaking to cut perceived latency.",
     )
     .for_engine("whisper"),
     spec(
@@ -3087,8 +3087,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "eager_chunk_secs",
         KeyType::Float { min: 1.0, max: 60.0 },
         "Advanced",
-        "Eager chunk length",
-        "Nominal seconds per chunk when eager_processing is on; cuts land on the nearest pause.",
+        "Eager chunk length (legacy)",
+        "Deprecated alias for eager.chunk_secs. Nominal seconds per chunk when eager processing is on.",
     ),
     spec(
         "whisper.streaming",
@@ -3293,6 +3293,24 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Advanced",
         "Streaming stop timeout",
         "Seconds to wait after stopping the microphone before recovering a streaming dictation.",
+    ),
+    spec(
+        "eager.enabled",
+        "eager",
+        "enabled",
+        KeyType::Bool,
+        "Advanced",
+        "Transcribe while recording",
+        "Split audio at quiet boundaries and transcribe chunks while you are still speaking to cut perceived latency across any batch engine.",
+    ),
+    spec(
+        "eager.chunk_secs",
+        "eager",
+        "chunk_secs",
+        KeyType::Float { min: 1.0, max: 60.0 },
+        "Advanced",
+        "Eager chunk length",
+        "Nominal seconds per chunk when eager processing is on; cuts land on the nearest pause.",
     ),
     spec(
         "meeting.chunk_duration_secs",
@@ -5093,6 +5111,8 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "streaming_recovery.stop_timeout_secs" => {
             json!(cfg.streaming_recovery.unwrap_or_default().stop_timeout_secs)
         }
+        "eager.enabled" => json!(cfg.effective_eager_quiet().enabled),
+        "eager.chunk_secs" => f32_json(cfg.effective_eager_quiet().chunk_secs),
         "meeting.chunk_duration_secs" => json!(cfg.meeting.chunk_duration_secs),
         "meeting.max_duration_mins" => json!(cfg.meeting.max_duration_mins),
         "meeting.retain_audio" => json!(cfg.meeting.retain_audio),
@@ -6555,7 +6575,7 @@ mod tests {
         .map(|t| format!("[{t}]\nmodel = \"m\"\n"))
         .collect();
         src.push_str(
-            "[elevenlabs]\n[streaming]\n[streaming_recovery]\n[output.post_process]\ncommand = \"cat\"\n\
+            "[elevenlabs]\n[streaming]\n[streaming_recovery]\n[eager]\n[output.post_process]\ncommand = \"cat\"\n\
              [inference]\ndevice = \"cpu\"\nthreads = 1\ngpu_release = \"idle\"\n",
         );
         let cfg: Config = toml::from_str(&src).expect("materialized config parses");
@@ -6623,5 +6643,26 @@ mod tests {
         cfg.audio.pre_roll_ms = 400;
         assert_eq!(resolve("audio.warm_mic_secs", &cfg), Some(json!(45)));
         assert_eq!(resolve("audio.pre_roll_ms", &cfg), Some(json!(400)));
+    }
+
+    #[test]
+    fn eager_schema_keys_round_trip_and_fall_back_to_whisper() {
+        let mut legacy = Config::default();
+        legacy.whisper.eager_processing = true;
+        legacy.whisper.eager_chunk_secs = 3.5;
+        assert_eq!(resolve("eager.enabled", &legacy), Some(json!(true)));
+        assert_eq!(resolve("eager.chunk_secs", &legacy), Some(json!(3.5)));
+
+        let (_dir, path) = temp_config();
+        let written = crate::config_set::set_key(path.clone(), "eager.enabled", "true").unwrap();
+        assert_eq!(written.value.to_json(), json!(true));
+        let written_secs =
+            crate::config_set::set_key(path.clone(), "eager.chunk_secs", "4.5").unwrap();
+        assert_eq!(written_secs.value.to_json(), json!(4.5));
+
+        let contents = std::fs::read_to_string(&path).unwrap();
+        let reloaded = crate::config::parse::parse_config_with_defaults(&contents).unwrap();
+        assert_eq!(resolve("eager.enabled", &reloaded), Some(json!(true)));
+        assert_eq!(resolve("eager.chunk_secs", &reloaded), Some(json!(4.5)));
     }
 }

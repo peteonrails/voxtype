@@ -2679,7 +2679,7 @@ impl Daemon {
     fn should_use_streaming_vad(&self) -> bool {
         self.config.vad.enabled
             && self.config.vad.streaming_check
-            && !self.config.whisper.eager_processing
+            && !self.config.eager_enabled()
             && self.vad.is_some()
     }
 
@@ -3337,31 +3337,53 @@ impl Daemon {
             self.start_transcription_task(state, audio_capture, model_override)
                 .await;
         } else if state.is_eager_recording() {
-            // Handle eager recording stop via external trigger - extract model_override first
-            let model_override = match &*state {
-                State::EagerRecording { model_override, .. } => model_override.clone(),
-                _ => None,
-            };
+            self.stop_eager_recording(state, audio_capture, eager_transcriber, None)
+                .await;
+        }
+    }
 
-            let duration = state.recording_duration().unwrap_or_default();
+    /// Stop an active eager recording, drain remaining samples, transcribe any
+    /// tail, and deliver or clean up. Shared by push-to-talk release, toggle
+    /// stop, external trigger / silence stop, and the max-duration cap so
+    /// `eager_transcriber`, `active_transcriber`, and error teardown cannot
+    /// drift across paths (#1203).
+    async fn stop_eager_recording(
+        &mut self,
+        state: &mut State,
+        audio_capture: &mut Option<Box<dyn AudioCapture>>,
+        eager_transcriber: &mut Option<Arc<dyn Transcriber>>,
+        capped_at: Option<Duration>,
+    ) {
+        let model_override = match &*state {
+            State::EagerRecording { model_override, .. } => model_override.clone(),
+            _ => return,
+        };
+
+        let duration = state.recording_duration().unwrap_or_default();
+        if capped_at.is_none() {
             tracing::info!("Eager recording stopped ({:.1}s)", duration.as_secs_f32());
+        }
 
-            // Stop audio capture and get remaining samples
-            self.current_take_pre_roll_samples = 0;
-            if let Some(capture) = audio_capture.take() {
-                if let Ok(final_samples) = self.finish_capture(capture, true).await {
-                    if let State::EagerRecording {
-                        accumulated_audio, ..
-                    } = state
-                    {
-                        accumulated_audio.extend(final_samples);
-                    }
+        // Take the cached chunk transcriber up front so every exit path (error,
+        // empty, or normal output) leaves `*eager_transcriber` cleared.
+        let cached_transcriber = eager_transcriber.take();
+
+        // Stop audio capture (or park warm) and get remaining samples
+        self.current_take_pre_roll_samples = 0;
+        if let Some(capture) = audio_capture.take() {
+            if let Ok(final_samples) = self.finish_capture(capture, true).await {
+                if let State::EagerRecording {
+                    accumulated_audio, ..
+                } = state
+                {
+                    accumulated_audio.extend(final_samples);
                 }
             }
-            self.restore_recording_media();
+        }
+        self.restore_recording_media();
 
+        if capped_at.is_none() {
             self.play_feedback(SoundEvent::RecordingStop);
-
             end_recording_notification(
                 "Recording Stopped",
                 "Transcribing...",
@@ -3369,34 +3391,42 @@ impl Daemon {
                 self.config.engine,
             )
             .await;
+        }
 
-            let transcriber = if let Some(selected) = eager_transcriber.as_ref() {
-                selected.clone()
-            } else {
-                match self
-                    .get_transcriber_for_recording(model_override.as_deref())
-                    .await
-                {
-                    Ok(t) => t,
-                    Err(()) => {
-                        *state = State::Idle;
-                        self.update_state("idle");
-                        return;
+        let transcriber = if let Some(selected) = cached_transcriber {
+            selected
+        } else {
+            match self
+                .get_transcriber_for_recording(model_override.as_deref())
+                .await
+            {
+                Ok(t) => t,
+                Err(()) => {
+                    for (_, task) in self.eager_chunk_tasks.drain(..) {
+                        task.abort();
                     }
+                    self.active_transcriber = None;
+                    self.reset_to_idle(state, output::PostOutputOutcome::Error)
+                        .await;
+                    return;
                 }
-            };
-
-            self.update_state("transcribing");
-
-            if let Some(text) = self.finish_eager_recording(state, transcriber).await {
-                *state = State::Transcribing { audio: Vec::new() };
-                self.handle_transcription_result(state, Ok(Ok(text))).await;
-            } else {
-                tracing::debug!("Eager recording produced empty result");
-                self.active_transcriber = None;
-                self.finish_empty_eager_recording(state).await;
             }
-            *eager_transcriber = None;
+        };
+
+        self.update_state("transcribing");
+        if let Some(max_duration) = capped_at {
+            self.notify_recording_capped(max_duration).await;
+        }
+
+        if let Some(text) = self.finish_eager_recording(state, transcriber).await {
+            *state = State::Transcribing { audio: Vec::new() };
+            self.handle_transcription_result(state, Ok(Ok(text))).await;
+        } else {
+            tracing::debug!(
+                "Eager recording{} produced empty result",
+                if capped_at.is_some() { " timeout" } else { "" }
+            );
+            self.finish_empty_eager_recording(state).await;
         }
     }
 
@@ -6148,17 +6178,18 @@ impl Daemon {
             && override_resolves
             && selected.is_none()
             && self.config.on_demand_loading()
-            && self.dispatch_engine() != crate::config::TranscriptionEngine::Whisper
         {
             // Chunks wait until the background load started at recording start
-            // has finished; the poll retries (#1217).
+            // has finished; the poll retries (#1217, #1203). Works for every
+            // engine (Whisper, Cohere, Parakeet, GGUF, …).
             selected = self.ready_on_demand_model(model_override).await;
         }
         if !separate_override
             && selected.is_none()
-            && self.config.engine == crate::config::TranscriptionEngine::Whisper
+            && !self.config.on_demand_loading()
+            && self.dispatch_engine() == crate::config::TranscriptionEngine::Whisper
         {
-            // Whisper engine: get from model manager
+            // Resident Whisper engine: get from model manager
             if let Some(ref mut mm) = self.model_manager {
                 match mm.get_prepared_transcriber(model_override) {
                     Ok(t) => {
@@ -7977,7 +8008,7 @@ impl Daemon {
         tasks_in_flight: &mut usize,
         transcriber: &Arc<dyn Transcriber>,
     ) -> usize {
-        let eager_config = EagerConfig::from_whisper_config(&self.config.whisper);
+        let eager_config = EagerConfig::from_config(&self.config);
         let boundaries = eager::chunk_boundaries(accumulated_audio, &eager_config);
 
         let mut spawned = 0;
@@ -8124,7 +8155,7 @@ impl Daemon {
         // Transcribe the tail (audio after last complete chunk). Chunk
         // boundaries depend only on the audio before them, so recomputing
         // them over the final audio reproduces the bounds of every chunk sent.
-        let eager_config = EagerConfig::from_whisper_config(&self.config.whisper);
+        let eager_config = EagerConfig::from_config(&self.config);
         let boundaries = eager::chunk_boundaries(&accumulated_audio, &eager_config);
         let chunks_sent = chunk_results
             .iter()
@@ -10398,8 +10429,8 @@ impl Daemon {
                                             tracing::debug!("Audio capture started successfully");
                                             audio_capture = Some(capture);
 
-                                            // Use EagerRecording state if eager_processing is enabled
-                                            if self.config.whisper.eager_processing {
+                                            // Use EagerRecording state if eager processing is enabled
+                                            if self.config.eager_enabled() {
                                                 tracing::info!("Using eager input processing");
                                                 state = State::EagerRecording {
                                                     started_at: std::time::Instant::now(),
@@ -10475,55 +10506,13 @@ impl Daemon {
                                     model_override,
                                 ).await;
                             } else if state.is_eager_recording() {
-                                // Handle eager recording stop - extract model_override first
-                                let model_override = match &state {
-                                    State::EagerRecording { model_override, .. } => model_override.clone(),
-                                    _ => None,
-                                };
-
-                                let duration = state.recording_duration().unwrap_or_default();
-                                tracing::info!("Eager recording stopped ({:.1}s)", duration.as_secs_f32());
-
-                                // Stop audio capture and get remaining samples
-                                self.current_take_pre_roll_samples = 0;
-                                if let Some(capture) = audio_capture.take() {
-                                    if let Ok(final_samples) = self.finish_capture(capture, true).await {
-                                        // Add final samples to accumulated audio
-                                        if let State::EagerRecording { accumulated_audio, .. } = &mut state {
-                                            accumulated_audio.extend(final_samples);
-                                        }
-                                    }
-                                }
-                                self.restore_recording_media();
-
-                                self.play_feedback(SoundEvent::RecordingStop);
-
-                                end_recording_notification("Recording Stopped", "Transcribing...", &self.config.output.notification, self.config.engine).await;
-
-                                let transcriber = if let Some(selected) = eager_transcriber.as_ref() {
-                                    selected.clone()
-                                } else {
-                                    match self.get_transcriber_for_recording(model_override.as_deref()).await {
-                                        Ok(t) => t,
-                                        Err(()) => {
-                                            state = State::Idle;
-                                            self.update_state("idle");
-                                            continue;
-                                        }
-                                    }
-                                };
-
-                                self.update_state("transcribing");
-
-                                if let Some(text) = self.finish_eager_recording(&mut state, transcriber).await {
-                                    // Move to outputting state and handle via transcription result flow
-                                    state = State::Transcribing { audio: Vec::new() };
-                                    self.handle_transcription_result(&mut state, Ok(Ok(text))).await;
-                                } else {
-                                    tracing::debug!("Eager recording produced empty result");
-                                    self.finish_empty_eager_recording(&mut state).await;
-                                }
-                                eager_transcriber = None;
+                                self.stop_eager_recording(
+                                    &mut state,
+                                    &mut audio_capture,
+                                    &mut eager_transcriber,
+                                    None,
+                                )
+                                .await;
                             }
                         }
 
@@ -10571,8 +10560,8 @@ impl Daemon {
                                         Ok(capture) => {
                                             audio_capture = Some(capture);
 
-                                            // Use EagerRecording state if eager_processing is enabled
-                                            if self.config.whisper.eager_processing {
+                                            // Use EagerRecording state if eager processing is enabled
+                                            if self.config.eager_enabled() {
                                                 tracing::info!("Using eager input processing");
                                                 state = State::EagerRecording {
                                                     started_at: std::time::Instant::now(),
@@ -10636,53 +10625,13 @@ impl Daemon {
                                     model_override,
                                 ).await;
                             } else if state.is_eager_recording() {
-                                // Handle eager recording stop in toggle mode - extract model_override first
-                                let model_override = match &state {
-                                    State::EagerRecording { model_override, .. } => model_override.clone(),
-                                    _ => None,
-                                };
-
-                                let duration = state.recording_duration().unwrap_or_default();
-                                tracing::info!("Eager recording stopped ({:.1}s)", duration.as_secs_f32());
-
-                                // Stop audio capture and get remaining samples
-                                self.current_take_pre_roll_samples = 0;
-                                if let Some(capture) = audio_capture.take() {
-                                    if let Ok(final_samples) = self.finish_capture(capture, true).await {
-                                        if let State::EagerRecording { accumulated_audio, .. } = &mut state {
-                                            accumulated_audio.extend(final_samples);
-                                        }
-                                    }
-                                }
-                                self.restore_recording_media();
-
-                                self.play_feedback(SoundEvent::RecordingStop);
-
-                                end_recording_notification("Recording Stopped", "Transcribing...", &self.config.output.notification, self.config.engine).await;
-
-                                let transcriber = if let Some(selected) = eager_transcriber.as_ref() {
-                                    selected.clone()
-                                } else {
-                                    match self.get_transcriber_for_recording(model_override.as_deref()).await {
-                                        Ok(t) => t,
-                                        Err(()) => {
-                                            state = State::Idle;
-                                            self.update_state("idle");
-                                            continue;
-                                        }
-                                    }
-                                };
-
-                                self.update_state("transcribing");
-
-                                if let Some(text) = self.finish_eager_recording(&mut state, transcriber).await {
-                                    state = State::Transcribing { audio: Vec::new() };
-                                    self.handle_transcription_result(&mut state, Ok(Ok(text))).await;
-                                } else {
-                                    tracing::debug!("Eager recording produced empty result");
-                                    self.finish_empty_eager_recording(&mut state).await;
-                                }
-                                eager_transcriber = None;
+                                self.stop_eager_recording(
+                                    &mut state,
+                                    &mut audio_capture,
+                                    &mut eager_transcriber,
+                                    None,
+                                )
+                                .await;
                             }
                         }
 
@@ -10878,57 +10827,13 @@ impl Daemon {
                             };
 
                             if state.is_eager_recording() {
-                                self.current_take_pre_roll_samples = 0;
-                                if let Some(capture) = audio_capture.take() {
-                                    if let Ok(final_samples) =
-                                        self.finish_capture(capture, true).await
-                                    {
-                                        if let State::EagerRecording {
-                                            accumulated_audio, ..
-                                        } = &mut state
-                                        {
-                                            accumulated_audio.extend(final_samples);
-                                        }
-                                    }
-                                }
-                                self.restore_recording_media();
-
-                                let transcriber = if let Some(selected) = eager_transcriber.as_ref()
-                                {
-                                    selected.clone()
-                                } else {
-                                    match self
-                                        .get_transcriber_for_recording(model_override.as_deref())
-                                        .await
-                                    {
-                                        Ok(transcriber) => transcriber,
-                                        Err(()) => {
-                                            self.reset_to_idle(
-                                                &mut state,
-                                                output::PostOutputOutcome::Error,
-                                            )
-                                            .await;
-                                            continue;
-                                        }
-                                    }
-                                };
-
-                                self.update_state("transcribing");
-                                self.notify_recording_capped(max_duration).await;
-
-                                if let Some(text) =
-                                    self.finish_eager_recording(&mut state, transcriber).await
-                                {
-                                    state = State::Transcribing { audio: Vec::new() };
-                                    self.handle_transcription_result(&mut state, Ok(Ok(text)))
-                                        .await;
-                                } else {
-                                    tracing::debug!(
-                                        "Eager recording timeout produced empty result"
-                                    );
-                                    self.finish_empty_eager_recording(&mut state).await;
-                                }
-                                eager_transcriber = None;
+                                self.stop_eager_recording(
+                                    &mut state,
+                                    &mut audio_capture,
+                                    &mut eager_transcriber,
+                                    Some(max_duration),
+                                )
+                                .await;
                             } else {
                                 for (_, task) in self.eager_chunk_tasks.drain(..) {
                                     task.abort();
@@ -11018,8 +10923,8 @@ impl Daemon {
                                 Ok(capture) => {
                                     audio_capture = Some(capture);
 
-                                    // Use EagerRecording state if eager_processing is enabled
-                                    if self.config.whisper.eager_processing {
+                                    // Use EagerRecording state if eager processing is enabled
+                                    if self.config.eager_enabled() {
                                         tracing::info!("Using eager input processing");
                                         state = State::EagerRecording {
                                             started_at: std::time::Instant::now(),
@@ -17096,6 +17001,108 @@ mod tests {
             &daemon.model_load_error,
             Some(crate::error::TranscribeError::InitFailed(msg)) if msg.contains("panicked")
         ));
+    }
+
+    /// `[eager] enabled = true` with `on_demand_loading = true` picks up the
+    /// background-loaded model for both non-Whisper engines (Cohere, Parakeet,
+    /// GGUF) and Whisper (#1203).
+    #[tokio::test]
+    async fn select_eager_transcriber_picks_up_on_demand_model_for_cohere_and_whisper() {
+        for engine in [
+            crate::config::TranscriptionEngine::Cohere,
+            crate::config::TranscriptionEngine::Parakeet,
+            crate::config::TranscriptionEngine::Whisper,
+        ] {
+            let mut config = Config {
+                engine,
+                eager: Some(crate::config::EagerConfig {
+                    enabled: true,
+                    chunk_secs: 3.0,
+                }),
+                ..Config::default()
+            };
+            match engine {
+                crate::config::TranscriptionEngine::Cohere => {
+                    config.cohere = Some(crate::config::CohereConfig {
+                        on_demand_loading: true,
+                        ..Default::default()
+                    });
+                }
+                crate::config::TranscriptionEngine::Parakeet => {
+                    config.parakeet = Some(crate::config::ParakeetConfig {
+                        on_demand_loading: true,
+                        ..Default::default()
+                    });
+                }
+                crate::config::TranscriptionEngine::Whisper => {
+                    config.whisper.on_demand_loading = true;
+                }
+                _ => unreachable!(),
+            }
+            assert!(config.eager_enabled());
+            assert!(config.on_demand_loading());
+
+            let mut daemon = Daemon::new(config, None);
+            daemon.model_load_task = Some(tokio::task::spawn_blocking(|| {
+                Ok(Arc::new(FixedTranscriber("eager-ok")) as Arc<dyn Transcriber>)
+            }));
+            wait_until_model_load_finished(&daemon).await;
+
+            let selected = daemon
+                .select_eager_transcriber(None)
+                .await
+                .unwrap_or_else(|| panic!("{engine:?} should pick up on-demand eager model"));
+            assert_eq!(selected.transcribe(&[]).unwrap(), "eager-ok");
+            assert!(daemon.model_load_task.is_none());
+        }
+    }
+
+    /// Unified `stop_eager_recording` clears `active_transcriber`, aborts
+    /// stale chunk tasks, and resets state to Idle when loading fails (#1203).
+    #[tokio::test]
+    async fn stop_eager_recording_cleans_up_state_and_transcribers_on_error() {
+        let mut daemon = on_demand_parakeet_daemon();
+        daemon.config.eager = Some(crate::config::EagerConfig {
+            enabled: true,
+            chunk_secs: 5.0,
+        });
+        daemon.model_load_error = Some(crate::error::TranscribeError::InitFailed(
+            "simulated failure".into(),
+        ));
+        daemon.active_transcriber = Some(Arc::new(FixedTranscriber("stale")));
+        daemon.eager_chunk_tasks.push((
+            0,
+            tokio::task::spawn_blocking(|| {
+                std::thread::sleep(Duration::from_secs(10));
+                Ok(String::new())
+            }),
+        ));
+
+        let mut state = State::EagerRecording {
+            started_at: std::time::Instant::now(),
+            model_override: None,
+            accumulated_audio: Vec::new(),
+            chunks_sent: 0,
+            chunk_results: Vec::new(),
+            tasks_in_flight: 1,
+        };
+        let mut audio_capture: Option<Box<dyn AudioCapture>> = None;
+        let mut eager_transcriber: Option<Arc<dyn Transcriber>> = None;
+
+        daemon
+            .stop_eager_recording(&mut state, &mut audio_capture, &mut eager_transcriber, None)
+            .await;
+
+        assert!(state.is_idle(), "error stop must reset state to idle");
+        assert!(
+            daemon.active_transcriber.is_none(),
+            "error stop must release active_transcriber"
+        );
+        assert!(
+            daemon.eager_chunk_tasks.is_empty(),
+            "error stop must drain chunk tasks"
+        );
+        assert!(eager_transcriber.is_none());
     }
 
     #[test]

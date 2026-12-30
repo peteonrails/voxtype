@@ -221,6 +221,13 @@ on_demand_loading = false
 # streaming = false  # Live sliding-window streaming via shared [streaming]
 # on_demand_loading = false
 
+# [eager]
+# Shared eager chunked transcription (works across any batch engine:
+# Whisper, Cohere, Parakeet, GGUF, etc.). Splits audio at quiet boundaries
+# and transcribes chunks while recording continues to reduce latency.
+# enabled = false
+# chunk_secs = 5.0
+
 [output]
 # Primary output mode: "type", "clipboard", or "paste"
 # - type: Simulates keyboard input at cursor position (requires wtype or ydotool)

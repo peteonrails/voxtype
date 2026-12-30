@@ -1,10 +1,10 @@
 use super::{
-    AssemblyAiConfig, AudioConfig, CohereConfig, DeepgramConfig, DolphinConfig, ElevenLabsConfig,
-    EngineLanguage, EngineSection, GgufConfig, HotkeyConfig, MeetingConfig, MoonshineConfig,
-    OmnilingualConfig, OpenVinoConfig, OutputConfig, ParaformerConfig, ParakeetConfig, Profile,
-    SenseVoiceConfig, SonioxConfig, StatusConfig, StreamingConfig, StreamingRecoveryConfig,
-    TextConfig, TranscriptionEngine, VadConfig, VocabularyConfig, VoxtypeCloudConfig,
-    WhisperConfig, XaiConfig,
+    AssemblyAiConfig, AudioConfig, CohereConfig, DeepgramConfig, DolphinConfig, EagerConfig,
+    ElevenLabsConfig, EngineLanguage, EngineSection, GgufConfig, HotkeyConfig, MeetingConfig,
+    MoonshineConfig, OmnilingualConfig, OpenVinoConfig, OutputConfig, ParaformerConfig,
+    ParakeetConfig, Profile, SenseVoiceConfig, SonioxConfig, StatusConfig, StreamingConfig,
+    StreamingRecoveryConfig, TextConfig, TranscriptionEngine, VadConfig, VocabularyConfig,
+    VoxtypeCloudConfig, WhisperConfig, XaiConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -116,6 +116,14 @@ pub struct Config {
     /// `[streaming]` so changing recovery cannot override legacy tuning.
     #[serde(default)]
     pub streaming_recovery: Option<StreamingRecoveryConfig>,
+
+    /// Shared eager chunked transcription settings, used across every batch
+    /// engine (Whisper, Cohere, Parakeet, GGUF, …). `None` when config.toml
+    /// has no `[eager]` section, in which case `[whisper]`'s deprecated
+    /// `eager_processing` and `eager_chunk_secs` fields apply as fallbacks —
+    /// see `EagerConfig::resolve`.
+    #[serde(default)]
+    pub eager: Option<EagerConfig>,
 
     /// Deepgram cloud STT configuration, streaming and batch
     /// (optional, only used when engine = "deepgram")
@@ -263,6 +271,7 @@ impl Default for Config {
             voxtype_cloud: None,
             streaming: None,
             streaming_recovery: None,
+            eager: None,
             deepgram: None,
             inference: super::InferenceConfig::default(),
             text: TextConfig::default(),
@@ -803,6 +812,40 @@ impl Config {
     pub fn on_demand_loading(&self) -> bool {
         self.active_section()
             .is_some_and(|section| section.on_demand_loading())
+    }
+
+    /// Effective eager chunking config, preferring `[eager]` over the
+    /// deprecated `[whisper] eager_processing` / `eager_chunk_secs` fallbacks.
+    pub fn effective_eager(&self) -> EagerConfig {
+        EagerConfig::resolve(
+            self.eager.as_ref(),
+            EagerConfig::from_legacy_whisper(&self.whisper),
+        )
+    }
+
+    /// Effective eager config without emitting a deprecation warning.
+    pub(crate) fn effective_eager_quiet(&self) -> EagerConfig {
+        EagerConfig::resolve_quiet(
+            self.eager.as_ref(),
+            EagerConfig::from_legacy_whisper(&self.whisper),
+        )
+    }
+
+    /// Whether eager chunked transcription during recording is enabled.
+    pub fn eager_enabled(&self) -> bool {
+        self.effective_eager().enabled
+    }
+
+    /// Nominal chunk length in seconds for eager chunked transcription.
+    pub fn eager_chunk_secs(&self) -> f32 {
+        self.effective_eager().chunk_secs
+    }
+
+    /// Mutable access to `[eager]`, seeding from the legacy `[whisper]` fields
+    /// when `[eager]` was absent so overriding one field keeps the other.
+    pub fn eager_mut_seeded(&mut self) -> &mut EagerConfig {
+        let legacy = EagerConfig::from_legacy_whisper(&self.whisper);
+        self.eager.get_or_insert(legacy)
     }
 
     /// The one language the active engine was told to write, if its own
@@ -2425,5 +2468,16 @@ mod tests {
         assert_eq!(soniox.soniox.as_ref().unwrap().language_hints, ["en", "de"]);
         soniox.set_engine_language("auto").unwrap();
         assert!(soniox.soniox.as_ref().unwrap().language_hints.is_empty());
+    }
+
+    #[test]
+    fn eager_mut_seeded_preserves_legacy_whisper_fields() {
+        let mut config = Config::default();
+        config.whisper.eager_processing = true;
+        config.whisper.eager_chunk_secs = 3.5;
+
+        config.eager_mut_seeded().chunk_secs = 4.0;
+        assert!(config.eager_enabled());
+        assert_eq!(config.eager_chunk_secs(), 4.0);
     }
 }

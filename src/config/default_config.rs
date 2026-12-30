@@ -236,15 +236,10 @@ translate = false
 # Default: 300 (5 minutes). Only applies when gpu_isolation = false.
 # cold_model_timeout_secs = 300
 
-# --- Eager processing settings ---
+# --- Eager processing settings (deprecated; use [eager] below) ---
 #
-# Enable eager input processing (transcribe chunks while recording continues)
-# Reduces perceived latency on slower machines by processing audio in parallel.
+# Legacy [whisper] fallback keys for [eager] enabled / chunk_secs:
 # eager_processing = false
-#
-# Nominal duration of each audio chunk in seconds (default: 5.0). Each chunk
-# ends at the quietest point in the last 1.5s before this length, so cuts fall
-# between words and chunks never overlap.
 # eager_chunk_secs = 5.0
 
 # --- Remote backend settings (used when backend = "remote") ---
@@ -310,6 +305,15 @@ translate = false
 # [streaming_recovery]
 # enabled = true
 # stop_timeout_secs = 30
+
+# --- Eager processing (shared across all batch engines) ---
+#
+# Splits audio at quiet boundaries and transcribes chunks while recording
+# continues, reducing perceived latency on slower machines for Whisper,
+# Cohere, Parakeet, GGUF, and other batch engines.
+# [eager]
+# enabled = false
+# chunk_secs = 5.0
 
 # --- Deepgram cloud transcription ---
 # Select with the root setting: engine = "deepgram"

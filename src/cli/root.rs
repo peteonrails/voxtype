@@ -21,6 +21,17 @@ fn parse_positive_f32(value: &str) -> Result<f32, String> {
     }
 }
 
+fn parse_eager_chunk_secs(value: &str) -> Result<f32, String> {
+    let parsed = value
+        .parse::<f32>()
+        .map_err(|_| format!("'{value}' is not a number"))?;
+    if parsed.is_finite() && (1.0..=60.0).contains(&parsed) {
+        Ok(parsed)
+    } else {
+        Err("value must be between 1.0 and 60.0 seconds".to_string())
+    }
+}
+
 fn parse_language_weights_arg(value: &str) -> Result<String, String> {
     for raw_entry in value.split(',') {
         let entry = raw_entry.trim();
@@ -416,9 +427,21 @@ pub struct Cli {
     )]
     pub secondary_model: Option<String>,
 
-    /// Enable eager input processing (transcribe chunks while recording continues)
+    /// Enable eager input processing (transcribe chunks while recording continues;
+    /// applies to any batch engine; or use VOXTYPE_EAGER_ENABLED env var)
     #[arg(long, help_heading = "Transcription", hide_short_help = true)]
     pub eager_processing: bool,
+
+    /// Nominal chunk length in seconds (1.0-60.0) for eager input processing
+    /// (or use VOXTYPE_EAGER_CHUNK_SECS env var)
+    #[arg(
+        long,
+        value_name = "SECS",
+        value_parser = parse_eager_chunk_secs,
+        help_heading = "Transcription",
+        hide_short_help = true
+    )]
+    pub eager_chunk_secs: Option<f32>,
 
     // -- Whisper-specific --
     /// Disable context window optimization for short recordings
@@ -2305,6 +2328,20 @@ mod tests {
                 assert!(!from_stdin);
             }
             _ => panic!("Expected Learn command"),
+        }
+    }
+
+    #[test]
+    fn eager_flags_parse_and_validate_range() {
+        let cli = Cli::parse_from(["voxtype", "--eager-processing", "--eager-chunk-secs", "3.5"]);
+        assert!(cli.eager_processing);
+        assert_eq!(cli.eager_chunk_secs, Some(3.5));
+
+        for bad in ["0", "0.5", "61", "abc"] {
+            assert!(
+                Cli::try_parse_from(["voxtype", "--eager-chunk-secs", bad]).is_err(),
+                "--eager-chunk-secs {bad} should be rejected"
+            );
         }
     }
 

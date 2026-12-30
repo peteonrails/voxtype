@@ -42,7 +42,10 @@ impl AdvancedState {
     pub fn load() -> Result<Self, EditorError> {
         let ed = ConfigEditor::load()?;
         Ok(Self {
-            eager_processing: ed.get_bool("whisper", "eager_processing").unwrap_or(false),
+            eager_processing: ed
+                .get_bool("eager", "enabled")
+                .or_else(|| ed.get_bool("whisper", "eager_processing"))
+                .unwrap_or(false),
             gpu_device: ed.get_int("whisper", "gpu_device"),
             streaming: ed.get_bool("parakeet", "streaming").unwrap_or_else(|| {
                 ed.get_string("parakeet", "streaming")
@@ -73,7 +76,7 @@ impl AdvancedState {
     }
 
     fn save_with_editor(&mut self, ed: &mut ConfigEditor) -> Action {
-        ed.set_bool("whisper", "eager_processing", self.eager_processing);
+        ed.set_bool("eager", "enabled", self.eager_processing);
         match self.gpu_device {
             Some(n) if n >= 0 => ed.set_int("whisper", "gpu_device", n),
             _ => ed.unset("whisper", "gpu_device"),
@@ -176,7 +179,7 @@ pub fn rows(state: &AdvancedState) -> Vec<FormRowSpec> {
     vec![
         FormRowSpec::setting(
             state.field == Field::Eager,
-            "whisper.eager_processing",
+            "eager.enabled",
             common::on_off(state.eager_processing),
         ),
         FormRowSpec::setting(

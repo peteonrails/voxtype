@@ -1646,6 +1646,8 @@ voxtype --whisper-context-optimization daemon
 
 ### eager_processing
 
+> **Deprecated:** Prefer the shared [`[eager]`](#eager) section (`[eager] enabled = true`), which works with every batch engine (Whisper, Cohere, Parakeet, GGUF, and others). `[whisper] eager_processing` remains accepted as a backwards-compatible fallback when `[eager]` is not present.
+
 **Type:** Boolean
 **Default:** `false`
 **Required:** No
@@ -1656,29 +1658,11 @@ Enable eager input processing. When enabled, audio is split into chunks and tran
 - `false` (default) - Traditional mode: record all audio, then transcribe
 - `true` - Eager mode: transcribe chunks while recording continues
 
-**How it works:**
-
-1. While recording, audio is split into fixed-size chunks (default 5 seconds)
-2. Each chunk is sent for transcription as soon as it's ready
-3. Recording continues while earlier chunks are being transcribed
-4. When recording stops, all chunk results are combined
-
-**When to use eager processing:**
-- You have a slower CPU where transcription takes several seconds
-- You regularly dictate longer passages (10+ seconds)
-- You want to minimize the delay between speaking and text output
-
-**When to keep default (`false`):**
-- You have a fast CPU or GPU acceleration
-- Your recordings are typically short (under 5 seconds)
-- You want maximum transcription accuracy (single-pass is more consistent)
-
 **Example:**
 ```toml
-[whisper]
-model = "base.en"
-eager_processing = true
-eager_chunk_secs = 5.0    # 5 second chunks
+[eager]
+enabled = true
+chunk_secs = 5.0    # 5 second chunks
 ```
 
 **CLI override:**
@@ -1690,6 +1674,8 @@ Voice activity detection applies to eager recordings the same way it applies to 
 
 ### eager_chunk_secs
 
+> **Deprecated:** Prefer [`[eager] chunk_secs`](#eager). Kept as a fallback when `[eager]` is absent.
+
 **Type:** Float
 **Default:** `5.0`
 **Required:** No
@@ -1698,9 +1684,9 @@ Nominal duration of each audio chunk in seconds when eager processing is enabled
 
 **Example:**
 ```toml
-[whisper]
-eager_processing = true
-eager_chunk_secs = 3.0  # Shorter chunks for faster feedback
+[eager]
+enabled = true
+chunk_secs = 3.0  # Shorter chunks for faster feedback
 ```
 
 **CLI override:**
@@ -2361,6 +2347,27 @@ Controls recovery for every streaming backend, including Parakeet and Soniox. Wh
 enabled = true
 stop_timeout_secs = 30
 ```
+
+## [eager]
+
+Shared eager chunked transcription settings for any batch engine (Whisper, Cohere, Parakeet, GGUF, and others). When enabled, audio is cut at quiet boundaries near `chunk_secs` while you are still speaking and each chunk is transcribed in parallel with continued recording.
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `enabled` | Boolean | `false` | Transcribe chunks while recording continues instead of waiting for stop |
+| `chunk_secs` | Float | `5.0` | Nominal chunk duration in seconds (`1.0`–`60.0`); cuts land on the nearest quiet boundary |
+
+`VOXTYPE_EAGER_ENABLED` (legacy alias `VOXTYPE_EAGER_PROCESSING`) and `VOXTYPE_EAGER_CHUNK_SECS` set these values for one process. The matching CLI flags are `--eager-processing` and `--eager-chunk-secs 5.0`.
+
+```toml
+[eager]
+enabled = true
+chunk_secs = 5.0
+```
+
+### Compatibility with `[whisper] eager_processing`
+
+If `[eager]` is present in `config.toml`, it wins outright over `[whisper] eager_processing` and `[whisper] eager_chunk_secs`. If `[eager]` is absent, those legacy `[whisper]` fields remain honored as a fallback (with a one-time deprecation warning when customized).
 
 
 ---

@@ -10,6 +10,7 @@ mod api;
 mod audio;
 mod default_config;
 mod dictation;
+mod eager;
 mod engines;
 mod history;
 mod hotkey;
@@ -43,6 +44,7 @@ pub use dictation::{
     cloud_engine_names, cloud_not_configured, local_engine_names, validate_setup_engine,
     DictationConfig, DictationSource, ProfileEngine, SetupEngine,
 };
+pub use eager::EagerConfig;
 pub use engines::credentials;
 pub(crate) use engines::EngineLanguage;
 pub use engines::{

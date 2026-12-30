@@ -1,8 +1,8 @@
 use super::parse::parse_config_salvaging;
 use super::{
-    AssemblyAiConfig, CohereConfig, Config, DeepgramConfig, ElevenLabsConfig, GgufConfig,
-    OpenVinoConfig, ParakeetConfig, RemoteAudioFormat, SonioxConfig, StreamingRecoveryConfig,
-    VoxtypeCloudConfig, XaiConfig,
+    AssemblyAiConfig, CohereConfig, Config, DeepgramConfig, EagerConfig, ElevenLabsConfig,
+    GgufConfig, OpenVinoConfig, ParakeetConfig, RemoteAudioFormat, SonioxConfig,
+    StreamingRecoveryConfig, VoxtypeCloudConfig, XaiConfig,
 };
 use crate::error::VoxtypeError;
 use std::ffi::OsString;
@@ -82,6 +82,7 @@ fn apply_env_overrides(config: &mut Config, env: &Env) {
     config.api.apply_env(env);
     config.hotkey.apply_env(env);
     config.whisper.apply_env(env);
+    EagerConfig::apply_env(&mut config.eager, &config.whisper, env);
     config.apply_engine_env(env);
     ParakeetConfig::apply_env(&mut config.parakeet, env);
     CohereConfig::apply_env(&mut config.cohere, env);
@@ -340,6 +341,15 @@ mod tests {
             }),
             Value("VOXTYPE_STREAMING_STOP_TIMEOUT_SECS", "500", |c| {
                 c.streaming_recovery.as_ref().unwrap().stop_timeout_secs == 120
+            }),
+            Flag("VOXTYPE_EAGER_ENABLED", |c| {
+                c.eager.as_ref().unwrap().enabled
+            }),
+            Flag("VOXTYPE_EAGER_PROCESSING", |c| {
+                c.eager.as_ref().unwrap().enabled
+            }),
+            Value("VOXTYPE_EAGER_CHUNK_SECS", "3.5", |c| {
+                c.eager.as_ref().unwrap().chunk_secs == 3.5
             }),
             Flag("VOXTYPE_HISTORY_ENABLED", |c| c.history.enabled),
             Flag("VOXTYPE_HISTORY_PAUSED", |c| c.history.paused),
@@ -746,6 +756,7 @@ mod tests {
         let sources = [
             include_str!("root.rs"),
             include_str!("streaming.rs"),
+            include_str!("eager.rs"),
             include_str!("history.rs"),
             include_str!("api.rs"),
             include_str!("hotkey.rs"),
@@ -783,6 +794,7 @@ mod tests {
     fn optional_sections_appear_only_when_their_variables_are_set() {
         let config = env_of(&[]);
         assert!(config.streaming_recovery.is_none());
+        assert!(config.eager.is_none());
         assert!(config.parakeet.is_none());
         assert!(config.cohere.is_none());
         assert!(config.gguf.is_none());

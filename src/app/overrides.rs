@@ -451,7 +451,10 @@ fn apply_whisper_overrides(
         config.whisper.secondary_model = Some(model.clone());
     }
     if cli.eager_processing {
-        config.whisper.eager_processing = true;
+        config.eager_mut_seeded().enabled = true;
+    }
+    if let Some(chunk_secs) = cli.eager_chunk_secs {
+        config.eager_mut_seeded().chunk_secs = chunk_secs;
     }
     if let Some(ref endpoint) = cli.remote_endpoint {
         config.whisper.remote_endpoint = Some(endpoint.clone());
