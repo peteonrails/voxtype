@@ -695,10 +695,11 @@ pub fn configured_primary_method(
                 // never Linux wtype/eitype/ydotool (#1315).
                 return status.pbcopy.available.then(|| "paste".to_string());
             }
-            let hyprland = output
-                .driver_order
-                .as_deref()
-                .is_some_and(|o| o.contains(&OutputDriver::Hyprland))
+            let hyprland = (output.hyprland_require_original_window
+                || output
+                    .driver_order
+                    .as_deref()
+                    .is_some_and(|o| o.contains(&OutputDriver::Hyprland)))
                 && crate::output::hyprland::available_quick();
             let keystroke = status.wtype.available
                 || status.eitype.available

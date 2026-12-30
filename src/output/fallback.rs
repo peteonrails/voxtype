@@ -607,6 +607,21 @@ pub(super) async fn run_chain(
                 result = Err(e);
                 break;
             }
+            Err(OutputError::PasteGuarded(reason)) => {
+                tracing::info!(
+                    "{}: paste blocked ({}), transcript left on clipboard",
+                    output.name(),
+                    reason
+                );
+                report.delivered_by = Some("clipboard");
+                result = Ok(Delivered {
+                    driver: "clipboard".to_string(),
+                    fell_back: true,
+                    text: text.to_string(),
+                    delivery: Delivery::CopiedWindowChanged,
+                });
+                break;
+            }
             Err(e) => {
                 if let Some(copied) = Delivery::after_refusal(&e) {
                     tracing::info!("{}: {}, trying next", output.name(), e);

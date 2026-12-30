@@ -70,6 +70,10 @@ pub enum OutcomeKind {
     /// The text went to the clipboard because the focused field is a
     /// password field.
     CopiedPasswordField,
+    /// The text stayed on the clipboard because the Hyprland original-window
+    /// paste guard blocked pasting (focus changed, window unverifiable,
+    /// modifiers held, or guard unavailable).
+    CopiedWindowChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -220,6 +224,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(OutcomeKind::CopiedPasswordField).unwrap(),
             "copied_password_field"
+        );
+        assert_eq!(
+            serde_json::to_value(OutcomeKind::CopiedWindowChanged).unwrap(),
+            "copied_window_changed"
         );
     }
 

@@ -1128,6 +1128,10 @@ fn copied_outcome(delivery: output::Delivery) -> Option<(osd::session::OutcomeKi
             osd::session::OutcomeKind::CopiedPasswordField,
             "Not typed into a password field.",
         )),
+        output::Delivery::CopiedWindowChanged => Some((
+            osd::session::OutcomeKind::CopiedWindowChanged,
+            "Original Hyprland window was not active for paste.",
+        )),
     }
 }
 
@@ -1413,6 +1417,8 @@ struct DeferredOutput {
     original: String,
     /// Its history entry, committed once the text is delivered
     history: Option<crate::history::recorder::Pending>,
+    /// Start window pinned when the deferred dictation started recording
+    start_window: Option<output::focus::PinnedWindow>,
 }
 
 /// Main daemon that orchestrates all components
@@ -2440,7 +2446,8 @@ impl Daemon {
             let decided = match outcome {
                 OutcomeKind::Ok
                 | OutcomeKind::CopiedNoTextField
-                | OutcomeKind::CopiedPasswordField => Outcome::Delivered,
+                | OutcomeKind::CopiedPasswordField
+                | OutcomeKind::CopiedWindowChanged => Outcome::Delivered,
                 OutcomeKind::NoSpeech => Outcome::NoSpeech,
                 OutcomeKind::TooShort => Outcome::TooShort,
                 OutcomeKind::Empty => Outcome::Empty,
@@ -6904,15 +6911,18 @@ impl Daemon {
     }
 
     /// Snapshot the currently focused window when recording starts, so text
-    /// output can hand focus back to it (output.return_to_start_window).
+    /// output can hand focus back to it (`output.return_to_start_window`) or
+    /// verify the original Hyprland window before pasting
+    /// (`output.hyprland_require_original_window`).
     ///
-    /// Inactive (and cheap) when the config flag is off. When the session
+    /// Inactive (and cheap) when both config flags are off. When the session
     /// has no supported focused-window mechanism (GNOME/KDE Wayland, a TTY),
-    /// this logs at debug level and leaves the pin empty; output then
-    /// follows focus exactly as before.
+    /// this logs at debug level and leaves the pin empty.
     async fn pin_start_window(&mut self) {
         self.pinned_start_window = None;
-        if !self.config.output.return_to_start_window {
+        if !self.config.output.return_to_start_window
+            && !self.config.output.hyprland_require_original_window
+        {
             return;
         }
         match output::focus::PinnedWindow::capture().await {
@@ -6922,23 +6932,15 @@ impl Daemon {
             }
             None => {
                 tracing::debug!(
-                    "return_to_start_window: no focused-window mechanism for this \
-                     session; output will follow focus as before"
+                    "start window capture unavailable for this session; \
+                     return_to_start_window stays inactive and guarded Hyprland paste \
+                     will fall back to clipboard"
                 );
             }
         }
     }
 
-    /// Re-focus the window pinned at recording start, if any, and wait for
-    /// the configured settle delay so the window manager and target
-    /// application process the focus change before text is delivered.
-    ///
-    /// Consumes the pin: once called (or once a cancel path clears it), a
-    /// later failure can never re-focus a stale window.
-    async fn restore_start_window(&mut self) {
-        let Some(window) = self.pinned_start_window.take() else {
-            return;
-        };
+    async fn refocus_pinned_window(&self, window: &output::focus::PinnedWindow) {
         let describe = window.describe();
         if window.refocus().await {
             tracing::info!("Restored focus to start window: {describe}");
@@ -6949,6 +6951,23 @@ impl Daemon {
         if delay > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(u64::from(delay))).await;
         }
+    }
+
+    /// Re-focus the window pinned at recording start, if `return_to_start_window`
+    /// is enabled, and wait for the configured settle delay so the window manager
+    /// and target application process the focus change before text is delivered.
+    ///
+    /// Consumes the pin: once called (or once a cancel path clears it), a
+    /// later failure can never re-focus a stale window. When only
+    /// `hyprland_require_original_window` is enabled, never changes focus.
+    async fn restore_start_window(&mut self) {
+        let Some(window) = self.pinned_start_window.take() else {
+            return;
+        };
+        if !self.config.output.return_to_start_window {
+            return;
+        }
+        self.refocus_pinned_window(&window).await;
     }
 
     /// Reset state to idle and run post_output_command to reset compositor submap
@@ -7316,8 +7335,14 @@ impl Daemon {
         // Its history entry stands in for the recording's in progress while
         // it is delivered.
         let current = self.history_swap(deferred.history);
-        self.deliver_dictation(&deferred.config, &deferred.text, &deferred.original, false)
-            .await;
+        self.deliver_dictation(
+            &deferred.config,
+            &deferred.text,
+            &deferred.original,
+            false,
+            deferred.start_window,
+        )
+        .await;
         if let Some(finished) = self.history_swap(current) {
             self.history_commit_pending(finished);
         }
@@ -7332,19 +7357,26 @@ impl Daemon {
         final_text: &str,
         original: &str,
         osd: bool,
+        start_window: Option<output::focus::PinnedWindow>,
     ) {
-        // Return focus to the window the recording started in, so the
-        // transcription is typed there rather than into whatever window
-        // happens to have focus by now (output.return_to_start_window).
-        self.restore_start_window().await;
+        // Return focus to the window the recording started in, only when
+        // output.return_to_start_window is enabled. Keeping `start_window`
+        // intact lets the opt-in Hyprland paste guard verify the original
+        // window without ever changing focus.
+        if self.config.output.return_to_start_window {
+            if let Some(ref window) = start_window {
+                self.refocus_pinned_window(window).await;
+            }
+        }
 
         #[cfg(test)]
         let output_chain = match self.history_test_output_chain.take() {
             Some(chain) => chain,
-            None => output::create_output_chain(output_config),
+            None => output::create_output_chain_for_window(output_config, start_window.as_ref()),
         };
         #[cfg(not(test))]
-        let output_chain = output::create_output_chain(output_config);
+        let output_chain =
+            output::create_output_chain_for_window(output_config, start_window.as_ref());
 
         let history_context = self.history_context();
         let output_options = output::OutputOptions {
@@ -8102,11 +8134,13 @@ impl Daemon {
                             "Hotkey held for the next dictation; output waits for the release"
                         );
                         let history = self.history_take();
+                        let start_window = self.pinned_start_window.take();
                         self.deferred_output = Some(DeferredOutput {
                             config: output_config,
                             text: final_text,
                             original: text.clone(),
                             history,
+                            start_window,
                         });
                         *state = State::Idle;
                         self.update_state("idle");
@@ -8116,7 +8150,8 @@ impl Daemon {
                     *state = State::Outputting {
                         text: final_text.clone(),
                     };
-                    self.deliver_dictation(&output_config, &final_text, &text, true)
+                    let start_window = self.pinned_start_window.take();
+                    self.deliver_dictation(&output_config, &final_text, &text, true, start_window)
                         .await;
 
                     *state = State::Idle;
@@ -13484,6 +13519,10 @@ mod tests {
         assert_eq!(
             copied_outcome(output::Delivery::CopiedPasswordField).map(|(k, _)| k),
             Some(OutcomeKind::CopiedPasswordField)
+        );
+        assert_eq!(
+            copied_outcome(output::Delivery::CopiedWindowChanged).map(|(k, _)| k),
+            Some(OutcomeKind::CopiedWindowChanged)
         );
     }
 

@@ -1001,6 +1001,20 @@ pub struct Cli {
     )]
     pub restore_clipboard_delay_ms: Option<u32>,
 
+    /// Require the original Hyprland window to still be active before pasting
+    #[arg(
+        long,
+        help_heading = "Output",
+        hide_short_help = true,
+        long_help = "Only send the Hyprland paste shortcut if the window that was active when\n\
+        recording started is still active and physical modifiers are released.\n\
+        If focus moved, the window cannot be verified, or the Hyprland guard is\n\
+        unavailable, leaves the transcript on the clipboard without changing focus\n\
+        or falling back to alternate keystroke injection.\n\
+        Env: VOXTYPE_HYPRLAND_REQUIRE_ORIGINAL_WINDOW"
+    )]
+    pub hyprland_require_original_window: bool,
+
     /// Output driver order (comma-separated)
     #[arg(
         long,

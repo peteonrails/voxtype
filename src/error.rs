@@ -200,6 +200,13 @@ pub enum OutputError {
     #[error("The focused field in {0} is a password field")]
     PasswordField(String),
 
+    /// The Hyprland original-window paste guard blocked pasting (focus moved,
+    /// target window could not be verified, physical modifiers were held, or
+    /// the Hyprland guard was unavailable), leaving the transcript on the
+    /// clipboard without synthesizing a paste keystroke.
+    #[error("Paste blocked by Hyprland original-window guard: {0}")]
+    PasteGuarded(String),
+
     #[error(
         "All output methods failed. Ensure wtype, dotool, ydotool, wl-copy, or xclip is available."
     )]

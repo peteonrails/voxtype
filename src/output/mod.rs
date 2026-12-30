@@ -469,7 +469,16 @@ fn type_mode_driver_order(configured: Option<&[OutputDriver]>) -> Option<Vec<Out
 
 /// Factory function that returns a fallback chain of output methods
 pub fn create_output_chain(config: &OutputConfig) -> Vec<Box<dyn TextOutput>> {
-    create_output_chain_with_override(config, None)
+    create_output_chain_inner(config, None, None)
+}
+
+/// Factory function that returns a fallback chain of output methods, carrying
+/// the window pinned at recording start for the opt-in Hyprland paste guard.
+pub fn create_output_chain_for_window(
+    config: &OutputConfig,
+    start_window: Option<&focus::PinnedWindow>,
+) -> Vec<Box<dyn TextOutput>> {
+    create_output_chain_inner(config, None, start_window)
 }
 
 /// Factory function that returns a fallback chain of output methods with an optional driver override
@@ -477,9 +486,17 @@ pub fn create_output_chain_with_override(
     config: &OutputConfig,
     driver_override: Option<&[OutputDriver]>,
 ) -> Vec<Box<dyn TextOutput>> {
+    create_output_chain_inner(config, driver_override, None)
+}
+
+fn create_output_chain_inner(
+    config: &OutputConfig,
+    driver_override: Option<&[OutputDriver]>,
+    start_window: Option<&focus::PinnedWindow>,
+) -> Vec<Box<dyn TextOutput>> {
     let mut chain: Vec<Box<dyn TextOutput>> = Vec::new();
     #[cfg(target_os = "macos")]
-    let _ = driver_override;
+    let _ = (driver_override, start_window);
 
     // Get effective pre_type_delay_ms (handles deprecated wtype_delay_ms)
     let pre_type_delay_ms = config.effective_pre_type_delay_ms();
@@ -600,26 +617,37 @@ pub fn create_output_chain_with_override(
         crate::config::OutputMode::Paste => {
             // Paste mode: clipboard + simulated paste keystroke.
             #[cfg(target_os = "macos")]
-            chain.push(Box::new(macos_paste::MacosPasteOutput::new(
-                config.auto_submit,
-                config.append_text.clone(),
-                config.paste_keys.clone(),
-                config.effective_paste_delay_ms(),
-                config.restore_clipboard,
-                config.restore_clipboard_delay_ms,
-            )));
+            {
+                let _ = start_window;
+                chain.push(Box::new(macos_paste::MacosPasteOutput::new(
+                    config.auto_submit,
+                    config.append_text.clone(),
+                    config.paste_keys.clone(),
+                    config.effective_paste_delay_ms(),
+                    config.restore_clipboard,
+                    config.restore_clipboard_delay_ms,
+                )));
+            }
             #[cfg(not(target_os = "macos"))]
-            chain.push(Box::new(paste::PasteOutput::new(
-                config.auto_submit,
-                config.append_text.clone(),
-                config.paste_keys.clone(),
-                config.paste_keys_terminal.clone(),
-                config.driver_order.clone(),
-                config.type_delay_ms,
-                config.effective_paste_delay_ms(),
-                config.restore_clipboard,
-                config.restore_clipboard_delay_ms,
-            )));
+            chain.push(Box::new(
+                paste::PasteOutput::new(
+                    config.auto_submit,
+                    config.append_text.clone(),
+                    config.paste_keys.clone(),
+                    config.paste_keys_terminal.clone(),
+                    config.driver_order.clone(),
+                    config.type_delay_ms,
+                    config.effective_paste_delay_ms(),
+                    config.restore_clipboard,
+                    config.restore_clipboard_delay_ms,
+                )
+                .with_hyprland_original_window(
+                    config.hyprland_require_original_window,
+                    start_window
+                        .and_then(focus::PinnedWindow::hyprland_address)
+                        .map(str::to_string),
+                ),
+            ));
 
             // The modifier-release guard (wait_for_modifier_release) skips
             // keystroke-synthesizing methods -- including paste -- when a
@@ -628,7 +656,9 @@ pub fn create_output_chain_with_override(
             // transcription would be dropped entirely even though the user is
             // notified that it was "copied to clipboard". Mirror Type mode's
             // fallback_to_clipboard behavior so the text still reaches the
-            // user's clipboard.
+            // user's clipboard. Also keep a clipboard fallback when the
+            // Hyprland original-window guard is on so a modifier timeout leaves
+            // the transcript on the clipboard.
             #[cfg(target_os = "macos")]
             if config.fallback_to_clipboard {
                 chain.push(Box::new(pbcopy::PbcopyOutput::new(
@@ -637,7 +667,7 @@ pub fn create_output_chain_with_override(
                 )));
             }
             #[cfg(not(target_os = "macos"))]
-            if config.fallback_to_clipboard {
+            if config.fallback_to_clipboard || config.hyprland_require_original_window {
                 chain.push(Box::new(clipboard::ClipboardOutput::new(
                     config.append_text.clone(),
                 )));
@@ -939,6 +969,10 @@ pub enum Delivery {
     CopiedNoTextField,
     /// Copied to the clipboard because the focused field is a password field.
     CopiedPasswordField,
+    /// Kept on the clipboard because the Hyprland original-window paste guard
+    /// blocked pasting (focus moved, target unverifiable, modifier held, or
+    /// guard unavailable).
+    CopiedWindowChanged,
 }
 
 impl Delivery {
@@ -1486,6 +1520,34 @@ mod tests {
             .map(|o| o.name())
             .collect();
         assert_eq!(names, vec!["paste (clipboard + keystroke)"]);
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn test_paste_chain_keeps_clipboard_fallback_when_hyprland_guard_enabled() {
+        let config = OutputConfig {
+            mode: crate::config::OutputMode::Paste,
+            fallback_to_clipboard: false,
+            hyprland_require_original_window: true,
+            ..Default::default()
+        };
+        let start_window = focus::PinnedWindow::Hyprland {
+            address: "0x55ddf20557b0".to_string(),
+            center: None,
+            title: Some("foot".to_string()),
+        };
+        let names: Vec<&str> = create_output_chain_for_window(&config, Some(&start_window))
+            .iter()
+            .map(|o| o.name())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "paste (clipboard + keystroke)",
+                "clipboard (wl-copy)",
+                "clipboard (xclip/xsel)",
+            ]
+        );
     }
 
     #[test]

@@ -284,6 +284,12 @@ paste_keys = "auto"
 # Saves clipboard before pasting and restores it asynchronously afterward.
 # restore_clipboard = true
 
+# Hyprland paste guard (default: false): only send the Hyprland paste shortcut
+# if the window active when recording started is still focused and physical
+# modifiers are released; otherwise keep the transcript on the clipboard without
+# changing focus or falling back to alternate keystroke injection.
+# hyprland_require_original_window = false
+
 # Return keyboard focus to the window you started dictating in, right before
 # the transcription is delivered. Handy when you walk away to other windows
 # or desktops while talking: the text lands in the window you started in

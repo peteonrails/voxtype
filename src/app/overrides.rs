@@ -211,6 +211,9 @@ fn apply_output_mode_overrides(config: &mut config::Config, cli: &Cli) {
     if let Some(delay) = cli.restore_clipboard_delay_ms {
         config.output.restore_clipboard_delay_ms = delay;
     }
+    if cli.hyprland_require_original_window {
+        config.output.hyprland_require_original_window = true;
+    }
 }
 
 /// `--whisper-mode`, `--model`, `--engine` and the `--gguf-*` flags.

@@ -467,6 +467,12 @@ type_delay_ms = 0
 # Allows time for the paste operation to complete (default: 200)
 # restore_clipboard_delay_ms = 200
 
+# Hyprland paste guard (default: false): only send the Hyprland paste shortcut
+# if the window active when recording started is still focused and physical
+# modifiers are released. Otherwise keep the transcript on the clipboard with a
+# copied outcome, without changing focus or falling back to other keystroke tools.
+# hyprland_require_original_window = false
+
 # Wait for modifier keys to be released before typing (default: true)
 # Prevents transcribed letters from combining with held modifiers (Ctrl/Alt/
 # Shift/Super) and triggering compositor or application keybindings. Needs to

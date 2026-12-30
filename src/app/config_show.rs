@@ -326,6 +326,10 @@ pub(crate) async fn show_config(config: &config::Config) -> anyhow::Result<()> {
         config.output.restore_clipboard_delay_ms
     );
     println!(
+        "  hyprland_require_original_window = {}",
+        config.output.hyprland_require_original_window
+    );
+    println!(
         "  wait_for_modifier_release = {}",
         config.output.wait_for_modifier_release
     );

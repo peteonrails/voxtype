@@ -2009,6 +2009,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Pause in milliseconds after re-focusing the start window, before text is delivered.",
     ),
     spec(
+        "output.hyprland_require_original_window",
+        "output",
+        "hyprland_require_original_window",
+        KeyType::Bool,
+        "Output",
+        "Require original Hyprland window for paste",
+        "Only send the Hyprland paste shortcut if the window active at recording start is still focused and modifiers are released; otherwise keep the transcript on the clipboard.",
+    ),
+    spec(
         "output.post_process.command",
         "output.post_process",
         "command",
@@ -4853,6 +4862,9 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "output.append_text" => opt_str(cfg.output.append_text.as_ref()),
         "output.return_to_start_window" => json!(cfg.output.return_to_start_window),
         "output.focus_restore_delay_ms" => json!(cfg.output.focus_restore_delay_ms),
+        "output.hyprland_require_original_window" => {
+            json!(cfg.output.hyprland_require_original_window)
+        }
         "output.post_process.command" => match &cfg.output.post_process {
             Some(p) => json!(p.command),
             None => Json::Null,

@@ -1540,6 +1540,19 @@ gguf_backend = "cpu"
     }
 
     #[test]
+    fn set_key_sets_hyprland_require_original_window() {
+        let (_dir, path) = full_config();
+        assert!(!reload(&path).output.hyprland_require_original_window);
+        set_key(
+            path.clone(),
+            "output.hyprland_require_original_window",
+            "true",
+        )
+        .unwrap();
+        assert!(reload(&path).output.hyprland_require_original_window);
+    }
+
+    #[test]
     fn set_key_writes_each_scalar_type() {
         let (_dir, path) = full_config();
 

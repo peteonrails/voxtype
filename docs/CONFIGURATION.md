@@ -3881,6 +3881,31 @@ How it behaves:
 
 Voxtype still owns the clipboard: it copies the text, sends the shortcut and, with `restore_clipboard = true`, restores what was there.
 
+### hyprland_require_original_window
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+**Applies to:** Paste delivery on Hyprland (`mode = "paste"`)
+
+When `true`, Voxtype snapshots the active Hyprland window address when recording starts and guards paste delivery so it only sends Hyprland's native shortcut if that exact eligible window is still active (rechecked right before dispatching) and physical modifiers are released.
+
+If focus moved to a different window during transcription, if the original or active window cannot be verified, if physical modifiers are still held, or if the Hyprland guard is unavailable:
+- The transcript is left on the clipboard (and `restore_clipboard` does not overwrite it).
+- Voxtype reports a copied outcome (`copied_window_changed` in `outcome.json`, shown as "Copied to clipboard" on the Quickshell OSD or via notification).
+- Focus is left untouched (unlike `return_to_start_window`), and alternate keystroke drivers (`wtype`, `eitype`, `dotool`, `ydotool`) are never invoked.
+
+When `false` (the default), paste behavior is unchanged.
+
+```toml
+[output]
+mode = "paste"
+driver_order = ["hyprland", "wtype", "eitype", "ydotool"]
+hyprland_require_original_window = true
+```
+
+Also available as `--hyprland-require-original-window`, `VOXTYPE_HYPRLAND_REQUIRE_ORIGINAL_WINDOW=true`, or `voxtype config set output.hyprland_require_original_window true`.
+
 #### Streaming performance: dotoold fast path
 
 Streaming backends (Parakeet, Soniox) call the output driver many times per session — once for every partial token batch. With direct `dotool` invocations each call spawns a fresh dotool process that pays the kernel uinput device setup cost (**~700-800ms** on most systems). For 60+ partials per session this stacks into 40+ seconds of typing latency — unusable.
@@ -7779,7 +7804,7 @@ until the daemon returns to idle:
 
 | Field | Meaning |
 |-------|---------|
-| `outcome` | `ok`, `no_speech`, `no_input`, `too_short`, `empty`, `cancelled`, `error`, `output_failed`, `copied_no_text_field`, or `copied_password_field` |
+| `outcome` | `ok`, `no_speech`, `no_input`, `too_short`, `empty`, `cancelled`, `error`, `output_failed`, `copied_no_text_field`, `copied_password_field`, or `copied_window_changed` |
 | `session_started_at_ms` | Matches the recording's `started_at_ms`; reject results belonging to an older session |
 | `suppressed` | Durable `--no-osd` policy; never display a result when true, including after a frontend restart |
 | `chars` | Characters delivered; `0` unless `outcome` is `ok` or `copied_*` |

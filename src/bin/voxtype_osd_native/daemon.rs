@@ -442,6 +442,7 @@ impl Ui {
             "output_failed",
             "copied_no_text_field",
             "copied_password_field",
+            "copied_window_changed",
         ];
         if !shown.contains(&o.kind.as_str()) || self.session_suppressed {
             return;
@@ -570,7 +571,11 @@ mod tests {
     #[test]
     fn copied_outcomes_show_copied_to_clipboard() {
         let now = Instant::now();
-        for kind in ["copied_no_text_field", "copied_password_field"] {
+        for kind in [
+            "copied_no_text_field",
+            "copied_password_field",
+            "copied_window_changed",
+        ] {
             let mut ui = Ui::new();
             ui.apply(snap("recording", Some(session(100)), None), now);
             ui.apply(snap("idle", None, Some(outcome(100, kind, false))), now);

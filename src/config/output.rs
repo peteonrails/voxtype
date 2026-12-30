@@ -271,6 +271,16 @@ pub struct OutputConfig {
     #[serde(default = "default_focus_restore_delay_ms")]
     pub focus_restore_delay_ms: u32,
 
+    /// Opt-in original-window guard for Hyprland paste (#1153). When enabled,
+    /// recording start snapshots the active Hyprland window address; at paste
+    /// delivery, Hyprland's native shortcut path only runs if that same
+    /// eligible window is still active (rechecked right before dispatching)
+    /// and physical modifiers are released. Otherwise the transcript stays on
+    /// the clipboard with a copied outcome, focus is left untouched, and
+    /// alternate keystroke injection is skipped.
+    #[serde(default)]
+    pub hyprland_require_original_window: bool,
+
     /// Wait for modifier keys (Ctrl/Alt/Shift/Super) to be released before
     /// typing transcribed text. Prevents the typed letters from combining
     /// with held modifiers and triggering compositor or application
@@ -338,6 +348,7 @@ impl Default for OutputConfig {
             restore_clipboard_delay_ms: default_restore_clipboard_delay(),
             return_to_start_window: false,
             focus_restore_delay_ms: default_focus_restore_delay_ms(),
+            hyprland_require_original_window: false,
             wait_for_modifier_release: true,
             modifier_release_timeout_ms: default_modifier_release_timeout_ms(),
             wl_ime_type_timeout_ms: default_wl_ime_type_timeout_ms(),
@@ -703,6 +714,9 @@ impl OutputConfig {
             if let Ok(ms) = val.parse::<u64>() {
                 self.wl_ime_type_timeout_ms = ms;
             }
+        }
+        if let Some(val) = env.var("VOXTYPE_HYPRLAND_REQUIRE_ORIGINAL_WINDOW") {
+            self.hyprland_require_original_window = crate::config::load::parse_bool_env(&val);
         }
     }
 }
@@ -1078,6 +1092,20 @@ mod tests {
             Some(vec![OutputDriver::WlImeType, OutputDriver::Clipboard])
         );
         assert_eq!(cfg.output.wl_ime_type_timeout_ms, 1250);
+    }
+
+    #[test]
+    fn test_hyprland_require_original_window_defaults_and_deserialization() {
+        let default_cfg = Config::default();
+        assert!(!default_cfg.output.hyprland_require_original_window);
+
+        let toml_str = r#"
+            [output]
+            mode = "paste"
+            hyprland_require_original_window = true
+        "#;
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+        assert!(cfg.output.hyprland_require_original_window);
     }
 
     #[test]

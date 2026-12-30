@@ -143,7 +143,8 @@ PanelWindow {
         // result until idle instead of covering the microphone indicator.
         if (live || o.session_started_at_ms < _chipShownFor) return;
         const shown = { ok: 1, no_speech: 1, no_input: 1, empty: 1, error: 1, output_failed: 1,
-                        copied_no_text_field: 1, copied_password_field: 1 };
+                        copied_no_text_field: 1, copied_password_field: 1,
+                        copied_window_changed: 1 };
         if (!shown[o.outcome] || _sessionSuppressed || !activeOutput) return;
         _lastOutcomeAt = o.at_ms;
         flash = { kind: o.outcome, chars: o.chars || 0, limit: !!o.limit_reached };

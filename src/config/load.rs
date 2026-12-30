@@ -541,6 +541,9 @@ mod tests {
             Value("VOXTYPE_WL_IME_TYPE_TIMEOUT_MS", "1500", |c| {
                 c.output.wl_ime_type_timeout_ms == 1500
             }),
+            Flag("VOXTYPE_HYPRLAND_REQUIRE_ORIGINAL_WINDOW", |c| {
+                c.output.hyprland_require_original_window
+            }),
             Flag("VOXTYPE_SPOKEN_PUNCTUATION", |c| c.text.spoken_punctuation),
             Flag("VOXTYPE_STRIP_MODEL_PUNCTUATION", |c| {
                 c.text.strip_model_punctuation
