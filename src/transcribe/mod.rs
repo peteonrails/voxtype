@@ -111,12 +111,13 @@ pub trait Transcriber: Send + Sync {
     /// Default implementation falls back to transcribe() with a single segment.
     fn transcribe_timed(&self, samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {
         let text = self.transcribe(samples)?;
+        let text = text.trim();
         let duration = samples.len() as f32 / 16000.0;
         if text.is_empty() {
             Ok(vec![])
         } else {
             Ok(vec![TimedSegment {
-                text,
+                text: text.to_string(),
                 start_secs: 0.0,
                 end_secs: duration,
             }])
@@ -1075,6 +1076,28 @@ mod tests {
             Ok(_) => panic!("expected transcriber construction to fail"),
             Err(error) => error,
         }
+    }
+
+    #[test]
+    fn default_transcribe_timed_degrades_to_single_clip_segment_or_empty() {
+        struct Stub(&'static str);
+        impl Transcriber for Stub {
+            fn transcribe(&self, _samples: &[f32]) -> Result<String, TranscribeError> {
+                Ok(self.0.to_string())
+            }
+        }
+
+        let audio = vec![0.0f32; 32_000]; // 2.0s at 16kHz
+        assert_eq!(
+            Stub("  hello world  ").transcribe_timed(&audio).unwrap(),
+            vec![TimedSegment {
+                text: "hello world".into(),
+                start_secs: 0.0,
+                end_secs: 2.0,
+            }]
+        );
+        assert!(Stub("   ").transcribe_timed(&audio).unwrap().is_empty());
+        assert!(Stub("").transcribe_timed(&audio).unwrap().is_empty());
     }
 
     mod elevenlabs {

@@ -163,6 +163,7 @@ pub(crate) async fn dispatch(
             raw,
             plain,
             output,
+            format,
         } => {
             if let Some(engine_name) = engine {
                 match engine_name.parse::<config::TranscriptionEngine>() {
@@ -182,6 +183,7 @@ pub(crate) async fn dispatch(
                 plain,
                 quiet: cli.quiet,
                 output,
+                format,
             };
             transcribe_file(&config, &file, opts).await?;
         }

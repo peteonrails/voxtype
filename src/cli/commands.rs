@@ -1,12 +1,22 @@
 //! Top-level subcommand enum.
 
 use clap::builder::PossibleValuesParser;
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 
 use super::{
     AdviseAction, CloudAction, ConfigAction, DictateAction, HistoryAction, InfoAction,
     MeetingAction, OsdAction, RecordAction, SetupAction,
 };
+
+/// Output format accepted by `voxtype transcribe --format`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum TranscribeFormat {
+    /// Human-readable plain text output (default)
+    #[default]
+    Text,
+    /// JSON array of timed segments: `[{"start": 0.0, "end": 4.2, "text": "..."}]`
+    Json,
+}
 
 #[derive(Subcommand)]
 pub enum Commands {
@@ -31,6 +41,7 @@ pub enum Commands {
 EXAMPLES:
   voxtype transcribe recording.wav
   voxtype transcribe --plain recording.wav
+  voxtype transcribe --format json recording.wav
   pw-record --raw --rate=16000 --channels=1 --format=s16 - | voxtype transcribe --raw --plain -
   voxtype transcribe --raw --output recording.pcm")]
     Transcribe {
@@ -56,6 +67,15 @@ EXAMPLES:
         /// Deliver the finished transcript through the configured [output] driver instead of stdout
         #[arg(long)]
         output: bool,
+
+        /// Output format: `text` (default) or `json` (array of `{start, end, text}` segments in seconds; diagnostics go to stderr)
+        #[arg(
+            long,
+            value_enum,
+            value_name = "FORMAT",
+            default_value_t = TranscribeFormat::Text,
+        )]
+        format: TranscribeFormat,
     },
 
     /// Zero-daemon one-shot dictation (0 MB idle RAM)

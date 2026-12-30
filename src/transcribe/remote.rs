@@ -1202,11 +1202,12 @@ fn opus_encode_error(error: opus_pure::Error) -> TranscribeError {
 /// The text of a whole chunk as one segment spanning it, the way engines
 /// without timestamps report.
 fn one_segment(text: String, duration_secs: f32) -> Vec<TimedSegment> {
+    let text = text.trim();
     if text.is_empty() {
         Vec::new()
     } else {
         vec![TimedSegment {
-            text,
+            text: text.to_string(),
             start_secs: 0.0,
             end_secs: duration_secs,
         }]
@@ -1214,10 +1215,19 @@ fn one_segment(text: String, duration_secs: f32) -> Vec<TimedSegment> {
 }
 
 /// The `segments` of a `verbose_json` reply, or `None` when there are none
-/// to read (the server ignored the format). Text is trimmed, times clamped
-/// to the audio, and segments without words dropped.
+/// to read (the server ignored the format or returned an empty `segments`
+/// array alongside non-empty `text`). Text is trimmed, times clamped to the
+/// audio, and segments without words dropped.
 fn verbose_segments(json: &serde_json::Value, duration_secs: f32) -> Option<Vec<TimedSegment>> {
     let raw = json.get("segments")?.as_array()?;
+    if raw.is_empty()
+        && json
+            .get("text")
+            .and_then(|v| v.as_str())
+            .is_some_and(|t| !t.trim().is_empty())
+    {
+        return None;
+    }
     let mut out = Vec::new();
     for seg in raw {
         let text = seg.get("text")?.as_str()?.trim();
@@ -1645,6 +1655,19 @@ mod tests {
             vec![("We ship. Agreed.", 0.0, 10.0)]
         );
         assert_eq!(server.join().unwrap(), vec!["verbose_json", "json"]);
+    }
+
+    #[test]
+    fn empty_segments_with_non_empty_text_degrades_to_single_clip_segment() {
+        let reply = r#"{"text":" Hello from remote. ","segments":[]}"#;
+        let (config, server) = scripted(vec![(200, reply)]);
+        let t = RemoteTranscriber::new(&config).unwrap();
+        let audio = vec![0.0f32; 16000 * 4];
+        assert_eq!(
+            spans(&t.transcribe_timed(&audio).unwrap()),
+            vec![("Hello from remote.", 0.0, 4.0)]
+        );
+        assert_eq!(server.join().unwrap(), vec!["verbose_json"]);
     }
 
     #[test]

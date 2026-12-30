@@ -12,7 +12,7 @@ use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use voxtype::text::vocabulary::Vocabulary;
 use voxtype::text::TextProcessor;
-use voxtype::{config, transcribe, vad};
+use voxtype::{config, transcribe, vad, TranscribeFormat};
 
 use super::dictate::{apply_post_processing, deliver_via_config};
 
@@ -28,14 +28,102 @@ pub(crate) struct TranscribeOptions {
     /// Route the finished transcript through Voxtype's configured `[output]`
     /// driver chain instead of printing to stdout.
     pub output: bool,
+    /// Output format (`text` or `json`).
+    pub format: TranscribeFormat,
 }
 
 impl TranscribeOptions {
-    /// True when stdout must stay reserved for pure transcript text (or empty
-    /// when `--output` delivers elsewhere), so any diagnostic lines go to stderr.
+    /// True when stdout must stay reserved for structured or pure transcript
+    /// output (or empty when `--output` delivers elsewhere), so any diagnostic
+    /// lines go to stderr.
     fn diagnostics_to_stderr(self) -> bool {
-        self.plain || self.quiet || self.output
+        self.plain || self.quiet || self.output || self.format == TranscribeFormat::Json
     }
+}
+
+/// One timed segment emitted by `voxtype transcribe --format json`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct JsonSegment {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+}
+
+/// Round seconds (`f32`) to millisecond precision in `f64` so JSON output
+/// preserves ms-level engine timestamps (Whisper centiseconds, VoxASR ms)
+/// without `f32`-to-`f64` representation noise (e.g. `4.199999809265137`).
+fn round_secs(secs: f32) -> f64 {
+    if !secs.is_finite() {
+        return 0.0;
+    }
+    ((secs.max(0.0) as f64) * 1000.0).round() / 1000.0
+}
+
+fn join_segment_texts<'a>(texts: impl IntoIterator<Item = &'a str>) -> String {
+    texts
+        .into_iter()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Apply `TextProcessor` to timed segments and normalize timestamps to finite,
+/// monotonic float seconds. When `raw_segments` yields no non-empty segments
+/// while `fallback_text` is non-empty, degrades cleanly to one segment spanning
+/// `[0.0, duration_secs]`.
+fn build_json_segments(
+    raw_segments: &[transcribe::TimedSegment],
+    duration_secs: f32,
+    text_processor: &TextProcessor,
+    vocabulary: Option<&Vocabulary>,
+    detected_lang: Option<&str>,
+    fallback_text: Option<&str>,
+) -> Vec<JsonSegment> {
+    let mut out = Vec::with_capacity(raw_segments.len());
+    for seg in raw_segments {
+        let processed = text_processor.process_recording_with_detected_language(
+            &seg.text,
+            vocabulary,
+            true,
+            detected_lang,
+        );
+        let text = processed.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let start = round_secs(seg.start_secs);
+        let end = round_secs(seg.end_secs).max(start);
+        out.push(JsonSegment {
+            start,
+            end,
+            text: text.to_string(),
+        });
+    }
+    if out.is_empty() {
+        if let Some(text) = fallback_text.map(str::trim).filter(|t| !t.is_empty()) {
+            out.push(JsonSegment {
+                start: 0.0,
+                end: round_secs(duration_secs),
+                text: text.to_string(),
+            });
+        }
+    }
+    out
+}
+
+fn write_stdout_line(line: &str) -> anyhow::Result<()> {
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{line}")?;
+    out.flush()?;
+    Ok(())
+}
+
+fn emit_empty_json_if_needed(opts: TranscribeOptions) -> anyhow::Result<()> {
+    if opts.format == TranscribeFormat::Json && !opts.output {
+        write_stdout_line("[]")?;
+    }
+    Ok(())
 }
 
 fn emit_diag(opts: TranscribeOptions, msg: &str) {
@@ -215,7 +303,7 @@ pub(crate) async fn transcribe_file(
 
     if final_samples.is_empty() {
         emit_diag(opts, "Empty audio input, skipping transcription.");
-        return Ok(());
+        return emit_empty_json_if_needed(opts);
     }
 
     emit_diag(
@@ -246,7 +334,7 @@ pub(crate) async fn transcribe_file(
                 );
                 if !result.has_speech {
                     emit_diag(opts, "No speech detected, skipping transcription.");
-                    return Ok(());
+                    return emit_empty_json_if_needed(opts);
                 }
                 vad::trim_trailing_silence(&mut final_samples, &result);
             }
@@ -266,6 +354,44 @@ pub(crate) async fn transcribe_file(
                 .context("Model loader task panicked")??
         }
     };
+
+    if opts.format == TranscribeFormat::Json {
+        let duration_secs = final_samples.len() as f32 / 16000.0;
+        let segments = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<JsonSegment>> {
+            let raw_segments = pipeline.transcriber.transcribe_timed(&final_samples)?;
+            let detected_lang = pipeline.transcriber.last_detected_language();
+            let raw_text = join_segment_texts(raw_segments.iter().map(|s| s.text.as_str()));
+            let processed_text = pipeline
+                .text_processor
+                .process_recording_with_detected_language(
+                    &raw_text,
+                    pipeline.vocabulary.as_ref(),
+                    true,
+                    detected_lang.as_deref(),
+                );
+            Ok(build_json_segments(
+                &raw_segments,
+                duration_secs,
+                &pipeline.text_processor,
+                pipeline.vocabulary.as_ref(),
+                detected_lang.as_deref(),
+                Some(&processed_text),
+            ))
+        })
+        .await
+        .context("Transcription task panicked")??;
+
+        let rendered =
+            serde_json::to_string_pretty(&segments).context("Failed to serialize JSON segments")?;
+        if opts.output {
+            if !segments.is_empty() {
+                deliver_via_config(config, &rendered).await?;
+            }
+            return Ok(());
+        }
+        write_stdout_line(&rendered)?;
+        return Ok(());
+    }
 
     let (processed, vocabulary) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
         let raw_text = pipeline.transcriber.transcribe(&final_samples)?;
@@ -293,9 +419,7 @@ pub(crate) async fn transcribe_file(
 
     if opts.plain {
         if !processed.trim().is_empty() {
-            let mut out = std::io::stdout().lock();
-            writeln!(out, "{processed}")?;
-            out.flush()?;
+            write_stdout_line(&processed)?;
         }
     } else if opts.quiet {
         if !processed.trim().is_empty() {
@@ -420,14 +544,133 @@ mod tests {
                 raw,
                 plain,
                 output,
+                format,
                 ..
             }) => {
                 assert_eq!(file.as_os_str(), "-");
                 assert!(raw);
                 assert!(plain);
                 assert!(output);
+                assert_eq!(format, TranscribeFormat::Text);
             }
             _ => panic!("expected Transcribe command"),
         }
+    }
+
+    #[test]
+    fn cli_parses_transcribe_format_flag() {
+        let default_cli = Cli::try_parse_from(["voxtype", "transcribe", "clip.wav"]).unwrap();
+        assert!(matches!(
+            default_cli.command,
+            Some(Commands::Transcribe {
+                format: TranscribeFormat::Text,
+                ..
+            })
+        ));
+
+        let json_cli =
+            Cli::try_parse_from(["voxtype", "transcribe", "--format", "json", "clip.wav"]).unwrap();
+        assert!(matches!(
+            json_cli.command,
+            Some(Commands::Transcribe {
+                format: TranscribeFormat::Json,
+                ..
+            })
+        ));
+
+        let text_cli =
+            Cli::try_parse_from(["voxtype", "transcribe", "--format", "text", "clip.wav"]).unwrap();
+        assert!(matches!(
+            text_cli.command,
+            Some(Commands::Transcribe {
+                format: TranscribeFormat::Text,
+                ..
+            })
+        ));
+
+        assert!(
+            Cli::try_parse_from(["voxtype", "transcribe", "--format", "xml", "clip.wav"]).is_err()
+        );
+    }
+
+    #[test]
+    fn build_json_segments_applies_text_processing_and_clean_floats() {
+        let mut config = config::Config::default();
+        config
+            .text
+            .replacements
+            .insert("vox type".to_string(), "voxtype".to_string());
+        config.text.spoken_punctuation = true;
+        let tp = TextProcessor::new_for_config(&config.text, config.text_language(), &config);
+
+        let raw = vec![
+            transcribe::TimedSegment {
+                start_secs: 0.0,
+                end_secs: 2.1,
+                text: "Hello vox type".into(),
+            },
+            transcribe::TimedSegment {
+                start_secs: 2.4,
+                end_secs: 4.2,
+                text: "   ".into(),
+            },
+            transcribe::TimedSegment {
+                start_secs: 2.4,
+                end_secs: 4.2,
+                text: "how are you question mark".into(),
+            },
+        ];
+
+        let segments = build_json_segments(&raw, 4.2, &tp, None, Some("en"), None);
+        assert_eq!(
+            segments,
+            vec![
+                JsonSegment {
+                    start: 0.0,
+                    end: 2.1,
+                    text: "Hello voxtype".into(),
+                },
+                JsonSegment {
+                    start: 2.4,
+                    end: 4.2,
+                    text: "how are you?".into(),
+                },
+            ]
+        );
+        // Verify JSON shape and clean float serialization (no 4.1999998 noise).
+        let json = serde_json::to_string(&segments).unwrap();
+        assert_eq!(
+            json,
+            r#"[{"start":0.0,"end":2.1,"text":"Hello voxtype"},{"start":2.4,"end":4.2,"text":"how are you?"}]"#
+        );
+    }
+
+    #[test]
+    fn build_json_segments_degrades_when_segments_empty_and_returns_empty_when_no_text() {
+        let config = config::Config::default();
+        let tp = TextProcessor::new_for_config(&config.text, config.text_language(), &config);
+
+        let degraded = build_json_segments(&[], 3.75, &tp, None, None, Some("  fallback text  "));
+        assert_eq!(
+            degraded,
+            vec![JsonSegment {
+                start: 0.0,
+                end: 3.75,
+                text: "fallback text".into(),
+            }]
+        );
+
+        assert!(build_json_segments(&[], 3.75, &tp, None, None, Some("   ")).is_empty());
+        assert!(build_json_segments(&[], 3.75, &tp, None, None, None).is_empty());
+    }
+
+    #[test]
+    fn round_secs_clamps_non_finite_and_negative_values() {
+        assert_eq!(round_secs(0.0), 0.0);
+        assert_eq!(round_secs(4.2), 4.2);
+        assert_eq!(round_secs(1.234), 1.234);
+        assert_eq!(round_secs(-0.5), 0.0);
+        assert_eq!(round_secs(f32::NAN), 0.0);
+        assert_eq!(round_secs(f32::INFINITY), 0.0);
     }
 }

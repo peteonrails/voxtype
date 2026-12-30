@@ -396,14 +396,15 @@ impl Transcriber for SubprocessTranscriber {
     /// meeting chunk gets one line per utterance from one GPU-isolated call.
     fn transcribe_timed(&self, samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {
         let response = self.run(samples, true)?;
+        let duration = samples.len() as f32 / 16000.0;
         match (response.segments, response.text) {
-            (Some(segments), _) => Ok(segments),
-            (None, Some(text)) if !text.trim().is_empty() => Ok(vec![TimedSegment {
-                text,
+            (Some(segments), _) if !segments.is_empty() => Ok(segments),
+            (_, Some(text)) if !text.trim().is_empty() => Ok(vec![TimedSegment {
+                text: text.trim().to_string(),
                 start_secs: 0.0,
-                end_secs: samples.len() as f32 / 16000.0,
+                end_secs: duration,
             }]),
-            (None, _) => Ok(Vec::new()),
+            _ => Ok(Vec::new()),
         }
     }
 

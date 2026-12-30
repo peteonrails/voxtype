@@ -461,14 +461,34 @@ voxtype --hotkey PAUSE      # Use different hotkey
 
 ### `voxtype transcribe <file>`
 
-Transcribe an audio file without running the daemon.
+Transcribe an audio file or stdin (`-`) without running the daemon.
 
 ```bash
 voxtype transcribe recording.wav
 voxtype --model large-v3 transcribe interview.wav  # Use specific model
+voxtype transcribe --plain recording.wav           # Transcript only on stdout
+voxtype transcribe --format json recording.wav     # JSON array of timed segments
+pw-record --raw --rate=16000 --channels=1 --format=s16 - | voxtype transcribe --raw --plain -
 ```
 
-Supported formats: WAV (16-bit PCM, 16kHz mono recommended)
+Supported formats: WAV (16-bit PCM, 16kHz mono recommended), or raw 16 kHz mono signed 16-bit little-endian PCM with `--raw`.
+
+**Output formats (`--format`):**
+
+- `--format text` (default): prints the processed transcript as plain text.
+- `--format json`: emits a JSON array of timed segments on stdout (with diagnostics routed to stderr):
+
+```json
+[
+  {
+    "start": 0.0,
+    "end": 4.2,
+    "text": "First segment."
+  }
+]
+```
+
+`start` and `end` are floating-point seconds from the start of the audio. Local engines that produce segment or word timings (Whisper, Parakeet, and other VoxASR timed models) as well as remote servers supporting `verbose_json` emit per-segment timestamps; engines without segment timings degrade cleanly to a single segment covering `[0.0, duration]`, and empty or silent audio emits `[]`. Pass `--output` to deliver the finished output through the configured `[output]` driver instead of printing to stdout.
 
 If the daemon fails to transcribe a recording, it saves the audio to `~/.local/state/voxtype/failed-audio/` and its notification and log line give the exact `voxtype transcribe` command to retry it. The 20 most recent failed recordings are kept, readable only by your user. Set `[audio] keep_failed_recordings = false` to keep none.
 
