@@ -3,6 +3,12 @@
 use super::default_true;
 use serde::{Deserialize, Serialize};
 
+/// Hard upper bound for `[audio] warm_mic_secs` (2 minutes).
+pub const MAX_WARM_MIC_SECS: u64 = 120;
+
+/// Hard upper bound for `[audio] pre_roll_ms` (2 seconds).
+pub const MAX_PRE_ROLL_MS: u32 = 2_000;
+
 /// Audio capture configuration
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct AudioConfig {
@@ -67,6 +73,22 @@ pub struct AudioConfig {
     #[serde(default = "default_true")]
     pub wait_for_device: bool,
 
+    /// Keep the capture stream open for up to this many seconds after a
+    /// dictation stops (or cancels cleanly) so the next take starts with zero
+    /// PipeWire wake-up delay. `0` (default) closes the microphone immediately
+    /// after every dictation. Clamped to `0..=120`.
+    ///
+    /// Note: desktop microphone privacy indicators stay active while the stream
+    /// remains open during this window.
+    #[serde(default)]
+    pub warm_mic_secs: u64,
+
+    /// Milliseconds of 16 kHz mono audio kept in an in-memory ring buffer while
+    /// the microphone is warm (`warm_mic_secs > 0`) and prepended to the next
+    /// take. Cold starts never include pre-roll. Clamped to `0..=2000`.
+    #[serde(default = "default_pre_roll_ms")]
+    pub pre_roll_ms: u32,
+
     /// Audio feedback settings
     #[serde(default)]
     pub feedback: AudioFeedbackConfig,
@@ -125,6 +147,8 @@ impl Default for AudioConfig {
             duck_media_volume_percent: default_duck_media_volume_percent(),
             duck_media_fade_ms: default_duck_media_fade_ms(),
             wait_for_device: true,
+            warm_mic_secs: 0,
+            pre_roll_ms: default_pre_roll_ms(),
             feedback: AudioFeedbackConfig::default(),
             external_trigger_silence_timeout_secs: None,
             external_trigger_speech_threshold_dbfs: default_external_trigger_speech_threshold_dbfs(
@@ -163,6 +187,10 @@ fn default_duck_media_volume_percent() -> u8 {
 
 fn default_duck_media_fade_ms() -> u32 {
     150
+}
+
+fn default_pre_roll_ms() -> u32 {
+    250
 }
 
 fn default_external_trigger_speech_threshold_dbfs() -> f32 {
@@ -238,6 +266,17 @@ impl Default for AudioFeedbackConfig {
 }
 
 impl AudioConfig {
+    /// Effective warm-microphone hold window in seconds, clamped to `0..=120`.
+    pub fn effective_warm_mic_secs(&self) -> u64 {
+        self.warm_mic_secs.min(MAX_WARM_MIC_SECS)
+    }
+
+    /// Effective warm-microphone pre-roll duration in milliseconds, clamped to
+    /// `0..=2000`.
+    pub fn effective_pre_roll_ms(&self) -> u32 {
+        self.pre_roll_ms.min(MAX_PRE_ROLL_MS)
+    }
+
     /// Apply `VOXTYPE_*` environment overrides to this section.
     pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
         if let Some(device) = env.var("VOXTYPE_AUDIO_DEVICE") {
@@ -256,6 +295,16 @@ impl AudioConfig {
         }
         if let Some(val) = env.var("VOXTYPE_WAIT_FOR_DEVICE") {
             self.wait_for_device = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_AUDIO_WARM_MIC_SECS") {
+            if let Ok(secs) = val.parse::<u64>() {
+                self.warm_mic_secs = secs.min(MAX_WARM_MIC_SECS);
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_AUDIO_PRE_ROLL_MS") {
+            if let Ok(ms) = val.parse::<u32>() {
+                self.pre_roll_ms = ms.min(MAX_PRE_ROLL_MS);
+            }
         }
         if let Some(val) = env.var("VOXTYPE_PAUSE_MEDIA") {
             self.pause_media = crate::config::load::parse_bool_env(&val);
@@ -305,5 +354,22 @@ mod tests {
     fn wait_for_device_can_be_disabled() {
         let cfg: AudioConfig = toml::from_str("wait_for_device = false").unwrap();
         assert!(!cfg.wait_for_device);
+    }
+
+    #[test]
+    fn warm_mic_and_pre_roll_defaults_and_clamps() {
+        let default = AudioConfig::default();
+        assert_eq!(default.warm_mic_secs, 0);
+        assert_eq!(default.pre_roll_ms, 250);
+        assert_eq!(default.effective_warm_mic_secs(), 0);
+        assert_eq!(default.effective_pre_roll_ms(), 250);
+
+        let old_cfg: AudioConfig = toml::from_str("").unwrap();
+        assert_eq!(old_cfg.warm_mic_secs, 0);
+        assert_eq!(old_cfg.pre_roll_ms, 250);
+
+        let huge: AudioConfig = toml::from_str("warm_mic_secs = 999\npre_roll_ms = 9999").unwrap();
+        assert_eq!(huge.effective_warm_mic_secs(), MAX_WARM_MIC_SECS);
+        assert_eq!(huge.effective_pre_roll_ms(), MAX_PRE_ROLL_MS);
     }
 }

@@ -974,6 +974,33 @@ pub struct Cli {
     )]
     pub no_wait_for_device: bool,
 
+    /// Keep the microphone stream open for up to SECS seconds (0-120) after a dictation ends
+    #[arg(
+        long,
+        value_name = "SECS",
+        help_heading = "Audio",
+        hide_short_help = true,
+        value_parser = clap::value_parser!(u64).range(0..=120),
+        long_help = "Keep the microphone capture stream open for up to SECS seconds (0-120)\n\
+        after a dictation stops or cancels cleanly so back-to-back takes reuse the\n\
+        warm stream without a PipeWire wake-up gap (0 disables). Note: the desktop\n\
+        microphone privacy indicator stays active while the stream is warm."
+    )]
+    pub warm_mic_secs: Option<u64>,
+
+    /// Rolling in-memory pre-roll audio (0-2000 ms) prepended on warm microphone starts
+    #[arg(
+        long,
+        value_name = "MS",
+        help_heading = "Audio",
+        hide_short_help = true,
+        value_parser = clap::value_parser!(u32).range(0..=2000),
+        long_help = "Milliseconds (0-2000, default 250) of rolling in-memory audio kept\n\
+        while the microphone stream is warm and prepended to the next take.\n\
+        Cold starts never include pre-roll."
+    )]
+    pub pre_roll_ms: Option<u32>,
+
     // -- Output (delivery, timing, file output, hooks) --
     /// Force clipboard mode (don't try to type)
     #[arg(long, help_heading = "Output")]
@@ -1911,6 +1938,20 @@ mod tests {
             "--no-keep-failed-recordings"
         ])
         .is_err());
+    }
+
+    #[test]
+    fn warm_mic_and_pre_roll_flags_parse_and_validate_bounds() {
+        let cli = Cli::parse_from(["voxtype"]);
+        assert_eq!(cli.warm_mic_secs, None);
+        assert_eq!(cli.pre_roll_ms, None);
+
+        let cli = Cli::parse_from(["voxtype", "--warm-mic-secs", "30", "--pre-roll-ms", "400"]);
+        assert_eq!(cli.warm_mic_secs, Some(30));
+        assert_eq!(cli.pre_roll_ms, Some(400));
+
+        assert!(Cli::try_parse_from(["voxtype", "--warm-mic-secs", "121"]).is_err());
+        assert!(Cli::try_parse_from(["voxtype", "--pre-roll-ms", "2001"]).is_err());
     }
 
     #[test]

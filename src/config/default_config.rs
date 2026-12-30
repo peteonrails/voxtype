@@ -75,6 +75,17 @@ max_duration_secs = 60
 # silence when quiet (e.g. some noise suppressors) and the cue feels late.
 # wait_for_device = true
 
+# Keep the microphone capture stream open for up to this many seconds after
+# a dictation stops (or cancels cleanly) so back-to-back dictations start with
+# zero PipeWire wake-up delay (0..=120, 0 = off). Note: the desktop microphone
+# privacy indicator remains active during this window.
+# warm_mic_secs = 0
+
+# Milliseconds of in-memory rolling pre-roll audio prepended when a take starts
+# on a warm microphone stream (0..=2000). Unused on cold starts or when
+# warm_mic_secs = 0. Excluded from the too-short guard and saved failed audio.
+# pre_roll_ms = 250
+
 # Keep recording after the hotkey is released until the microphone goes quiet,
 # for at most this many milliseconds, so a word still being spoken isn't cut
 # off. Stops at once when it's already quiet. 0 disables it.

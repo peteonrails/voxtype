@@ -1095,6 +1095,44 @@ Also available as `--no-wait-for-device` (and `--wait-for-device` to override a 
 wait_for_device = false  # Signal recording start immediately
 ```
 
+### warm_mic_secs
+
+**Type:** Integer (`0`–`120`)
+**Default:** `0` (disabled)
+**Required:** No
+
+Keep the microphone capture stream open for up to this many seconds after a dictation stops (or cancels cleanly). Starting another dictation within that window reuses the already-open stream with zero PipeWire wake-up gap and prepends the rolling `pre_roll_ms` buffer below.
+
+When the timer expires, when a meeting starts, when the audio device changes, or when the daemon shuts down, the warm stream is closed cleanly. Cold starts (`warm_mic_secs = 0` or after the window has expired) behave identically to before and never include pre-roll.
+
+> **Privacy note:** While the stream stays open during `warm_mic_secs`, your desktop's microphone privacy indicator (panel icon, PipeWire active source) remains active even though Voxtype is idle and not recording to disk or showing the OSD. Audio received while warm is kept only in a tiny rolling in-memory ring buffer (`pre_roll_ms`) and overwritten continuously.
+
+Also available as `--warm-mic-secs <SECS>` or `VOXTYPE_AUDIO_WARM_MIC_SECS=<SECS>`.
+
+**Example:**
+```toml
+[audio]
+warm_mic_secs = 30
+pre_roll_ms = 250
+```
+
+### pre_roll_ms
+
+**Type:** Integer (`0`–`2000`)
+**Default:** `250`
+**Required:** No
+
+Milliseconds of 16 kHz mono audio kept in an in-memory ring buffer while the microphone stream is warm (`warm_mic_secs > 0`) and prepended when the next dictation starts on that warm stream.
+
+This catches the first syllable when you begin speaking a fraction of a second before the hotkey registers. Set to `0` to keep the stream warm without prepending pre-roll audio.
+
+Pre-roll audio is strictly excluded from:
+- cold starts (`warm_mic_secs = 0` or after the warm window expires),
+- the too-short recording guard (an accidental short tap is still discarded),
+- saved failed recordings (`keep_failed_recordings`) and cancel-recovery duration checks.
+
+Also available as `--pre-roll-ms <MS>` or `VOXTYPE_AUDIO_PRE_ROLL_MS=<MS>`.
+
 ---
 
 ## [audio.dead_input]

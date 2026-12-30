@@ -552,6 +552,18 @@ mod tests {
             }),
             Flag("VOXTYPE_GPU_REQUIRED", |c| c.whisper.gpu_required),
             Flag("VOXTYPE_WAIT_FOR_DEVICE", |c| c.audio.wait_for_device),
+            Value("VOXTYPE_AUDIO_WARM_MIC_SECS", "45", |c| {
+                c.audio.warm_mic_secs == 45
+            }),
+            Value("VOXTYPE_AUDIO_WARM_MIC_SECS", "999", |c| {
+                c.audio.warm_mic_secs == 120
+            }),
+            Value("VOXTYPE_AUDIO_PRE_ROLL_MS", "400", |c| {
+                c.audio.pre_roll_ms == 400
+            }),
+            Value("VOXTYPE_AUDIO_PRE_ROLL_MS", "5000", |c| {
+                c.audio.pre_roll_ms == 2000
+            }),
             Value("VOXTYPE_UINPUT_XKB_LAYOUT", "de", |c| {
                 c.output.uinput_xkb_layout.as_deref() == Some("de")
             }),

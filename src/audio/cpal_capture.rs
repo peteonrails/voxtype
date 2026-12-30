@@ -6,7 +6,8 @@
 //! Note: cpal::Stream is not Send, so we run the audio capture in a
 //! dedicated thread and communicate via channels.
 
-use super::{AudioCapture, CaptureRetention};
+use super::pre_roll::PreRollBuffer;
+use super::{AudioCapture, CaptureRetention, WarmResume};
 use crate::config::AudioConfig;
 use crate::error::AudioError;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -23,17 +24,40 @@ enum CaptureCommand {
     Stop(oneshot::Sender<Vec<f32>>),
     /// Get current samples and clear the buffer (for continuous recording)
     GetSamples(oneshot::Sender<Vec<f32>>),
+    /// End the current take while keeping the capture stream alive in warm idle,
+    /// buffering the last `pre_roll_ms` milliseconds in memory (#1191).
+    ParkWarm {
+        pre_roll_ms: u32,
+        response_tx: oneshot::Sender<(Vec<f32>, bool)>,
+    },
+    /// Resume a parked warm stream for a new take, returning any buffered
+    /// pre-roll samples (#1191).
+    ResumeWarm {
+        retention: CaptureRetention,
+        tx: mpsc::Sender<Vec<f32>>,
+        response_tx: oneshot::Sender<Result<Vec<f32>, AudioError>>,
+    },
+}
+
+enum CaptureSinkMode {
+    Active {
+        retention: CaptureRetention,
+        samples: Vec<f32>,
+        tx: mpsc::Sender<Vec<f32>>,
+    },
+    WarmIdle {
+        pre_roll: PreRollBuffer,
+    },
 }
 
 /// Shared sink receiving resampled 16 kHz mono chunks from the audio callback.
 ///
 /// Extracted so both `build_stream` and deterministic unit tests exercise the
-/// exact same retention, chunk-delivery, and stop-flush behaviour (#953).
+/// exact same retention, warm-idle pre-roll, chunk-delivery, and stop-flush
+/// behaviour (#953, #1191).
 #[derive(Clone)]
 struct CaptureSink {
-    retention: CaptureRetention,
-    samples: Arc<Mutex<Vec<f32>>>,
-    tx: mpsc::Sender<Vec<f32>>,
+    mode: Arc<Mutex<CaptureSinkMode>>,
     captured_samples: Arc<AtomicU64>,
 }
 
@@ -44,9 +68,11 @@ impl CaptureSink {
         captured_samples: Arc<AtomicU64>,
     ) -> Self {
         Self {
-            retention,
-            samples: Arc::new(Mutex::new(Vec::new())),
-            tx,
+            mode: Arc::new(Mutex::new(CaptureSinkMode::Active {
+                retention,
+                samples: Vec::new(),
+                tx,
+            })),
             captured_samples,
         }
     }
@@ -55,46 +81,132 @@ impl CaptureSink {
         if chunk.is_empty() {
             return;
         }
-        self.captured_samples
-            .fetch_add(chunk.len() as u64, Ordering::Relaxed);
-        if self.retention == CaptureRetention::Retain {
-            if let Ok(mut guard) = self.samples.lock() {
-                guard.extend_from_slice(&chunk);
+        let Ok(mut guard) = self.mode.lock() else {
+            return;
+        };
+        match &mut *guard {
+            CaptureSinkMode::Active {
+                retention,
+                samples,
+                tx,
+            } => {
+                self.captured_samples
+                    .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                if *retention == CaptureRetention::Retain {
+                    samples.extend_from_slice(&chunk);
+                }
+                // Bounded, non-blocking delivery (ignore full/closed receiver).
+                let _ = tx.try_send(chunk);
+            }
+            CaptureSinkMode::WarmIdle { pre_roll } => {
+                // Keep only the bounded rolling pre-roll window while warm;
+                // nothing goes to any OSD/streaming channel.
+                pre_roll.push(&chunk);
             }
         }
-        // Bounded, non-blocking delivery (ignore full/closed receiver).
-        let _ = self.tx.try_send(chunk);
     }
 
     fn take_samples(&self) -> Vec<f32> {
-        match self.retention {
-            CaptureRetention::Retain => {
-                let mut guard = self.samples.lock().unwrap();
-                std::mem::take(&mut *guard)
+        let mut guard = self.mode.lock().unwrap();
+        match &mut *guard {
+            CaptureSinkMode::Active {
+                retention: CaptureRetention::Retain,
+                samples,
+                ..
+            } => std::mem::take(samples),
+            CaptureSinkMode::Active {
+                retention: CaptureRetention::ChannelOnly,
+                ..
             }
-            CaptureRetention::ChannelOnly => Vec::new(),
+            | CaptureSinkMode::WarmIdle { .. } => Vec::new(),
         }
     }
 
+    /// Transition from `Active` to `WarmIdle`, returning the finished take's
+    /// retained samples (empty in `ChannelOnly` mode) and dropping the old
+    /// chunk channel sender so any active chunk pump terminates cleanly.
+    fn enter_warm(&self, sample_rate: u32, pre_roll_ms: u32) -> Vec<f32> {
+        let mut guard = self.mode.lock().unwrap();
+        let collected = match &mut *guard {
+            CaptureSinkMode::Active {
+                retention: CaptureRetention::Retain,
+                samples,
+                ..
+            } => std::mem::take(samples),
+            CaptureSinkMode::Active {
+                retention: CaptureRetention::ChannelOnly,
+                ..
+            }
+            | CaptureSinkMode::WarmIdle { .. } => Vec::new(),
+        };
+        *guard = CaptureSinkMode::WarmIdle {
+            pre_roll: PreRollBuffer::new(sample_rate, pre_roll_ms),
+        };
+        collected
+    }
+
+    /// Transition from `WarmIdle` back to `Active` for a new take, draining
+    /// the pre-roll ring buffer. In `Retain` mode the pre-roll is prepended to
+    /// the take's internal buffer; live `captured_samples` starts at 0.
+    fn resume_warm(
+        &self,
+        retention: CaptureRetention,
+        tx: mpsc::Sender<Vec<f32>>,
+    ) -> Result<Vec<f32>, AudioError> {
+        let mut guard = self.mode.lock().unwrap();
+        let pre_roll = match &mut *guard {
+            CaptureSinkMode::WarmIdle { pre_roll } => pre_roll.take(),
+            CaptureSinkMode::Active { .. } => {
+                return Err(AudioError::StreamError(
+                    "audio capture is not in warm idle state".to_string(),
+                ));
+            }
+        };
+        let initial_samples = if retention == CaptureRetention::Retain {
+            pre_roll.clone()
+        } else {
+            Vec::new()
+        };
+        self.captured_samples.store(0, Ordering::Relaxed);
+        *guard = CaptureSinkMode::Active {
+            retention,
+            samples: initial_samples,
+            tx,
+        };
+        Ok(pre_roll)
+    }
+
     fn finish_stop(&self, tail: Vec<f32>) -> Vec<f32> {
-        if !tail.is_empty() {
-            self.captured_samples
-                .fetch_add(tail.len() as u64, Ordering::Relaxed);
-        }
-        match self.retention {
-            CaptureRetention::Retain => {
-                let mut guard = self.samples.lock().unwrap();
+        let mut guard = self.mode.lock().unwrap();
+        match &mut *guard {
+            CaptureSinkMode::Active {
+                retention: CaptureRetention::Retain,
+                samples,
+                ..
+            } => {
                 if !tail.is_empty() {
-                    guard.extend_from_slice(&tail);
+                    self.captured_samples
+                        .fetch_add(tail.len() as u64, Ordering::Relaxed);
+                    samples.extend_from_slice(&tail);
                 }
                 // Taken, not cloned: a long recording can exceed 100 MB, and
                 // on macOS a leaked stream closure can still hold this buffer.
-                std::mem::take(&mut *guard)
+                std::mem::take(samples)
             }
-            CaptureRetention::ChannelOnly => {
+            CaptureSinkMode::Active {
+                retention: CaptureRetention::ChannelOnly,
+                tx,
+                ..
+            } => {
                 if !tail.is_empty() {
-                    let _ = self.tx.try_send(tail);
+                    self.captured_samples
+                        .fetch_add(tail.len() as u64, Ordering::Relaxed);
+                    let _ = tx.try_send(tail);
                 }
+                Vec::new()
+            }
+            CaptureSinkMode::WarmIdle { pre_roll } => {
+                pre_roll.clear();
                 Vec::new()
             }
         }
@@ -104,8 +216,9 @@ impl CaptureSink {
 fn finalize_stop_samples(
     retention: CaptureRetention,
     samples: Vec<f32>,
+    was_warm: bool,
 ) -> Result<Vec<f32>, AudioError> {
-    if retention == CaptureRetention::Retain && samples.is_empty() {
+    if !was_warm && retention == CaptureRetention::Retain && samples.is_empty() {
         return Err(AudioError::EmptyRecording);
     }
     Ok(samples)
@@ -127,7 +240,9 @@ pub struct CpalCapture {
     config: AudioConfig,
     /// Whether this capture retains a full PCM buffer or streams channel-only.
     retention: CaptureRetention,
-    /// Total resampled samples seen during the active/most-recent capture.
+    /// True while parked in warm idle between takes (#1191).
+    warm: bool,
+    /// Total resampled live samples seen during the active/most-recent take.
     captured_samples: Arc<AtomicU64>,
     /// Command sender to the capture thread
     cmd_tx: Option<std::sync::mpsc::Sender<CaptureCommand>>,
@@ -149,6 +264,7 @@ impl CpalCapture {
         Ok(Self {
             config: config.clone(),
             retention,
+            warm: false,
             captured_samples: Arc::new(AtomicU64::new(0)),
             cmd_tx: None,
             thread_handle: None,
@@ -436,6 +552,47 @@ impl AudioCapture for CpalCapture {
                         let samples = sink_for_thread.take_samples();
                         let _ = response_tx.send(samples);
                     }
+                    Ok(CaptureCommand::ParkWarm {
+                        pre_roll_ms,
+                        response_tx,
+                    }) => {
+                        if stream_dead.load(Ordering::SeqCst) {
+                            let _ = stream.pause();
+                            drop(stream);
+                            tracing::error!(
+                                "Audio device '{}' failed during this recording; \
+                                 not keeping stream warm.",
+                                device_label
+                            );
+                            let tail = resampler_for_stop
+                                .lock()
+                                .ok()
+                                .and_then(|mut guard| guard.as_mut().map(|r| r.flush()))
+                                .unwrap_or_default();
+                            let collected = sink_for_thread.finish_stop(tail);
+                            let _ = response_tx.send((collected, false));
+                            break;
+                        }
+                        let collected = sink_for_thread.enter_warm(target_sample_rate, pre_roll_ms);
+                        let _ = response_tx.send((collected, true));
+                    }
+                    Ok(CaptureCommand::ResumeWarm {
+                        retention,
+                        tx,
+                        response_tx,
+                    }) => {
+                        if stream_dead.load(Ordering::SeqCst) {
+                            let _ = stream.pause();
+                            drop(stream);
+                            let _ = response_tx.send(Err(AudioError::StreamError(format!(
+                                "warm audio device '{}' disconnected",
+                                device_label
+                            ))));
+                            break;
+                        }
+                        let result = sink_for_thread.resume_warm(retention, tx);
+                        let _ = response_tx.send(result);
+                    }
                     Err(_) => {
                         // Channel closed, exit thread. Pause for the same
                         // reason as Stop: drop alone may not stop the unit.
@@ -469,6 +626,7 @@ impl AudioCapture for CpalCapture {
             Ok(Ok(Ok(()))) => {}
         }
 
+        self.warm = false;
         self.cmd_tx = Some(cmd_tx);
         self.thread_handle = Some(thread_handle);
 
@@ -476,6 +634,8 @@ impl AudioCapture for CpalCapture {
     }
 
     async fn stop(&mut self) -> Result<Vec<f32>, AudioError> {
+        let was_warm = self.warm;
+        self.warm = false;
         // Send stop command and get samples back
         let samples = if let Some(cmd_tx) = self.cmd_tx.take() {
             let (response_tx, response_rx) = oneshot::channel();
@@ -521,14 +681,15 @@ impl AudioCapture for CpalCapture {
         };
         let duration_secs = count as f32 / self.config.sample_rate as f32;
         tracing::debug!(
-            "Audio capture stopped: {} retained samples, {} captured ({:.2}s, retention={:?})",
+            "Audio capture stopped: {} retained samples, {} captured ({:.2}s, retention={:?}, was_warm={})",
             samples.len(),
             count,
             duration_secs,
-            self.retention
+            self.retention,
+            was_warm
         );
 
-        finalize_stop_samples(self.retention, samples)
+        finalize_stop_samples(self.retention, samples, was_warm)
     }
 
     async fn get_samples(&mut self) -> Vec<f32> {
@@ -555,6 +716,138 @@ impl AudioCapture for CpalCapture {
 
     fn captured_samples(&self) -> Option<u64> {
         Some(self.captured_samples.load(Ordering::Relaxed))
+    }
+
+    async fn park_warm(&mut self, pre_roll_ms: u32) -> Result<(Vec<f32>, bool), AudioError> {
+        let Some(ref cmd_tx) = self.cmd_tx else {
+            return Err(AudioError::EmptyRecording);
+        };
+        let (response_tx, response_rx) = oneshot::channel();
+        if cmd_tx
+            .send(CaptureCommand::ParkWarm {
+                pre_roll_ms,
+                response_tx,
+            })
+            .is_err()
+        {
+            self.cmd_tx = None;
+            if let Some(handle) = self.thread_handle.take() {
+                let _ = handle.join();
+            }
+            return Err(AudioError::StreamError(
+                "Capture thread exited unexpectedly".to_string(),
+            ));
+        }
+
+        const PARK_TIMEOUT_SECS: u32 = 5;
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(u64::from(PARK_TIMEOUT_SECS)),
+            response_rx,
+        )
+        .await
+        {
+            Ok(Ok((samples, true))) => {
+                self.warm = true;
+                tracing::debug!(
+                    "Audio capture parked warm: {} retained samples (pre_roll={}ms)",
+                    samples.len(),
+                    pre_roll_ms
+                );
+                Ok((samples, true))
+            }
+            Ok(Ok((samples, false))) => {
+                self.warm = false;
+                self.cmd_tx = None;
+                if let Some(handle) = self.thread_handle.take() {
+                    let _ = handle.join();
+                }
+                finalize_stop_samples(self.retention, samples, false).map(|s| (s, false))
+            }
+            Ok(Err(_)) => {
+                self.warm = false;
+                self.cmd_tx = None;
+                if let Some(handle) = self.thread_handle.take() {
+                    let _ = handle.join();
+                }
+                Err(AudioError::StreamError("Channel closed".to_string()))
+            }
+            Err(_) => {
+                self.warm = false;
+                self.cmd_tx = None;
+                tracing::warn!(
+                    "Timed out after {}s parking audio capture warm",
+                    PARK_TIMEOUT_SECS
+                );
+                Err(AudioError::Timeout(PARK_TIMEOUT_SECS))
+            }
+        }
+    }
+
+    async fn resume_warm(&mut self, retention: CaptureRetention) -> Result<WarmResume, AudioError> {
+        let Some(ref cmd_tx) = self.cmd_tx else {
+            return Err(AudioError::StreamError(
+                "no warm capture stream available".to_string(),
+            ));
+        };
+        let (chunk_tx, chunk_rx) = mpsc::channel(64);
+        let (response_tx, response_rx) = oneshot::channel();
+        if cmd_tx
+            .send(CaptureCommand::ResumeWarm {
+                retention,
+                tx: chunk_tx,
+                response_tx,
+            })
+            .is_err()
+        {
+            self.warm = false;
+            self.cmd_tx = None;
+            if let Some(handle) = self.thread_handle.take() {
+                let _ = handle.join();
+            }
+            return Err(AudioError::StreamError(
+                "warm capture thread exited".to_string(),
+            ));
+        }
+
+        const RESUME_TIMEOUT_SECS: u32 = 3;
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(u64::from(RESUME_TIMEOUT_SECS)),
+            response_rx,
+        )
+        .await
+        {
+            Ok(Ok(Ok(pre_roll))) => {
+                self.retention = retention;
+                self.warm = false;
+                tracing::debug!(
+                    "Resumed warm audio capture with {} pre-roll samples (retention={:?})",
+                    pre_roll.len(),
+                    retention
+                );
+                Ok(WarmResume { chunk_rx, pre_roll })
+            }
+            Ok(Ok(Err(err))) => {
+                self.warm = false;
+                self.cmd_tx = None;
+                if let Some(handle) = self.thread_handle.take() {
+                    let _ = handle.join();
+                }
+                Err(err)
+            }
+            Ok(Err(_)) => {
+                self.warm = false;
+                self.cmd_tx = None;
+                if let Some(handle) = self.thread_handle.take() {
+                    let _ = handle.join();
+                }
+                Err(AudioError::StreamError("Channel closed".to_string()))
+            }
+            Err(_) => {
+                self.warm = false;
+                self.cmd_tx = None;
+                Err(AudioError::Timeout(RESUME_TIMEOUT_SECS))
+            }
+        }
     }
 }
 
@@ -692,9 +985,14 @@ mod tests {
 
         // Retained buffer must never allocate or accumulate samples.
         {
-            let guard = sink.samples.lock().unwrap();
-            assert!(guard.is_empty());
-            assert_eq!(guard.capacity(), 0);
+            let guard = sink.mode.lock().unwrap();
+            match &*guard {
+                super::CaptureSinkMode::Active { samples, .. } => {
+                    assert!(samples.is_empty());
+                    assert_eq!(samples.capacity(), 0);
+                }
+                super::CaptureSinkMode::WarmIdle { .. } => panic!("expected active sink"),
+            }
         }
         assert!(sink.take_samples().is_empty());
 
@@ -708,7 +1006,8 @@ mod tests {
         assert!(rx.try_recv().is_err());
 
         assert!(
-            super::finalize_stop_samples(super::CaptureRetention::ChannelOnly, stopped).is_ok()
+            super::finalize_stop_samples(super::CaptureRetention::ChannelOnly, stopped, false)
+                .is_ok()
         );
     }
 
@@ -725,18 +1024,28 @@ mod tests {
         assert_eq!(stopped, vec![0.1, 0.2, 0.3, 0.4, 0.5]);
         assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), 5);
         // Stop takes the buffer instead of cloning, leaving it empty.
-        assert!(sink.samples.lock().unwrap().is_empty());
+        {
+            let guard = sink.mode.lock().unwrap();
+            match &*guard {
+                super::CaptureSinkMode::Active { samples, .. } => assert!(samples.is_empty()),
+                super::CaptureSinkMode::WarmIdle { .. } => panic!("expected active sink"),
+            }
+        }
 
         assert_eq!(rx.try_recv().unwrap(), vec![0.1, 0.2]);
         assert_eq!(rx.try_recv().unwrap(), vec![0.3, 0.4]);
         assert!(rx.try_recv().is_err());
 
         assert!(matches!(
-            super::finalize_stop_samples(super::CaptureRetention::Retain, Vec::new()),
+            super::finalize_stop_samples(super::CaptureRetention::Retain, Vec::new(), false),
             Err(super::AudioError::EmptyRecording)
         ));
+        // Stopping a parked warm stream with no active recording is not an error.
+        assert!(
+            super::finalize_stop_samples(super::CaptureRetention::Retain, Vec::new(), true).is_ok()
+        );
         assert_eq!(
-            super::finalize_stop_samples(super::CaptureRetention::Retain, stopped).unwrap(),
+            super::finalize_stop_samples(super::CaptureRetention::Retain, stopped, false).unwrap(),
             vec![0.1, 0.2, 0.3, 0.4, 0.5]
         );
     }
@@ -769,7 +1078,80 @@ mod tests {
 
         assert_eq!(rx.try_recv().unwrap(), vec![0.1, 0.2]);
         assert!(rx.try_recv().is_err());
-        assert!(sink.samples.lock().unwrap().is_empty());
+        {
+            let guard = sink.mode.lock().unwrap();
+            match &*guard {
+                super::CaptureSinkMode::Active { samples, .. } => assert!(samples.is_empty()),
+                super::CaptureSinkMode::WarmIdle { .. } => panic!("expected active sink"),
+            }
+        }
         assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn warm_idle_buffers_pre_roll_and_prepends_on_resume() {
+        let (tx1, mut rx1) = tokio::sync::mpsc::channel(8);
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let sink = super::CaptureSink::new(super::CaptureRetention::Retain, tx1, counter.clone());
+
+        // First take records [0.1, 0.2].
+        sink.push(vec![0.1, 0.2]);
+        let take1 = sink.enter_warm(16_000, 1); // 16-sample pre-roll window
+        assert_eq!(take1, vec![0.1, 0.2]);
+        // Old chunk sender is dropped on enter_warm, closing rx1 after buffered chunks.
+        assert_eq!(rx1.try_recv().unwrap(), vec![0.1, 0.2]);
+        assert!(matches!(
+            rx1.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+        ));
+
+        // While warm, push 20 samples: only the newest 16 stay in pre-roll and
+        // live captured_samples does not advance.
+        let before = counter.load(std::sync::atomic::Ordering::Relaxed);
+        let warm_audio: Vec<f32> = (0..20).map(|i| i as f32).collect();
+        sink.push(warm_audio);
+        assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), before);
+
+        // Resume for a second take in Retain mode: pre-roll is returned AND
+        // prepended to the retained buffer, while live captured_samples resets to 0.
+        let (tx2, mut rx2) = tokio::sync::mpsc::channel(8);
+        let pre_roll = sink
+            .resume_warm(super::CaptureRetention::Retain, tx2)
+            .unwrap();
+        assert_eq!(pre_roll.len(), 16);
+        assert_eq!(pre_roll[0], 4.0);
+        assert_eq!(*pre_roll.last().unwrap(), 19.0);
+        assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+        // Push live audio for take 2.
+        sink.push(vec![100.0, 101.0]);
+        assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert_eq!(rx2.try_recv().unwrap(), vec![100.0, 101.0]);
+
+        let take2 = sink.finish_stop(Vec::new());
+        assert_eq!(take2.len(), 18);
+        assert_eq!(&take2[..16], pre_roll.as_slice());
+        assert_eq!(&take2[16..], &[100.0, 101.0]);
+    }
+
+    #[test]
+    fn warm_resume_channel_only_returns_pre_roll_without_retaining_buffer() {
+        let (tx1, _rx1) = tokio::sync::mpsc::channel(8);
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let sink = super::CaptureSink::new(super::CaptureRetention::Retain, tx1, counter.clone());
+
+        let _ = sink.enter_warm(16_000, 1); // 16 samples
+        sink.push(vec![0.5; 10]);
+
+        let (tx2, mut rx2) = tokio::sync::mpsc::channel(8);
+        let pre_roll = sink
+            .resume_warm(super::CaptureRetention::ChannelOnly, tx2)
+            .unwrap();
+        assert_eq!(pre_roll, vec![0.5; 10]);
+
+        sink.push(vec![0.9; 4]);
+        assert_eq!(rx2.try_recv().unwrap(), vec![0.9; 4]);
+        assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), 4);
+        assert!(sink.finish_stop(Vec::new()).is_empty());
     }
 }

@@ -1589,6 +1589,16 @@ pub struct Daemon {
     /// this independently of the backend tap so a failed stream can fall back
     /// to ordinary batch transcription.
     streaming_recovery_audio: Vec<f32>,
+    /// Pre-roll samples at the front of `streaming_recovery_audio` (#1191).
+    streaming_pre_roll_samples: usize,
+    /// Open capture stream kept warm between dictations when
+    /// `[audio] warm_mic_secs > 0` (#1191).
+    warm_capture: Option<audio::pre_roll::WarmCapture>,
+    /// Pre-roll sample count prepended to the currently recording take (#1191).
+    current_take_pre_roll_samples: usize,
+    /// Pre-roll sample count at the front of `State::Transcribing { audio }`,
+    /// stripped before writing failed recordings (#1191).
+    transcribing_pre_roll_samples: usize,
     /// Deadline armed when the microphone stops while the backend drains.
     /// An absolute deadline survives unrelated select! iterations.
     streaming_stop_deadline: Option<tokio::time::Instant>,
@@ -2000,6 +2010,10 @@ impl Daemon {
             streaming_drain_pump: None,
             streaming_preview: None,
             streaming_recovery_audio: Vec::new(),
+            streaming_pre_roll_samples: 0,
+            warm_capture: None,
+            current_take_pre_roll_samples: 0,
+            transcribing_pre_roll_samples: 0,
             streaming_stop_deadline: None,
             streaming_recovery_file_output_path: None,
             disowned_streaming_chain: None,
@@ -2632,14 +2646,140 @@ impl Daemon {
     /// Hold the "listening" cues until the device delivers real samples
     /// (see [`audio::wait_for_signal`]). Returns the chunk that proved the
     /// device warm, which the caller must hand to the chunk pump.
+    ///
+    /// On cold starts, emits a PipeWire idle-suspension warning (#817) if
+    /// reaching the first live audio frame took longer than 200 ms.
     async fn await_device_warmup(
         &self,
         chunk_rx: &mut tokio::sync::mpsc::Receiver<Vec<f32>>,
+        capture_started: Instant,
     ) -> Option<Vec<f32>> {
         if !self.config.audio.wait_for_device {
+            if let Some(warning) = audio::pre_roll::cold_start_wakeup_warning(
+                capture_started.elapsed(),
+                self.config.audio.effective_warm_mic_secs(),
+            ) {
+                tracing::warn!("{warning}");
+            }
             return None;
         }
-        audio::wait_for_signal(chunk_rx, DEVICE_WARMUP_TIMEOUT).await
+        let chunk = audio::wait_for_signal(chunk_rx, DEVICE_WARMUP_TIMEOUT).await;
+        if chunk.is_some() {
+            if let Some(warning) = audio::pre_roll::cold_start_wakeup_warning(
+                capture_started.elapsed(),
+                self.config.audio.effective_warm_mic_secs(),
+            ) {
+                tracing::warn!("{warning}");
+            }
+        }
+        chunk
+    }
+
+    /// Expiry deadline for the parked warm microphone stream, if one is open.
+    fn warm_capture_deadline(&self) -> Option<tokio::time::Instant> {
+        self.warm_capture.as_ref().map(|w| w.expires_at)
+    }
+
+    /// Close any warm microphone stream cleanly (#1191).
+    async fn teardown_warm_capture(&mut self, reason: &str) {
+        if let Some(mut warm) = self.warm_capture.take() {
+            tracing::debug!(reason, device = %warm.device, "Closing warm microphone stream");
+            let _ = warm.capture.stop().await;
+        }
+    }
+
+    /// If `config.toml` changed while idle and altered the configured audio
+    /// device, sample rate, or disabled `warm_mic_secs`, tear down any open
+    /// warm capture stream immediately (#1191).
+    async fn check_warm_capture_config_changed(&mut self, idle: bool) {
+        if !idle || self.warm_capture.is_none() {
+            return;
+        }
+        let Some(path) = self.config_path.as_deref() else {
+            return;
+        };
+        let Ok(file) = crate::config::load_config(Some(path)) else {
+            return;
+        };
+        let changed = self.warm_capture.as_ref().is_some_and(|warm| {
+            file.audio.effective_warm_mic_secs() == 0
+                || file.audio.device != warm.device
+                || file.audio.sample_rate != warm.sample_rate
+        });
+        if changed {
+            self.teardown_warm_capture("audio config changed on disk")
+                .await;
+        }
+    }
+
+    /// Attempt to reuse the parked warm capture stream for a new take with
+    /// zero PipeWire wake-up gap (#1191). Returns `None` on cold starts, after
+    /// expiry, on device/sample-rate change, or if the warm stream died.
+    async fn try_take_warm_capture(
+        &mut self,
+        retention: audio::CaptureRetention,
+    ) -> Option<(Box<dyn AudioCapture>, audio::WarmResume)> {
+        let mut warm = self.warm_capture.take()?;
+        let warm_secs = self.config.audio.effective_warm_mic_secs();
+        if !warm.is_reusable_at(
+            &self.config.audio.device,
+            self.config.audio.sample_rate,
+            warm_secs,
+            tokio::time::Instant::now(),
+        ) {
+            tracing::debug!(
+                warm_device = %warm.device,
+                configured_device = %self.config.audio.device,
+                "Warm microphone stream no longer valid; closing before cold start"
+            );
+            let _ = warm.capture.stop().await;
+            return None;
+        }
+        match warm.capture.resume_warm(retention).await {
+            Ok(resumed) => {
+                tracing::debug!(
+                    pre_roll_samples = resumed.pre_roll.len(),
+                    device = %warm.device,
+                    "Reusing warm microphone stream"
+                );
+                Some((warm.capture, resumed))
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "Warm microphone stream unavailable ({error}); opening fresh capture"
+                );
+                let _ = warm.capture.stop().await;
+                None
+            }
+        }
+    }
+
+    /// End a take's capture, keeping the stream warm for `warm_mic_secs` when
+    /// enabled and `allow_warm` is true (normal stop or clean cancel), or
+    /// stopping it outright otherwise (#1191).
+    async fn finish_capture(
+        &mut self,
+        mut capture: Box<dyn AudioCapture>,
+        allow_warm: bool,
+    ) -> std::result::Result<Vec<f32>, crate::error::AudioError> {
+        let warm_secs = self.config.audio.effective_warm_mic_secs();
+        if allow_warm && warm_secs > 0 && self.meeting_daemon.is_none() {
+            self.teardown_warm_capture("replacing prior warm stream")
+                .await;
+            let pre_roll_ms = self.config.audio.effective_pre_roll_ms();
+            let (samples, kept_warm) = capture.park_warm(pre_roll_ms).await?;
+            if kept_warm {
+                self.warm_capture = Some(audio::pre_roll::WarmCapture {
+                    capture,
+                    device: self.config.audio.device.clone(),
+                    sample_rate: self.config.audio.sample_rate,
+                    expires_at: tokio::time::Instant::now() + Duration::from_secs(warm_secs),
+                });
+            }
+            Ok(samples)
+        } else {
+            capture.stop().await
+        }
     }
 
     /// Like [`Self::await_device_warmup`], also collecting any leading
@@ -2648,11 +2788,28 @@ impl Daemon {
     async fn await_device_warmup_with_skipped(
         &self,
         chunk_rx: &mut tokio::sync::mpsc::Receiver<Vec<f32>>,
+        capture_started: Instant,
     ) -> (Option<Vec<f32>>, Vec<Vec<f32>>) {
         if !self.config.audio.wait_for_device {
+            if let Some(warning) = audio::pre_roll::cold_start_wakeup_warning(
+                capture_started.elapsed(),
+                self.config.audio.effective_warm_mic_secs(),
+            ) {
+                tracing::warn!("{warning}");
+            }
             return (None, Vec::new());
         }
-        audio::wait_for_signal_with_skipped(chunk_rx, DEVICE_WARMUP_TIMEOUT).await
+        let (chunk, skipped) =
+            audio::wait_for_signal_with_skipped(chunk_rx, DEVICE_WARMUP_TIMEOUT).await;
+        if chunk.is_some() {
+            if let Some(warning) = audio::pre_roll::cold_start_wakeup_warning(
+                capture_started.elapsed(),
+                self.config.audio.effective_warm_mic_secs(),
+            ) {
+                tracing::warn!("{warning}");
+            }
+        }
+        (chunk, skipped)
     }
 
     /// Start a batch (non-streaming) audio capture. `track_silence` arms
@@ -2675,12 +2832,69 @@ impl Daemon {
         discard_stale_cancel(self.start_request);
         discard_stale_skip_post_process(self.start_request);
         #[cfg(test)]
-        let capture = match self.history_test_capture.take() {
+        let test_capture = self.history_test_capture.take();
+        #[cfg(not(test))]
+        let test_capture: Option<Box<dyn AudioCapture>> = None;
+
+        if test_capture.is_none() {
+            if let Some((capture, resumed)) = self
+                .try_take_warm_capture(audio::CaptureRetention::Retain)
+                .await
+            {
+                self.current_take_pre_roll_samples = resumed.pre_roll.len();
+                self.is_external_trigger = track_silence;
+                let speech_tracker = self.new_speech_tracker(track_silence);
+                self.silence_tracker = speech_tracker.clone();
+                let guard = self.start_dead_input_guard();
+                let sink = self.level_hub.as_ref().map(|hub| hub.frame_sink());
+
+                if let Some(handle) = self.level_emitter_task.take() {
+                    handle.abort();
+                }
+                self.streaming_vad = None;
+                let mut vad_tap = None;
+                if self.should_use_streaming_vad() {
+                    if let Some(mut session) = self
+                        .vad
+                        .as_ref()
+                        .and_then(|vad| vad.start_streaming_session())
+                    {
+                        if let Some(tap) = session.take_tap() {
+                            if !resumed.pre_roll.is_empty() {
+                                tap.try_send(resumed.pre_roll);
+                            }
+                            vad_tap = Some(tap);
+                            self.streaming_vad = Some(session);
+                        }
+                    }
+                }
+                if audio::levels::needs_chunk_pump(
+                    sink.is_some(),
+                    speech_tracker.is_some(),
+                    guard.is_some(),
+                    vad_tap.is_some(),
+                ) {
+                    self.level_emitter_task = Some(audio::levels::spawn_chunk_pump_with_vad_tap(
+                        resumed.chunk_rx,
+                        None,
+                        sink,
+                        None,
+                        speech_tracker,
+                        guard,
+                        vad_tap,
+                    ));
+                }
+                self.capture_notices.clear();
+                return Ok(capture);
+            }
+        }
+
+        self.current_take_pre_roll_samples = 0;
+        let capture = match test_capture {
             Some(capture) => Ok(capture),
             None => audio::create_capture(&self.config.audio),
         };
-        #[cfg(not(test))]
-        let capture = audio::create_capture(&self.config.audio);
+        let capture_started = Instant::now();
         match capture {
             Ok(mut capture) => match capture.start().await {
                 Ok(mut chunk_rx) => {
@@ -2692,8 +2906,9 @@ impl Daemon {
                     // independently of this channel. The warm chunk goes to
                     // the chunk pump below, so the OSD, the silence tracker
                     // and the dead-input guard see the first real samples.
-                    let (warm_chunk, skipped_zero_chunks) =
-                        self.await_device_warmup_with_skipped(&mut chunk_rx).await;
+                    let (warm_chunk, skipped_zero_chunks) = self
+                        .await_device_warmup_with_skipped(&mut chunk_rx, capture_started)
+                        .await;
                     self.is_external_trigger = track_silence;
                     let speech_tracker = self.new_speech_tracker(track_silence);
                     self.silence_tracker = speech_tracker.clone();
@@ -2902,6 +3117,7 @@ impl Daemon {
         // other terms on it.
         transcriber.set_vocabulary(&self.recording_vocabulary_terms());
         self.streaming_recovery_audio.clear();
+        self.streaming_pre_roll_samples = 0;
         self.streaming_stop_deadline = None;
         self.streaming_recovery_file_output_path = None;
         self.disowned_streaming_chain = None;
@@ -3091,8 +3307,9 @@ impl Daemon {
             tracing::info!("Eager recording stopped ({:.1}s)", duration.as_secs_f32());
 
             // Stop audio capture and get remaining samples
-            if let Some(mut capture) = audio_capture.take() {
-                if let Ok(final_samples) = capture.stop().await {
+            self.current_take_pre_roll_samples = 0;
+            if let Some(capture) = audio_capture.take() {
+                if let Ok(final_samples) = self.finish_capture(capture, true).await {
                     if let State::EagerRecording {
                         accumulated_audio, ..
                     } = state
@@ -3182,22 +3399,25 @@ impl Daemon {
 
     /// Early-stop the streaming capture: cut audio flow to the backend,
     /// retain the capture's complete sample buffer when enabled, start the
-    /// OSD silence pump, and stop the mic.
+    /// OSD silence pump, and stop (or park warm) the mic.
     async fn stop_streaming_capture(&mut self, audio_capture: &mut Option<Box<dyn AudioCapture>>) {
         self.disarm_dead_input_guard();
         self.cut_streaming_audio();
         self.start_streaming_drain_pump();
-        if let Some(mut capture) = audio_capture.take() {
-            match capture.stop().await {
+        if let Some(capture) = audio_capture.take() {
+            let pre_roll_samples = std::mem::take(&mut self.current_take_pre_roll_samples);
+            let live_counter = capture.captured_samples();
+            match self.finish_capture(capture, true).await {
                 Ok(samples) => {
                     let sample_count = if !samples.is_empty() {
-                        samples.len() as u64
+                        audio::pre_roll::live_sample_count(samples.len(), pre_roll_samples) as u64
                     } else {
-                        capture.captured_samples().unwrap_or(0)
+                        live_counter.unwrap_or(0)
                     };
                     self.history_note(|pending| pending.entry.audio_ms = sample_count / 16);
                     // Kept for `end_streaming`, which recovers the dictation
                     // from it if the backend fails before typing anything.
+                    self.streaming_pre_roll_samples = pre_roll_samples;
                     self.streaming_recovery_audio = samples;
                 }
                 Err(error) => tracing::warn!("Streaming capture stop failed: {}", error),
@@ -4032,13 +4252,17 @@ impl Daemon {
         // A buffered session left the override for the batch result path,
         // and passes `None` here.
         self.streaming_recovery_file_output_path = file_output_path;
-        self.history_note(|p| p.transcribing(samples.len()));
+        let pre_roll_samples = std::mem::take(&mut self.streaming_pre_roll_samples);
+        let live_samples = audio::pre_roll::live_sample_count(samples.len(), pre_roll_samples);
+        self.history_note(|p| p.transcribing(live_samples));
 
+        let live_duration = live_samples as f32 / 16000.0;
         let mut audio_duration = samples.len() as f32 / 16000.0;
-        if audio_duration < 0.3 {
+        if live_duration < 0.3 {
             tracing::debug!(
-                "Recovered recording too short ({:.2}s), ignoring",
-                audio_duration
+                "Recovered recording too short ({:.2}s live, {} pre-roll samples), ignoring",
+                live_duration,
+                pre_roll_samples
             );
             self.publish_empty_outcome();
             self.publish_osd_outcome(osd::session::OutcomeKind::TooShort, 0);
@@ -4087,6 +4311,7 @@ impl Daemon {
             audio_duration,
             fallback
         );
+        self.transcribing_pre_roll_samples = pre_roll_samples;
         *state = State::Transcribing {
             audio: samples.clone(),
         };
@@ -4174,9 +4399,10 @@ impl Daemon {
             self.stop_level_emitter();
             self.streaming_vad = None;
 
-            // Stop recording and discard audio
-            if let Some(mut capture) = audio_capture.take() {
-                let _ = capture.stop().await;
+            // Stop (or park warm) recording and discard audio
+            self.current_take_pre_roll_samples = 0;
+            if let Some(capture) = audio_capture.take() {
+                let _ = self.finish_capture(capture, true).await;
             }
             self.restore_recording_media();
 
@@ -4268,6 +4494,7 @@ impl Daemon {
             // A cancelled streaming recovery must not hand its file target
             // to the next batch dictation.
             self.streaming_recovery_file_output_path = None;
+            self.transcribing_pre_roll_samples = 0;
 
             self.discard_recording_overrides();
             *state = State::Idle;
@@ -4306,6 +4533,7 @@ impl Daemon {
         streaming_session: &mut Option<StreamingSession>,
         streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
         outcome: osd::session::OutcomeKind,
+        allow_warm: bool,
     ) {
         self.streaming_preview = None;
         if let Some(handle) = streaming_handle.take() {
@@ -4313,8 +4541,10 @@ impl Daemon {
             handle.task.abort();
         }
         self.cut_streaming_audio();
-        if let Some(mut capture) = audio_capture.take() {
-            let _ = capture.stop().await;
+        self.current_take_pre_roll_samples = 0;
+        self.streaming_pre_roll_samples = 0;
+        if let Some(capture) = audio_capture.take() {
+            let _ = self.finish_capture(capture, allow_warm).await;
         }
         self.streaming_recovery_audio.clear();
         self.streaming_stop_deadline = None;
@@ -4368,6 +4598,7 @@ impl Daemon {
             streaming_session,
             streaming_chain,
             osd::session::OutcomeKind::Cancelled,
+            true,
         )
         .await;
 
@@ -4417,6 +4648,7 @@ impl Daemon {
                 streaming_session,
                 streaming_chain,
                 osd::session::OutcomeKind::NoInput,
+                false,
             )
             .await;
             // Leave the compositor submap that pre_recording_command entered,
@@ -4500,18 +4732,55 @@ impl Daemon {
     {
         let retention = streaming_capture_retention(&self.config, false);
         #[cfg(test)]
-        let capture = match self.history_test_capture.take() {
+        let test_capture = self.history_test_capture.take();
+        #[cfg(not(test))]
+        let test_capture: Option<Box<dyn AudioCapture>> = None;
+
+        if test_capture.is_none() {
+            if let Some((capture, resumed)) = self.try_take_warm_capture(retention).await {
+                self.current_take_pre_roll_samples = resumed.pre_roll.len();
+                let (streaming_tx, streaming_rx) =
+                    tokio::sync::mpsc::channel::<Vec<f32>>(STREAMING_TAP_CAPACITY);
+                // Deliver pre-roll ahead of live chunks in ~100 ms slices so
+                // streaming backends receive the onset without a burst spike.
+                for slice in resumed.pre_roll.chunks(1_600) {
+                    let _ = streaming_tx.try_send(slice.to_vec());
+                }
+                if let Some(handle) = self.level_emitter_task.take() {
+                    handle.abort();
+                }
+                self.is_external_trigger = track_silence;
+                let speech_tracker = self.new_speech_tracker(track_silence);
+                self.silence_tracker = speech_tracker.clone();
+                let guard = self.start_dead_input_guard();
+                let sink = self.level_hub.as_ref().map(|hub| hub.frame_sink());
+                self.level_emitter_task = Some(audio::levels::spawn_chunk_pump(
+                    resumed.chunk_rx,
+                    None,
+                    sink,
+                    Some(streaming_tx),
+                    speech_tracker,
+                    guard,
+                ));
+                self.capture_notices.clear();
+                return Ok((capture, streaming_rx));
+            }
+        }
+
+        self.current_take_pre_roll_samples = 0;
+        let capture = match test_capture {
             Some(capture) => Ok(capture),
             None => audio::create_capture_with_retention(&self.config.audio, retention),
         };
-        #[cfg(not(test))]
-        let capture = audio::create_capture_with_retention(&self.config.audio, retention);
+        let capture_started = Instant::now();
         match capture {
             Ok(mut capture) => match capture.start().await {
                 Ok(mut chunk_rx) => {
                     // Also keeps a resuming device's leading zeros out of
                     // the streaming backend.
-                    let warm_chunk = self.await_device_warmup(&mut chunk_rx).await;
+                    let warm_chunk = self
+                        .await_device_warmup(&mut chunk_rx, capture_started)
+                        .await;
                     // Bounded; backed-up streaming backend drops chunks
                     // rather than back-pressuring the capture.
                     let (streaming_tx, streaming_rx) =
@@ -4804,19 +5073,25 @@ impl Daemon {
         .await;
     }
 
+    /// Audio slice to persist on a failed transcription, excluding any
+    /// warm-microphone pre-roll prefix (#1191).
+    fn failed_recording_audio(&self, state: &State) -> Option<Vec<f32>> {
+        let State::Transcribing { audio } = state else {
+            return None;
+        };
+        let trimmed = audio::pre_roll::strip_pre_roll(audio, self.transcribing_pre_roll_samples);
+        (!trimmed.is_empty()).then(|| trimmed.to_vec())
+    }
+
     /// Save the audio of a recording whose transcription failed, so the
     /// failure costs a retry instead of the whole dictation, and tell the
     /// user where it is and how to retry it. With `[audio]
     /// keep_failed_recordings` off nothing is written, and the notification
     /// says so instead of naming a file.
     async fn keep_failed_recording(&self, state: &State) {
-        let State::Transcribing { audio } = state else {
+        let Some(audio) = self.failed_recording_audio(state) else {
             return;
         };
-        if audio.is_empty() {
-            return;
-        }
-        let audio = audio.clone();
         let keep = self.config.audio.keep_failed_recordings;
         let saved =
             tokio::task::spawn_blocking(move || crate::failed_recording::keep(keep, &audio))
@@ -5722,6 +5997,9 @@ impl Daemon {
             tracing::warn!("Meeting already in progress");
             return Ok(());
         }
+        // Release any warm dictation microphone stream before the meeting opens
+        // its own capture (#1191).
+        self.teardown_warm_capture("meeting started").await;
 
         // The CLI checked these before writing the trigger; check again, as
         // anything can write the trigger file.
@@ -7658,6 +7936,7 @@ impl Daemon {
 
         // Stop recording before waiting on model loading or doing any
         // transcription work, then restore media immediately.
+        let pre_roll_samples = std::mem::take(&mut self.current_take_pre_roll_samples);
         if let Some(mut capture) = audio_capture.take() {
             let max_tail = Duration::from_millis(self.config.audio.stop_tail_ms.into());
             let head = if max_tail.is_zero() {
@@ -7665,7 +7944,10 @@ impl Daemon {
             } else {
                 record_until_quiet(capture.as_mut(), max_tail).await
             };
-            let stop_result = capture.stop().await.map(|rest| [head, rest].concat());
+            let stop_result = self
+                .finish_capture(capture, true)
+                .await
+                .map(|rest| [head, rest].concat());
             self.restore_recording_media();
 
             self.play_feedback(SoundEvent::RecordingStop);
@@ -7680,12 +7962,20 @@ impl Daemon {
 
             match stop_result {
                 Ok(mut samples) => {
+                    let live_samples =
+                        audio::pre_roll::live_sample_count(samples.len(), pre_roll_samples);
+                    let live_duration = live_samples as f32 / 16000.0;
                     let mut audio_duration = samples.len() as f32 / 16000.0;
-                    self.history_note(|p| p.transcribing(samples.len()));
+                    self.history_note(|p| p.transcribing(live_samples));
 
-                    // Skip if too short (likely accidental press)
-                    if audio_duration < 0.3 {
-                        tracing::debug!("Recording too short ({:.2}s), ignoring", audio_duration);
+                    // Skip if too short (likely accidental press). Warm pre-roll
+                    // must NOT count toward the minimum duration guard (#1191).
+                    if live_duration < 0.3 {
+                        tracing::debug!(
+                            "Recording too short ({:.2}s live, {} pre-roll samples), ignoring",
+                            live_duration,
+                            pre_roll_samples
+                        );
                         self.publish_empty_outcome();
                         self.publish_osd_outcome(osd::session::OutcomeKind::TooShort, 0);
                         self.reset_to_idle(state, output::PostOutputOutcome::Empty)
@@ -7739,6 +8029,7 @@ impl Daemon {
                         audio_secs: audio_duration,
                         speech_secs,
                     });
+                    self.transcribing_pre_roll_samples = pre_roll_samples;
                     *state = State::Transcribing {
                         audio: samples.clone(),
                     };
@@ -7968,6 +8259,7 @@ impl Daemon {
         self.log_stop_to_delivery("batch output");
         // The dictation is over whichever way it ended.
         self.recording_profile = None;
+        self.transcribing_pre_roll_samples = 0;
         if failed {
             self.show_tray_error();
         }
@@ -9445,6 +9737,7 @@ impl Daemon {
                 .streaming_preview
                 .as_ref()
                 .and_then(crate::output::preview::PreviewFile::flush_deadline);
+            let warm_capture_deadline = self.warm_capture_deadline();
             tokio::select! {
                 // A throttled streaming preview update, once its interval
                 // has passed, so the newest words always land.
@@ -9665,8 +9958,9 @@ impl Daemon {
                                 tracing::info!("Eager recording stopped ({:.1}s)", duration.as_secs_f32());
 
                                 // Stop audio capture and get remaining samples
-                                if let Some(mut capture) = audio_capture.take() {
-                                    if let Ok(final_samples) = capture.stop().await {
+                                self.current_take_pre_roll_samples = 0;
+                                if let Some(capture) = audio_capture.take() {
+                                    if let Ok(final_samples) = self.finish_capture(capture, true).await {
                                         // Add final samples to accumulated audio
                                         if let State::EagerRecording { accumulated_audio, .. } = &mut state {
                                             accumulated_audio.extend(final_samples);
@@ -9825,8 +10119,9 @@ impl Daemon {
                                 tracing::info!("Eager recording stopped ({:.1}s)", duration.as_secs_f32());
 
                                 // Stop audio capture and get remaining samples
-                                if let Some(mut capture) = audio_capture.take() {
-                                    if let Ok(final_samples) = capture.stop().await {
+                                self.current_take_pre_roll_samples = 0;
+                                if let Some(capture) = audio_capture.take() {
+                                    if let Ok(final_samples) = self.finish_capture(capture, true).await {
                                         if let State::EagerRecording { accumulated_audio, .. } = &mut state {
                                             accumulated_audio.extend(final_samples);
                                         }
@@ -10054,8 +10349,11 @@ impl Daemon {
                             };
 
                             if state.is_eager_recording() {
-                                if let Some(mut capture) = audio_capture.take() {
-                                    if let Ok(final_samples) = capture.stop().await {
+                                self.current_take_pre_roll_samples = 0;
+                                if let Some(capture) = audio_capture.take() {
+                                    if let Ok(final_samples) =
+                                        self.finish_capture(capture, true).await
+                                    {
                                         if let State::EagerRecording {
                                             accumulated_audio, ..
                                         } = &mut state
@@ -10385,7 +10683,19 @@ impl Daemon {
                         Some(w) => w.changed().await,
                         None => std::future::pending().await,
                     }
-                }, if config_watch.is_some() => {}
+                }, if config_watch.is_some() => {
+                    self.check_warm_capture_config_changed(state.is_idle()).await;
+                }
+
+                // Tear down the warm microphone stream when its window expires (#1191).
+                _ = async {
+                    match warm_capture_deadline {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending().await,
+                    }
+                }, if warm_capture_deadline.is_some() => {
+                    self.teardown_warm_capture("warm_mic_secs window expired").await;
+                }
 
                 _ = soundcheck_poll.tick(), if self.meeting_soundcheck.is_some() => {
                     self.tick_soundcheck().await;
@@ -10574,6 +10884,7 @@ impl Daemon {
         if let Some(mut capture) = audio_capture.take() {
             let _ = capture.stop().await;
         }
+        self.teardown_warm_capture("daemon shutting down").await;
         self.restore_recording_media();
         // Await the media duck restore fade so a SIGTERM mid-recording does
         // not exit before volumes are written back (#1125).
@@ -15107,6 +15418,7 @@ mod tests {
                     &mut session,
                     &mut chain,
                     osd::session::OutcomeKind::Cancelled,
+                    true,
                 )
                 .await;
         });
@@ -16573,5 +16885,235 @@ mod tests {
         assert!(daemon.streaming_recovery_audio.is_empty());
         let pending = daemon.history_take().expect("history pending entry");
         assert_eq!(pending.entry.audio_ms, 2_000);
+    }
+
+    struct WarmTestCapture {
+        next_samples: Vec<f32>,
+        pre_roll: Vec<f32>,
+        parked: Arc<std::sync::atomic::AtomicUsize>,
+        resumed: Arc<std::sync::atomic::AtomicUsize>,
+        stopped: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl AudioCapture for WarmTestCapture {
+        async fn start(
+            &mut self,
+        ) -> std::result::Result<tokio::sync::mpsc::Receiver<Vec<f32>>, crate::error::AudioError>
+        {
+            let (_tx, rx) = tokio::sync::mpsc::channel(4);
+            Ok(rx)
+        }
+
+        async fn stop(&mut self) -> std::result::Result<Vec<f32>, crate::error::AudioError> {
+            self.stopped
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(std::mem::take(&mut self.next_samples))
+        }
+
+        async fn get_samples(&mut self) -> Vec<f32> {
+            Vec::new()
+        }
+
+        async fn park_warm(
+            &mut self,
+            _pre_roll_ms: u32,
+        ) -> std::result::Result<(Vec<f32>, bool), crate::error::AudioError> {
+            self.parked
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok((std::mem::take(&mut self.next_samples), true))
+        }
+
+        async fn resume_warm(
+            &mut self,
+            _retention: audio::CaptureRetention,
+        ) -> std::result::Result<audio::WarmResume, crate::error::AudioError> {
+            self.resumed
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (tx, rx) = tokio::sync::mpsc::channel(8);
+            let _ = tx.try_send(vec![0.42; 160]);
+            Ok(audio::WarmResume {
+                chunk_rx: rx,
+                pre_roll: self.pre_roll.clone(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn warm_mic_reuses_stream_and_excludes_pre_roll_from_too_short_guard() {
+        let mut config = Config::default();
+        config.audio.warm_mic_secs = 30;
+        config.audio.pre_roll_ms = 250;
+        config.audio.feedback.enabled = false;
+        config.state_file = None;
+        let mut daemon = Daemon::new(config, None);
+
+        let parked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let resumed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stopped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        // 250 ms pre-roll (4000 samples) + only 100 ms live audio (1600 samples) = 5600 samples.
+        // Total is 0.35s (> 0.3s), but live duration is 0.10s (< 0.3s), so it MUST be rejected!
+        let pre_roll = vec![0.1_f32; 4_000];
+        let mut take2_samples = pre_roll.clone();
+        take2_samples.extend(vec![0.2_f32; 1_600]);
+
+        let capture: Box<dyn AudioCapture> = Box::new(WarmTestCapture {
+            next_samples: vec![0.3_f32; 8_000],
+            pre_roll: pre_roll.clone(),
+            parked: parked.clone(),
+            resumed: resumed.clone(),
+            stopped: stopped.clone(),
+        });
+
+        // Finishing take 1 parks the stream warm instead of stopping it.
+        let take1 = daemon.finish_capture(capture, true).await.unwrap();
+        assert_eq!(take1.len(), 8_000);
+        assert_eq!(parked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(stopped.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(daemon.warm_capture.is_some());
+
+        // Take 2 reuses the warm stream and records its pre-roll length.
+        let capture2 = daemon.start_recording_capture(false).await.unwrap();
+        assert_eq!(resumed.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(daemon.current_take_pre_roll_samples, 4_000);
+        assert!(daemon.warm_capture.is_none());
+        drop(capture2);
+
+        // Now simulate stopping take 2 with 4000 pre-roll + 1600 live samples.
+        let mut state = State::Recording {
+            started_at: Instant::now(),
+            model_override: None,
+        };
+        let mut take2_capture: Option<Box<dyn AudioCapture>> = Some(Box::new(WarmTestCapture {
+            next_samples: take2_samples,
+            pre_roll,
+            parked: parked.clone(),
+            resumed: resumed.clone(),
+            stopped: stopped.clone(),
+        }));
+        let started = daemon
+            .start_transcription_task(&mut state, &mut take2_capture, None)
+            .await;
+        assert!(
+            !started,
+            "pre-roll must not satisfy the 0.3s minimum recording duration guard"
+        );
+        assert!(state.is_idle());
+        assert_eq!(parked.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn failed_recording_audio_strips_warm_pre_roll_prefix() {
+        let mut daemon = Daemon::new(Config::default(), None);
+        let mut audio = vec![-0.5_f32; 4_000];
+        audio.extend(vec![0.25_f32; 16_000]);
+        let state = State::Transcribing { audio };
+
+        // Cold start (pre_roll = 0) keeps the whole buffer.
+        daemon.transcribing_pre_roll_samples = 0;
+        assert_eq!(daemon.failed_recording_audio(&state).unwrap().len(), 20_000);
+
+        // Warm start strips the leading 4000 pre-roll samples.
+        daemon.transcribing_pre_roll_samples = 4_000;
+        let stripped = daemon.failed_recording_audio(&state).unwrap();
+        assert_eq!(stripped.len(), 16_000);
+        assert!(stripped.iter().all(|&s| s == 0.25));
+
+        // Pure pre-roll yields None so no pre-roll-only WAV is saved.
+        daemon.transcribing_pre_roll_samples = 20_000;
+        assert!(daemon.failed_recording_audio(&state).is_none());
+    }
+
+    #[tokio::test]
+    async fn warm_mic_tears_down_on_device_change_expiry_and_explicit_teardown() {
+        let mut config = Config::default();
+        config.audio.warm_mic_secs = 30;
+        let mut daemon = Daemon::new(config, None);
+
+        let make_warm = |stopped: Arc<std::sync::atomic::AtomicUsize>,
+                         expires_at: tokio::time::Instant| {
+            audio::pre_roll::WarmCapture {
+                capture: Box::new(WarmTestCapture {
+                    next_samples: Vec::new(),
+                    pre_roll: Vec::new(),
+                    parked: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                    resumed: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                    stopped,
+                }),
+                device: "default".to_string(),
+                sample_rate: 16_000,
+                expires_at,
+            }
+        };
+
+        // 1. Device change invalidates and closes the warm stream.
+        let stopped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        daemon.warm_capture = Some(make_warm(
+            stopped.clone(),
+            tokio::time::Instant::now() + Duration::from_secs(30),
+        ));
+        daemon.config.audio.device = "hw:1".to_string();
+        assert!(daemon
+            .try_take_warm_capture(audio::CaptureRetention::Retain)
+            .await
+            .is_none());
+        assert_eq!(stopped.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // 2. Expired window invalidates and closes the warm stream.
+        daemon.config.audio.device = "default".to_string();
+        let stopped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        daemon.warm_capture = Some(make_warm(
+            stopped.clone(),
+            tokio::time::Instant::now() - Duration::from_secs(1),
+        ));
+        assert!(daemon
+            .try_take_warm_capture(audio::CaptureRetention::Retain)
+            .await
+            .is_none());
+        assert_eq!(stopped.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // 3. Explicit teardown (meeting start / shutdown / timer) closes it.
+        let stopped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        daemon.warm_capture = Some(make_warm(
+            stopped.clone(),
+            tokio::time::Instant::now() + Duration::from_secs(30),
+        ));
+        daemon.teardown_warm_capture("meeting started").await;
+        assert!(daemon.warm_capture.is_none());
+        assert_eq!(stopped.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn warm_mic_streaming_resume_delivers_pre_roll_ahead_of_live_audio() {
+        let mut config = Config::default();
+        config.audio.warm_mic_secs = 30;
+        config.audio.pre_roll_ms = 250;
+        config.audio.dead_input.enabled = false;
+        let mut daemon = Daemon::new(config, None);
+
+        let pre_roll = vec![0.11_f32; 2_000]; // splits into 1600 + 400 chunks
+        daemon.warm_capture = Some(audio::pre_roll::WarmCapture {
+            capture: Box::new(WarmTestCapture {
+                next_samples: Vec::new(),
+                pre_roll: pre_roll.clone(),
+                parked: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                resumed: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                stopped: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            }),
+            device: "default".to_string(),
+            sample_rate: 16_000,
+            expires_at: tokio::time::Instant::now() + Duration::from_secs(30),
+        });
+
+        let (_capture, mut streaming_rx) = daemon.start_streaming_capture(false).await.unwrap();
+        assert_eq!(daemon.current_take_pre_roll_samples, 2_000);
+
+        let first = streaming_rx.recv().await.unwrap();
+        let second = streaming_rx.recv().await.unwrap();
+        let third = streaming_rx.recv().await.unwrap();
+        assert_eq!(first, vec![0.11_f32; 1_600]);
+        assert_eq!(second, vec![0.11_f32; 400]);
+        assert_eq!(third, vec![0.42_f32; 160]);
     }
 }

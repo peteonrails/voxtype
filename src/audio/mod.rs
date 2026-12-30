@@ -12,6 +12,7 @@ pub mod feedback;
 pub mod input_guard;
 pub mod levels;
 pub mod media;
+pub mod pre_roll;
 pub mod resampler;
 
 pub use dual_capture::{AudioSourceType, DualCapture, DualSamples, SourcedSample};
@@ -32,6 +33,17 @@ pub enum CaptureRetention {
     /// `start()`, skipping the full in-memory PCM buffer and stop-time copy.
     /// Only safe when no post-stop consumer reads the full recording buffer.
     ChannelOnly,
+}
+
+/// Result of resuming a warm capture stream for a new take (#1191).
+pub struct WarmResume {
+    /// Live audio chunk receiver for this take.
+    pub chunk_rx: mpsc::Receiver<Vec<f32>>,
+    /// Pre-roll samples buffered immediately before the take began.
+    /// In [`CaptureRetention::Retain`] mode these samples are also prepended to
+    /// the capture's internal sample buffer; callers track `pre_roll.len()` so
+    /// duration guards and saved audio files exclude the pre-roll prefix.
+    pub pre_roll: Vec<f32>,
 }
 
 /// Trait for audio capture implementations
@@ -58,6 +70,29 @@ pub trait AudioCapture: Send + Sync {
     /// [`CaptureRetention::ChannelOnly`] skipped full-buffer retention.
     fn captured_samples(&self) -> Option<u64> {
         None
+    }
+
+    /// Finish the current take while attempting to keep the underlying audio
+    /// stream warm and buffering up to `pre_roll_ms` milliseconds of trailing
+    /// audio in memory (#1191).
+    ///
+    /// Returns `(samples, true)` when the stream stayed warm and can be reused
+    /// via [`resume_warm`](Self::resume_warm). Returns `(samples, false)` when
+    /// the capture was stopped instead (default for implementations that do not
+    /// support warm reuse, or when the stream died).
+    async fn park_warm(&mut self, _pre_roll_ms: u32) -> Result<(Vec<f32>, bool), AudioError> {
+        self.stop().await.map(|samples| (samples, false))
+    }
+
+    /// Resume a previously parked warm capture stream for a new take using the
+    /// requested retention policy (#1191).
+    async fn resume_warm(
+        &mut self,
+        _retention: CaptureRetention,
+    ) -> Result<WarmResume, AudioError> {
+        Err(AudioError::StreamError(
+            "capture does not support warm resume".to_string(),
+        ))
     }
 }
 

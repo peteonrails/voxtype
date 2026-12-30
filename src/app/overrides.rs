@@ -699,6 +699,12 @@ fn apply_audio_overrides(config: &mut config::Config, cli: &Cli) {
         cli.wait_for_device,
         cli.no_wait_for_device,
     );
+    if let Some(secs) = cli.warm_mic_secs {
+        config.audio.warm_mic_secs = secs.min(config::MAX_WARM_MIC_SECS);
+    }
+    if let Some(ms) = cli.pre_roll_ms {
+        config.audio.pre_roll_ms = ms.min(config::MAX_PRE_ROLL_MS);
+    }
 }
 
 /// Output overrides, including the `[text]` processing flags.
@@ -1492,5 +1498,17 @@ mod dictation_flag_tests {
         assert!(config.output.post_process_enabled);
 
         assert!(Cli::try_parse_from(["voxtype", "--post-process", "--no-post-process"]).is_err());
+    }
+
+    #[test]
+    fn warm_mic_and_pre_roll_cli_overrides_apply() {
+        let mut config = config::Config::default();
+        assert_eq!(config.audio.warm_mic_secs, 0);
+        assert_eq!(config.audio.pre_roll_ms, 250);
+
+        let cli = Cli::parse_from(["voxtype", "--warm-mic-secs", "45", "--pre-roll-ms", "500"]);
+        apply_cli_overrides(&mut config, &cli);
+        assert_eq!(config.audio.warm_mic_secs, 45);
+        assert_eq!(config.audio.pre_roll_ms, 500);
     }
 }

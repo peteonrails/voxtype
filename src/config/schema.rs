@@ -1831,6 +1831,24 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Hold the start cue and OSD until the microphone delivers real audio, up to 1.5 s, so the first word is not lost.",
     ),
     spec(
+        "audio.warm_mic_secs",
+        "audio",
+        "warm_mic_secs",
+        KeyType::Int { min: 0, max: 120 },
+        "Audio",
+        "Warm microphone window",
+        "Seconds to keep the microphone stream open after a dictation ends to avoid PipeWire wake-up delay (0 closes it immediately; mic privacy indicator stays lit while warm).",
+    ),
+    spec(
+        "audio.pre_roll_ms",
+        "audio",
+        "pre_roll_ms",
+        KeyType::Int { min: 0, max: 2000 },
+        "Audio",
+        "Warm pre-roll",
+        "Milliseconds of rolling in-memory audio prepended when a take starts on a warm microphone stream.",
+    ),
+    spec(
         "audio.dead_input.enabled",
         "audio.dead_input",
         "enabled",
@@ -4854,6 +4872,8 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "audio.duck_media_volume_percent" => json!(cfg.audio.duck_media_volume_percent),
         "audio.duck_media_fade_ms" => json!(cfg.audio.duck_media_fade_ms),
         "audio.wait_for_device" => json!(cfg.audio.wait_for_device),
+        "audio.warm_mic_secs" => json!(cfg.audio.warm_mic_secs),
+        "audio.pre_roll_ms" => json!(cfg.audio.pre_roll_ms),
         "audio.dead_input.enabled" => json!(cfg.audio.dead_input.enabled),
         "audio.dead_input.window_ms" => json!(cfg.audio.dead_input.window_ms),
         "audio.dead_input.threshold_dbfs" => f32_json(cfg.audio.dead_input.threshold_dbfs),
@@ -6546,5 +6566,37 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(resolve("soniox.model", &cfg), Some(json!("stt-rt-preview")));
+    }
+
+    #[test]
+    fn warm_mic_and_pre_roll_schema_round_trip() {
+        let warm = CONFIG_KEYS
+            .iter()
+            .find(|s| s.key == "audio.warm_mic_secs")
+            .expect("audio.warm_mic_secs key");
+        assert!(matches!(warm.ty, KeyType::Int { min: 0, max: 120 }));
+        assert!(validate_value(warm, "0").is_ok());
+        assert!(validate_value(warm, "30").is_ok());
+        assert!(validate_value(warm, "120").is_ok());
+        assert!(validate_value(warm, "121").is_err());
+
+        let pre_roll = CONFIG_KEYS
+            .iter()
+            .find(|s| s.key == "audio.pre_roll_ms")
+            .expect("audio.pre_roll_ms key");
+        assert!(matches!(pre_roll.ty, KeyType::Int { min: 0, max: 2000 }));
+        assert!(validate_value(pre_roll, "0").is_ok());
+        assert!(validate_value(pre_roll, "250").is_ok());
+        assert!(validate_value(pre_roll, "2000").is_ok());
+        assert!(validate_value(pre_roll, "2001").is_err());
+
+        let mut cfg = Config::default();
+        assert_eq!(resolve("audio.warm_mic_secs", &cfg), Some(json!(0)));
+        assert_eq!(resolve("audio.pre_roll_ms", &cfg), Some(json!(250)));
+
+        cfg.audio.warm_mic_secs = 45;
+        cfg.audio.pre_roll_ms = 400;
+        assert_eq!(resolve("audio.warm_mic_secs", &cfg), Some(json!(45)));
+        assert_eq!(resolve("audio.pre_roll_ms", &cfg), Some(json!(400)));
     }
 }
