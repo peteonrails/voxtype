@@ -260,6 +260,10 @@ impl ChildReaper {
     /// Non-blocking `try_wait()` sweep over all tracked children.
     ///
     /// Returns `(pid, status)` for every child reaped in this call.
+    #[allow(
+        clippy::zombie_processes,
+        reason = "each removed child was already reaped via try_wait()"
+    )]
     pub fn reap_exited(&self) -> Vec<(u32, ExitStatus)> {
         let mut guard = self.children.lock().unwrap_or_else(|e| e.into_inner());
         let mut reaped = Vec::new();

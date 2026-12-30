@@ -3956,17 +3956,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pidlock"
-version = "0.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df53bd1a4f9f7d54dc8e604c09aa3d06988d052ac35db5b34d7423272f8046a8"
-dependencies = [
- "libc",
- "log",
- "windows-sys 0.45.0",
-]
-
-[[package]]
 name = "pin-project-lite"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5955,7 +5944,6 @@ dependencies = [
  "objc2-foundation",
  "openvino-genai",
  "opus-pure",
- "pidlock",
  "png",
  "pollster",
  "ratatui",

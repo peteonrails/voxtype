@@ -117,9 +117,6 @@ num_cpus = "1.16"
 # File watching for status --follow
 notify = "6"
 
-# Single instance check
-pidlock = "0.1"
-
 # TUI for `voxtype configure`
 ratatui = { version = "0.29", features = ["unstable-rendered-line-info"] }
 crossterm = "0.28"
