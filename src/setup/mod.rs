@@ -673,6 +673,11 @@ pub fn configured_primary_method(
         OutputMode::File => return Some("file".to_string()),
         OutputMode::Clipboard => return clipboard.then(|| "clipboard".to_string()),
         OutputMode::Paste => {
+            if status.display_server == DisplayServer::MacOS {
+                // macOS paste uses pbcopy + native CGEvent (with osascript fallback),
+                // never Linux wtype/eitype/ydotool (#1315).
+                return status.pbcopy.available.then(|| "paste".to_string());
+            }
             let hyprland = output
                 .driver_order
                 .as_deref()
@@ -1967,6 +1972,26 @@ mod tests {
         assert_eq!(
             configured_primary_method(&wayland_status(false), &empty).as_deref(),
             Some("clipboard")
+        );
+    }
+
+    #[test]
+    fn primary_method_supports_paste_type_and_clipboard_on_macos() {
+        let macos = build_output_chain(
+            DisplayServer::MacOS,
+            false,
+            |t| matches!(t, "osascript" | "pbcopy").then(|| format!("/usr/bin/{t}")),
+            false,
+        );
+        let method = |mode| configured_primary_method(&macos, &output(mode, None));
+        assert_eq!(method(OutputMode::Type).as_deref(), Some("osascript"));
+        assert_eq!(method(OutputMode::Paste).as_deref(), Some("paste"));
+        assert_eq!(method(OutputMode::Clipboard).as_deref(), Some("clipboard"));
+
+        let no_pbcopy = build_output_chain(DisplayServer::MacOS, false, |_| None, false);
+        assert_eq!(
+            configured_primary_method(&no_pbcopy, &output(OutputMode::Paste, None)),
+            None
         );
     }
 

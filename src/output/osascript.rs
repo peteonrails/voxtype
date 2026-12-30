@@ -133,7 +133,9 @@ tell application "System Events" to key code 36"#,
             // Check for common permission error
             if stderr.contains("not allowed") || stderr.contains("accessibility") {
                 return Err(OutputError::InjectionFailed(
-                    "Accessibility permission required. Grant access in System Settings > Privacy & Security > Accessibility".to_string()
+                    super::macos_paste::accessibility_remediation(
+                        std::env::current_exe().ok().as_deref(),
+                    ),
                 ));
             }
             return Err(OutputError::InjectionFailed(format!(

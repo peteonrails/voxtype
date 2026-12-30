@@ -41,6 +41,7 @@ pub mod portal;
 // modifier_guard is evdev-based; macOS has its own osascript modifier handling.
 pub mod kwin_type;
 pub mod kwtype;
+pub mod macos_paste;
 #[cfg(target_os = "linux")]
 pub mod modifier_guard;
 #[cfg(target_os = "macos")]
@@ -591,6 +592,16 @@ pub fn create_output_chain_with_override(
         }
         crate::config::OutputMode::Paste => {
             // Paste mode: clipboard + simulated paste keystroke.
+            #[cfg(target_os = "macos")]
+            chain.push(Box::new(macos_paste::MacosPasteOutput::new(
+                config.auto_submit,
+                config.append_text.clone(),
+                config.paste_keys.clone(),
+                config.effective_paste_delay_ms(),
+                config.restore_clipboard,
+                config.restore_clipboard_delay_ms,
+            )));
+            #[cfg(not(target_os = "macos"))]
             chain.push(Box::new(paste::PasteOutput::new(
                 config.auto_submit,
                 config.append_text.clone(),
@@ -865,6 +876,8 @@ fn is_keystroke_method(name: &str) -> bool {
             | "kwin-type"
             | "ydotool"
             | "portal"
+            | "cgevent (macOS native)"
+            | "osascript (macOS)"
     ) || name.starts_with("paste")
 }
 
@@ -1355,9 +1368,13 @@ mod tests {
         assert!(is_keystroke_method("xdotool"));
         assert!(is_keystroke_method("kwtype"));
         assert!(is_keystroke_method("kwin-type"));
+        assert!(is_keystroke_method("cgevent (macOS native)"));
+        assert!(is_keystroke_method("osascript (macOS)"));
         assert!(is_keystroke_method("paste (clipboard + keystroke)"));
+        assert!(is_keystroke_method("paste (pbcopy + Cmd+V)"));
         assert!(!is_keystroke_method("clipboard (wl-copy)"));
         assert!(!is_keystroke_method("clipboard (xclip/xsel)"));
+        assert!(!is_keystroke_method("clipboard (pbcopy)"));
     }
 
     #[test]
