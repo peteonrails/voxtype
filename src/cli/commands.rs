@@ -42,6 +42,7 @@ EXAMPLES:
   voxtype transcribe recording.wav
   voxtype transcribe --plain recording.wav
   voxtype transcribe --format json recording.wav
+  voxtype transcribe --result-json /tmp/result.json recording.wav
   pw-record --raw --rate=16000 --channels=1 --format=s16 - | voxtype transcribe --raw --plain -
   voxtype transcribe --raw --output recording.pcm")]
     Transcribe {
@@ -76,6 +77,15 @@ EXAMPLES:
             default_value_t = TranscribeFormat::Text,
         )]
         format: TranscribeFormat,
+
+        /// Write a versioned JSON result object to PATH (mode 0600, atomic, refuses to overwrite)
+        ///
+        /// Writes `{schema_version, status, engine, raw_text, text, segments}`
+        /// to PATH, keeps transcript text off stdout (even when combined with
+        /// `--format json`), and sends diagnostics to stderr. Refuses to
+        /// overwrite an existing path and leaves no file on error.
+        #[arg(long, value_name = "PATH")]
+        result_json: Option<std::path::PathBuf>,
     },
 
     /// Zero-daemon one-shot dictation (0 MB idle RAM)

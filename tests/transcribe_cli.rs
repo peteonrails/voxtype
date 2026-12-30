@@ -1,4 +1,5 @@
-//! Integration tests for `voxtype transcribe --format json` (#700).
+//! Integration tests for `voxtype transcribe --format json` (#700) and
+//! `voxtype transcribe --result-json <PATH>` (#1152).
 //!
 //! Runs the compiled `voxtype` binary against a local loopback mock OpenAI-compatible
 //! Whisper endpoint and isolated temporary `XDG_RUNTIME_DIR` + config files so tests
@@ -485,4 +486,411 @@ fn transcribe_rejects_invalid_format_value() {
         stderr.contains("text") && stderr.contains("json"),
         "expected possible values in error, got: {stderr}"
     );
+}
+
+#[test]
+fn transcribe_result_json_writes_versioned_0600_object_and_keeps_stdout_clean() {
+    let tmp = TempDir::new().unwrap();
+    let xdg = tmp.path().join("run");
+    std::fs::create_dir_all(&xdg).unwrap();
+    let wav = tmp.path().join("sample.wav");
+    write_wav(&wav, 4.5);
+
+    let out_dir = tmp.path().join("results");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let result_path = out_dir.join("result.json");
+
+    let body = r#"{
+        "text": "Hello vox type. Second line question mark",
+        "segments": [
+            {"id": 0, "start": 0.0, "end": 2.1, "text": " Hello vox type."},
+            {"id": 1, "start": 2.4, "end": 4.2, "text": " Second line question mark"}
+        ]
+    }"#;
+    let server = MockServer::start(vec![(200, body.to_string())]);
+    let cfg = write_remote_config(
+        tmp.path(),
+        &server.endpoint,
+        r#"
+[text]
+spoken_punctuation = true
+
+[text.replacements]
+"vox type" = "voxtype"
+"#,
+    );
+
+    let out = base_cmd(&xdg, &cfg)
+        .args(["transcribe", "--result-json"])
+        .arg(&result_path)
+        .arg(&wav)
+        .output()
+        .unwrap();
+
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(server.join(), 1);
+
+    // Transcript text must stay off stdout; diagnostics go to stderr.
+    assert!(
+        out.stdout.is_empty(),
+        "stdout must be empty with --result-json, got: {:?}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("Loading audio file"),
+        "expected diagnostics on stderr, got: {stderr}"
+    );
+
+    // Verify 0600 permissions and no stray temp files in parent dir.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&result_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "expected 0600 mode, got {:o}", mode);
+    }
+    let dir_entries: Vec<_> = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(dir_entries, vec!["result.json".to_string()]);
+
+    let parsed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&result_path).unwrap()).unwrap();
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["status"], "ok");
+    assert_eq!(parsed["engine"], "whisper");
+    assert_eq!(
+        parsed["raw_text"],
+        "Hello vox type. Second line question mark"
+    );
+    assert_eq!(parsed["text"], "Hello voxtype. Second line?");
+    assert_eq!(
+        parsed["segments"],
+        serde_json::json!([
+            {"start": 0.0, "end": 2.1, "text": "Hello voxtype."},
+            {"start": 2.4, "end": 4.2, "text": "Second line?"}
+        ])
+    );
+}
+
+#[test]
+fn transcribe_result_json_writes_empty_status_on_empty_and_silent_audio() {
+    let tmp = TempDir::new().unwrap();
+    let xdg = tmp.path().join("run");
+    std::fs::create_dir_all(&xdg).unwrap();
+
+    let cfg_vad = tmp.path().join("vad.toml");
+    std::fs::write(
+        &cfg_vad,
+        r#"
+engine = "whisper"
+
+[vad]
+enabled = true
+backend = "energy"
+"#,
+    )
+    .unwrap();
+
+    // Case 1: 0-byte audio file
+    let empty_wav = tmp.path().join("empty.wav");
+    std::fs::write(&empty_wav, []).unwrap();
+    let res_empty = tmp.path().join("res_empty.json");
+    let out = base_cmd(&xdg, &cfg_vad)
+        .args(["transcribe", "--result-json"])
+        .arg(&res_empty)
+        .arg(&empty_wav)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stdout.is_empty());
+    let parsed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&res_empty).unwrap()).unwrap();
+    assert_eq!(
+        parsed,
+        serde_json::json!({
+            "schema_version": 1,
+            "status": "empty",
+            "engine": "whisper",
+            "raw_text": "",
+            "text": "",
+            "segments": []
+        })
+    );
+
+    // Case 2: silent WAV rejected by VAD
+    let silent_wav = tmp.path().join("silent.wav");
+    write_silent_wav(&silent_wav, 1.0);
+    let res_silent = tmp.path().join("res_silent.json");
+    let out = base_cmd(&xdg, &cfg_vad)
+        .args(["transcribe", "--result-json"])
+        .arg(&res_silent)
+        .arg(&silent_wav)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stdout.is_empty());
+    let parsed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&res_silent).unwrap()).unwrap();
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["status"], "empty");
+    assert_eq!(parsed["raw_text"], "");
+    assert_eq!(parsed["text"], "");
+    assert_eq!(parsed["segments"], serde_json::json!([]));
+
+    // Case 3: remote engine returns empty transcript
+    let wav = tmp.path().join("speech.wav");
+    write_wav(&wav, 1.0);
+    let server = MockServer::start(vec![(200, r#"{"text":"","segments":[]}"#.to_string())]);
+    let cfg_remote = write_remote_config(tmp.path(), &server.endpoint, "");
+    let res_asr_empty = tmp.path().join("res_asr_empty.json");
+    let out = base_cmd(&xdg, &cfg_remote)
+        .args(["transcribe", "--result-json"])
+        .arg(&res_asr_empty)
+        .arg(&wav)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(out.stdout.is_empty());
+    assert_eq!(server.join(), 1);
+    let parsed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&res_asr_empty).unwrap()).unwrap();
+    assert_eq!(parsed["status"], "empty");
+    assert_eq!(parsed["segments"], serde_json::json!([]));
+}
+
+#[test]
+fn transcribe_result_json_refuses_to_overwrite_existing_file_before_transcribing() {
+    let tmp = TempDir::new().unwrap();
+    let xdg = tmp.path().join("run");
+    std::fs::create_dir_all(&xdg).unwrap();
+    let wav = tmp.path().join("sample.wav");
+    write_wav(&wav, 1.0);
+
+    let out_dir = tmp.path().join("results");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let existing = out_dir.join("existing.json");
+    std::fs::write(&existing, "DO NOT OVERWRITE").unwrap();
+
+    // Start a server with 0 expected requests; if the CLI tried to transcribe
+    // before checking the existing target, `requests` would become non-zero.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let cfg = write_remote_config(tmp.path(), &format!("http://{addr}"), "");
+
+    let out = base_cmd(&xdg, &cfg)
+        .args(["transcribe", "--result-json"])
+        .arg(&existing)
+        .arg(&wav)
+        .output()
+        .unwrap();
+
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(&existing).unwrap(),
+        "DO NOT OVERWRITE"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("overwrite"),
+        "expected overwrite refusal on stderr, got: {stderr}"
+    );
+    // Confirm the mock endpoint received zero connections.
+    assert!(
+        matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "transcribe must refuse existing --result-json before contacting backend"
+    );
+    // No stray temp files in out_dir.
+    let dir_entries: Vec<_> = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(dir_entries, vec!["existing.json".to_string()]);
+}
+
+#[test]
+fn transcribe_result_json_leaves_no_file_or_temp_on_error() {
+    let tmp = TempDir::new().unwrap();
+    let xdg = tmp.path().join("run");
+    std::fs::create_dir_all(&xdg).unwrap();
+    let wav = tmp.path().join("sample.wav");
+    write_wav(&wav, 1.0);
+
+    let out_dir = tmp.path().join("results");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    // Error 1: missing input file
+    let res_missing = out_dir.join("missing_input.json");
+    let cfg_plain = tmp.path().join("plain.toml");
+    std::fs::write(&cfg_plain, "").unwrap();
+    let out1 = base_cmd(&xdg, &cfg_plain)
+        .args(["transcribe", "--result-json"])
+        .arg(&res_missing)
+        .arg(tmp.path().join("no_such_audio.wav"))
+        .output()
+        .unwrap();
+    assert!(!out1.status.success());
+    assert!(out1.stdout.is_empty());
+    assert!(!res_missing.exists());
+
+    // Error 2: remote transcription returns HTTP 500
+    let server = MockServer::start(vec![(500, r#"{"error":"backend failure"}"#.to_string())]);
+    let cfg_err = write_remote_config(tmp.path(), &server.endpoint, "");
+    let res_500 = out_dir.join("backend_error.json");
+    let out2 = base_cmd(&xdg, &cfg_err)
+        .args(["transcribe", "--result-json"])
+        .arg(&res_500)
+        .arg(&wav)
+        .output()
+        .unwrap();
+    assert!(!out2.status.success());
+    assert!(out2.stdout.is_empty());
+    assert!(!res_500.exists());
+    assert_eq!(server.join(), 1);
+
+    // Parent dir must be completely empty (no result file, no stray temp file).
+    let remaining: Vec<_> = std::fs::read_dir(&out_dir).unwrap().collect();
+    assert!(
+        remaining.is_empty(),
+        "expected no files left on error, found: {remaining:?}"
+    );
+}
+
+#[test]
+fn transcribe_result_json_coexists_cleanly_with_format_json() {
+    let tmp = TempDir::new().unwrap();
+    let xdg = tmp.path().join("run");
+    std::fs::create_dir_all(&xdg).unwrap();
+    let wav = tmp.path().join("both.wav");
+    write_wav(&wav, 2.5);
+    let result_path = tmp.path().join("both_result.json");
+
+    let body = r#"{
+        "text": "Both flags together.",
+        "segments": [{"start": 0.0, "end": 2.5, "text": "Both flags together."}]
+    }"#;
+    let server = MockServer::start(vec![(200, body.to_string())]);
+    let cfg = write_remote_config(tmp.path(), &server.endpoint, "");
+
+    let out = base_cmd(&xdg, &cfg)
+        .args(["transcribe", "--format", "json", "--result-json"])
+        .arg(&result_path)
+        .arg(&wav)
+        .output()
+        .unwrap();
+
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(server.join(), 1);
+    assert!(
+        out.stdout.is_empty(),
+        "stdout must stay empty when --result-json is set even with --format json, got: {:?}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
+    let parsed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&result_path).unwrap()).unwrap();
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["status"], "ok");
+    assert_eq!(parsed["engine"], "whisper");
+    assert_eq!(parsed["raw_text"], "Both flags together.");
+    assert_eq!(parsed["text"], "Both flags together.");
+    assert_eq!(
+        parsed["segments"],
+        serde_json::json!([{"start": 0.0, "end": 2.5, "text": "Both flags together."}])
+    );
+}
+
+#[test]
+fn transcribe_result_json_applies_post_process_and_supports_raw_stdin() {
+    let tmp = TempDir::new().unwrap();
+    let xdg = tmp.path().join("run");
+    std::fs::create_dir_all(&xdg).unwrap();
+    let result_path = tmp.path().join("stdin_result.json");
+
+    let mut pcm = Vec::with_capacity(16_000 * 2);
+    for i in 0..16_000 {
+        let s = ((i as f32 / 16000.0 * 440.0 * std::f32::consts::TAU).sin() * 6000.0) as i16;
+        pcm.extend_from_slice(&s.to_le_bytes());
+    }
+
+    let server = MockServer::start(vec![(
+        200,
+        r#"{"text":"hello world","segments":[{"start":0.0,"end":1.0,"text":"hello world"}]}"#
+            .to_string(),
+    )]);
+    let cfg = write_remote_config(
+        tmp.path(),
+        &server.endpoint,
+        r#"
+[output.post_process]
+command = "tr a-z A-Z"
+"#,
+    );
+
+    let mut child = base_cmd(&xdg, &cfg)
+        .args(["transcribe", "--raw", "--result-json"])
+        .arg(&result_path)
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(&pcm).unwrap();
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stdout.is_empty());
+    assert_eq!(server.join(), 1);
+
+    let parsed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&result_path).unwrap()).unwrap();
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["status"], "ok");
+    assert_eq!(parsed["raw_text"], "hello world");
+    assert_eq!(parsed["text"], "HELLO WORLD");
+    assert_eq!(
+        parsed["segments"],
+        serde_json::json!([{"start": 0.0, "end": 1.0, "text": "HELLO WORLD"}])
+    );
+
+    // Re-running against the now-existing result file with stdin `-` refuses
+    // immediately before reading stdin.
+    let out_dup = base_cmd(&xdg, &cfg)
+        .args(["transcribe", "--raw", "--result-json"])
+        .arg(&result_path)
+        .arg("-")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out_dup.status.success());
+    assert!(out_dup.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out_dup.stderr).contains("overwrite"));
 }

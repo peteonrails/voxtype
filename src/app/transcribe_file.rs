@@ -9,15 +9,18 @@
 
 use anyhow::{bail, Context};
 use std::io::{Cursor, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use voxtype::text::vocabulary::Vocabulary;
 use voxtype::text::TextProcessor;
 use voxtype::{config, transcribe, vad, TranscribeFormat};
 
 use super::dictate::{apply_post_processing, deliver_via_config};
 
+const RESULT_JSON_SCHEMA_VERSION: u32 = 1;
+
 /// Options controlling `voxtype transcribe` input decoding and output formatting.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct TranscribeOptions {
     /// Interpret input as raw 16 kHz mono s16le PCM instead of WAV.
     pub raw: bool,
@@ -30,23 +33,50 @@ pub(crate) struct TranscribeOptions {
     pub output: bool,
     /// Output format (`text` or `json`).
     pub format: TranscribeFormat,
+    /// Optional path for writing a versioned structured JSON result file
+    /// atomically (mode 0600, refuses overwrite, keeps transcript off stdout).
+    pub result_json: Option<PathBuf>,
 }
 
 impl TranscribeOptions {
     /// True when stdout must stay reserved for structured or pure transcript
-    /// output (or empty when `--output` delivers elsewhere), so any diagnostic
-    /// lines go to stderr.
-    fn diagnostics_to_stderr(self) -> bool {
-        self.plain || self.quiet || self.output || self.format == TranscribeFormat::Json
+    /// output (or empty when `--output` or `--result-json` directs output
+    /// elsewhere), so any diagnostic lines go to stderr.
+    fn diagnostics_to_stderr(&self) -> bool {
+        self.plain
+            || self.quiet
+            || self.output
+            || self.format == TranscribeFormat::Json
+            || self.result_json.is_some()
     }
 }
 
-/// One timed segment emitted by `voxtype transcribe --format json`.
+/// One timed segment emitted by `voxtype transcribe --format json` and carried
+/// in `--result-json`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct JsonSegment {
     pub start: f64,
     pub end: f64,
     pub text: String,
+}
+
+/// Status field of `--result-json` output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ResultStatus {
+    Ok,
+    Empty,
+}
+
+/// Versioned structured JSON object written by `voxtype transcribe --result-json`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TranscribeResultJson {
+    pub schema_version: u32,
+    pub status: ResultStatus,
+    pub engine: String,
+    pub raw_text: String,
+    pub text: String,
+    pub segments: Vec<JsonSegment>,
 }
 
 /// Round seconds (`f32`) to millisecond precision in `f64` so JSON output
@@ -119,14 +149,243 @@ fn write_stdout_line(line: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn emit_empty_json_if_needed(opts: TranscribeOptions) -> anyhow::Result<()> {
+fn parent_dir(path: &Path) -> &Path {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
+}
+
+/// Validate `--result-json <PATH>` before reading audio or loading a model:
+/// refuse any pre-existing entry (including dangling symlinks and directories)
+/// and require an existing parent directory.
+fn validate_result_json_target(path: &Path) -> anyhow::Result<()> {
+    if path.as_os_str().is_empty() || path.file_name().is_none() {
+        bail!(
+            "Invalid --result-json path (must name a file): {}",
+            path.display()
+        );
+    }
+
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => bail!(
+            "Refusing to overwrite existing --result-json path: {}",
+            path.display()
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(anyhow::Error::new(e).context(format!(
+                "Cannot access --result-json path {}",
+                path.display()
+            )));
+        }
+    }
+
+    let parent = parent_dir(path);
+    let meta = std::fs::metadata(parent).with_context(|| {
+        format!(
+            "Parent directory for --result-json does not exist or is not accessible: {}",
+            parent.display()
+        )
+    })?;
+    if !meta.is_dir() {
+        bail!(
+            "Parent path for --result-json is not a directory: {}",
+            parent.display()
+        );
+    }
+    Ok(())
+}
+
+/// Removes a staged temp file on drop so no stray file is left on success or error.
+struct TempFileGuard(Option<PathBuf>);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn create_private_temp_file(
+    parent: &Path,
+    file_name: &str,
+) -> anyhow::Result<(std::fs::File, TempFileGuard)> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+
+    for _ in 0..64 {
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{file_name}.voxtype.{pid}.{nanos}.{seq}.tmp"));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&candidate) {
+            Ok(file) => return Ok((file, TempFileGuard(Some(candidate)))),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(anyhow::Error::new(e).context(format!(
+                    "Failed to create temporary file in {}",
+                    parent.display()
+                )));
+            }
+        }
+    }
+    bail!(
+        "Failed to allocate a unique temporary file in {}",
+        parent.display()
+    );
+}
+
+fn hard_link_unsupported(err: &std::io::Error, target: &Path) -> bool {
+    if err.kind() == std::io::ErrorKind::Unsupported {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        matches!(
+            err.raw_os_error(),
+            Some(libc::EOPNOTSUPP | libc::ENOSYS | libc::EMLINK)
+        ) || (err.raw_os_error() == Some(libc::EPERM)
+            && std::fs::symlink_metadata(target)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = target;
+        false
+    }
+}
+
+fn write_exclusive_direct(path: &Path, payload: &[u8]) -> anyhow::Result<()> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = match opts.open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => bail!(
+            "Refusing to overwrite existing --result-json path: {}",
+            path.display()
+        ),
+        Err(e) => {
+            return Err(anyhow::Error::new(e).context(format!(
+                "Failed to create --result-json file {}",
+                path.display()
+            )));
+        }
+    };
+    let write_res = (|| -> std::io::Result<()> {
+        file.write_all(payload)?;
+        file.flush()?;
+        file.sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(anyhow::Error::new(e).context(format!(
+            "Failed to write --result-json file {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Write `result` atomically to `path` with owner-only `0o600` permissions,
+/// refusing to clobber any existing file or symlink and cleaning up the staged
+/// temp file on both success and failure.
+fn write_result_json_atomic(path: &Path, result: &TranscribeResultJson) -> anyhow::Result<()> {
+    let mut payload = serde_json::to_string_pretty(result)
+        .context("Failed to serialize --result-json payload")?;
+    payload.push('\n');
+
+    let parent = parent_dir(path);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow::anyhow!("Invalid --result-json path: {}", path.display()))?;
+
+    let (mut tmp_file, tmp_guard) = create_private_temp_file(parent, file_name)?;
+    let tmp_path = tmp_guard.0.as_ref().expect("temp path present").clone();
+
+    tmp_file
+        .write_all(payload.as_bytes())
+        .and_then(|()| tmp_file.flush())
+        .and_then(|()| tmp_file.sync_all())
+        .with_context(|| format!("Failed to write staged temp file {}", tmp_path.display()))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tmp_file
+            .set_permissions(std::fs::Permissions::from_mode(0o600))
+            .with_context(|| {
+                format!(
+                    "Failed to set 0600 permissions on staged temp file {}",
+                    tmp_path.display()
+                )
+            })?;
+    }
+    drop(tmp_file);
+
+    // `hard_link` atomically creates `path` pointing to the complete, 0600
+    // inode and fails with `AlreadyExists` without following symlinks if
+    // anything appeared at `path` concurrently. `tmp_guard` always unlinks
+    // `tmp_path` on return.
+    match std::fs::hard_link(&tmp_path, path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => bail!(
+            "Refusing to overwrite existing --result-json path: {}",
+            path.display()
+        ),
+        Err(e) if hard_link_unsupported(&e, path) => {
+            write_exclusive_direct(path, payload.as_bytes())
+        }
+        Err(e) => Err(anyhow::Error::new(e).context(format!(
+            "Failed to commit --result-json file {}",
+            path.display()
+        ))),
+    }
+}
+
+fn emit_empty_outcome(config: &config::Config, opts: &TranscribeOptions) -> anyhow::Result<()> {
+    if let Some(ref result_path) = opts.result_json {
+        let result = TranscribeResultJson {
+            schema_version: RESULT_JSON_SCHEMA_VERSION,
+            status: ResultStatus::Empty,
+            engine: config.engine.name().to_string(),
+            raw_text: String::new(),
+            text: String::new(),
+            segments: Vec::new(),
+        };
+        write_result_json_atomic(result_path, &result)?;
+        return Ok(());
+    }
     if opts.format == TranscribeFormat::Json && !opts.output {
         write_stdout_line("[]")?;
     }
     Ok(())
 }
 
-fn emit_diag(opts: TranscribeOptions, msg: &str) {
+fn emit_diag(opts: &TranscribeOptions, msg: &str) {
     if opts.quiet {
         tracing::debug!("{msg}");
     } else if opts.diagnostics_to_stderr() {
@@ -257,8 +516,12 @@ fn load_transcribe_pipeline(config: &config::Config) -> anyhow::Result<Transcrib
 pub(crate) async fn transcribe_file(
     config: &config::Config,
     path: &Path,
-    opts: TranscribeOptions,
+    opts: &TranscribeOptions,
 ) -> anyhow::Result<()> {
+    if let Some(ref result_path) = opts.result_json {
+        validate_result_json_target(result_path)?;
+    }
+
     let from_stdin = path.as_os_str() == "-";
 
     if from_stdin {
@@ -303,7 +566,7 @@ pub(crate) async fn transcribe_file(
 
     if final_samples.is_empty() {
         emit_diag(opts, "Empty audio input, skipping transcription.");
-        return emit_empty_json_if_needed(opts);
+        return emit_empty_outcome(config, opts);
     }
 
     emit_diag(
@@ -334,7 +597,7 @@ pub(crate) async fn transcribe_file(
                 );
                 if !result.has_speech {
                     emit_diag(opts, "No speech detected, skipping transcription.");
-                    return emit_empty_json_if_needed(opts);
+                    return emit_empty_outcome(config, opts);
                 }
                 vad::trim_trailing_silence(&mut final_samples, &result);
             }
@@ -355,31 +618,75 @@ pub(crate) async fn transcribe_file(
         }
     };
 
-    if opts.format == TranscribeFormat::Json {
+    if opts.format == TranscribeFormat::Json || opts.result_json.is_some() {
         let duration_secs = final_samples.len() as f32 / 16000.0;
-        let segments = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<JsonSegment>> {
-            let raw_segments = pipeline.transcriber.transcribe_timed(&final_samples)?;
-            let detected_lang = pipeline.transcriber.last_detected_language();
-            let raw_text = join_segment_texts(raw_segments.iter().map(|s| s.text.as_str()));
-            let processed_text = pipeline
-                .text_processor
-                .process_recording_with_detected_language(
-                    &raw_text,
+        let (raw_text, processed_text, mut segments, vocabulary) =
+            tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+                let raw_segments = pipeline.transcriber.transcribe_timed(&final_samples)?;
+                let detected_lang = pipeline.transcriber.last_detected_language();
+                let raw_text = join_segment_texts(raw_segments.iter().map(|s| s.text.as_str()));
+                let processed_text = pipeline
+                    .text_processor
+                    .process_recording_with_detected_language(
+                        &raw_text,
+                        pipeline.vocabulary.as_ref(),
+                        true,
+                        detected_lang.as_deref(),
+                    );
+                let segments = build_json_segments(
+                    &raw_segments,
+                    duration_secs,
+                    &pipeline.text_processor,
                     pipeline.vocabulary.as_ref(),
-                    true,
                     detected_lang.as_deref(),
+                    Some(&processed_text),
                 );
-            Ok(build_json_segments(
-                &raw_segments,
-                duration_secs,
-                &pipeline.text_processor,
-                pipeline.vocabulary.as_ref(),
-                detected_lang.as_deref(),
-                Some(&processed_text),
-            ))
-        })
-        .await
-        .context("Transcription task panicked")??;
+                Ok((raw_text, processed_text, segments, pipeline.vocabulary))
+            })
+            .await
+            .context("Transcription task panicked")??;
+
+        if let Some(ref result_path) = opts.result_json {
+            let final_text =
+                apply_post_processing(config, None, &processed_text, vocabulary.as_ref()).await;
+            if final_text.trim().is_empty() {
+                segments.clear();
+            } else if segments.is_empty() {
+                segments.push(JsonSegment {
+                    start: 0.0,
+                    end: round_secs(duration_secs),
+                    text: final_text.trim().to_string(),
+                });
+            } else if segments.len() == 1 && final_text != processed_text {
+                segments[0].text = final_text.trim().to_string();
+            }
+
+            if opts.output && !final_text.trim().is_empty() {
+                let delivery_payload = if opts.format == TranscribeFormat::Json {
+                    serde_json::to_string_pretty(&segments)
+                        .context("Failed to serialize JSON segments")?
+                } else {
+                    final_text.clone()
+                };
+                deliver_via_config(config, &delivery_payload).await?;
+            }
+
+            let status = if final_text.trim().is_empty() {
+                ResultStatus::Empty
+            } else {
+                ResultStatus::Ok
+            };
+            let result = TranscribeResultJson {
+                schema_version: RESULT_JSON_SCHEMA_VERSION,
+                status,
+                engine: config.engine.name().to_string(),
+                raw_text,
+                text: final_text,
+                segments,
+            };
+            write_result_json_atomic(result_path, &result)?;
+            return Ok(());
+        }
 
         let rendered =
             serde_json::to_string_pretty(&segments).context("Failed to serialize JSON segments")?;
@@ -672,5 +979,159 @@ mod tests {
         assert_eq!(round_secs(-0.5), 0.0);
         assert_eq!(round_secs(f32::NAN), 0.0);
         assert_eq!(round_secs(f32::INFINITY), 0.0);
+    }
+
+    #[test]
+    fn cli_parses_result_json_flag_alone_and_with_format_json() {
+        let cli = Cli::try_parse_from([
+            "voxtype",
+            "transcribe",
+            "--result-json",
+            "/tmp/out.json",
+            "clip.wav",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Commands::Transcribe {
+                result_json,
+                format,
+                ..
+            }) => {
+                assert_eq!(result_json.as_deref(), Some(Path::new("/tmp/out.json")));
+                assert_eq!(format, TranscribeFormat::Text);
+            }
+            _ => panic!("expected Transcribe command"),
+        }
+
+        let both = Cli::try_parse_from([
+            "voxtype",
+            "transcribe",
+            "--format",
+            "json",
+            "--result-json",
+            "/tmp/out.json",
+            "clip.wav",
+        ])
+        .unwrap();
+        match both.command {
+            Some(Commands::Transcribe {
+                result_json,
+                format,
+                ..
+            }) => {
+                assert_eq!(result_json.as_deref(), Some(Path::new("/tmp/out.json")));
+                assert_eq!(format, TranscribeFormat::Json);
+            }
+            _ => panic!("expected Transcribe command"),
+        }
+    }
+
+    #[test]
+    fn validate_result_json_target_rejects_existing_entries_and_missing_parent() {
+        let dir = tempfile::TempDir::new().unwrap();
+
+        let fresh = dir.path().join("result.json");
+        assert!(validate_result_json_target(&fresh).is_ok());
+
+        let existing = dir.path().join("existing.json");
+        std::fs::write(&existing, "keep me").unwrap();
+        let err = validate_result_json_target(&existing).unwrap_err();
+        assert!(err.to_string().contains("overwrite"), "{err}");
+
+        // Existing directory must be refused.
+        assert!(validate_result_json_target(dir.path()).is_err());
+
+        // Missing parent directory must be refused.
+        let missing_parent = dir.path().join("does-not-exist/result.json");
+        let err = validate_result_json_target(&missing_parent).unwrap_err();
+        assert!(err.to_string().contains("Parent directory"), "{err}");
+
+        // Dangling symlink must be refused (symlink_metadata catches it even
+        // though Path::exists() would return false).
+        #[cfg(unix)]
+        {
+            let dangling = dir.path().join("dangling.json");
+            std::os::unix::fs::symlink(dir.path().join("nowhere.json"), &dangling).unwrap();
+            let err = validate_result_json_target(&dangling).unwrap_err();
+            assert!(err.to_string().contains("overwrite"), "{err}");
+        }
+    }
+
+    #[test]
+    fn write_result_json_atomic_creates_0600_file_refuses_overwrite_and_leaves_no_temp() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let target = dir.path().join("result.json");
+        let payload = TranscribeResultJson {
+            schema_version: RESULT_JSON_SCHEMA_VERSION,
+            status: ResultStatus::Ok,
+            engine: "whisper".into(),
+            raw_text: "hello vox type".into(),
+            text: "hello voxtype".into(),
+            segments: vec![JsonSegment {
+                start: 0.0,
+                end: 1.5,
+                text: "hello voxtype".into(),
+            }],
+        };
+
+        write_result_json_atomic(&target, &payload).unwrap();
+
+        // Only `result.json` should exist in the directory (no leftover temp files).
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("result.json")]);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "expected 0600 permissions, got {:o}", mode);
+        }
+
+        let parsed: TranscribeResultJson =
+            serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+        assert_eq!(parsed, payload);
+
+        // Concurrent/atomic overwrite refusal: calling write_result_json_atomic
+        // again on an existing target fails without modifying the file or
+        // leaving a stray temp file behind.
+        let modified = TranscribeResultJson {
+            text: "SHOULD NOT OVERWRITE".into(),
+            ..payload.clone()
+        };
+        let err = write_result_json_atomic(&target, &modified).unwrap_err();
+        assert!(err.to_string().contains("overwrite"), "{err}");
+
+        let still: TranscribeResultJson =
+            serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+        assert_eq!(still, payload);
+
+        let entries_after: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries_after, vec![std::ffi::OsString::from("result.json")]);
+
+        // Dangling symlink at target must also fail atomically without creating
+        // the symlink's target or leaving a stray temp file.
+        #[cfg(unix)]
+        {
+            let link_target = dir.path().join("outside-target.json");
+            let link_path = dir.path().join("symlink.json");
+            std::os::unix::fs::symlink(&link_target, &link_path).unwrap();
+            let err = write_result_json_atomic(&link_path, &payload).unwrap_err();
+            assert!(err.to_string().contains("overwrite"), "{err}");
+            assert!(!link_target.exists(), "must never follow symlink target");
+            let names: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                !names.iter().any(|n| n.ends_with(".tmp")),
+                "stray temp file left behind: {names:?}"
+            );
+        }
     }
 }

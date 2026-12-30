@@ -164,6 +164,7 @@ pub(crate) async fn dispatch(
             plain,
             output,
             format,
+            result_json,
         } => {
             if let Some(engine_name) = engine {
                 match engine_name.parse::<config::TranscriptionEngine>() {
@@ -184,8 +185,9 @@ pub(crate) async fn dispatch(
                 quiet: cli.quiet,
                 output,
                 format,
+                result_json,
             };
-            transcribe_file(&config, &file, opts).await?;
+            transcribe_file(&config, &file, &opts).await?;
         }
 
         Commands::Dictate { action } => {

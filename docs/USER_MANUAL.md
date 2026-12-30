@@ -468,6 +468,7 @@ voxtype transcribe recording.wav
 voxtype --model large-v3 transcribe interview.wav  # Use specific model
 voxtype transcribe --plain recording.wav           # Transcript only on stdout
 voxtype transcribe --format json recording.wav     # JSON array of timed segments
+voxtype transcribe --result-json /tmp/out.json recording.wav  # Structured 0600 result file
 pw-record --raw --rate=16000 --channels=1 --format=s16 - | voxtype transcribe --raw --plain -
 ```
 
@@ -489,6 +490,32 @@ Supported formats: WAV (16-bit PCM, 16kHz mono recommended), or raw 16 kHz mono 
 ```
 
 `start` and `end` are floating-point seconds from the start of the audio. Local engines that produce segment or word timings (Whisper, Parakeet, and other VoxASR timed models) as well as remote servers supporting `verbose_json` emit per-segment timestamps; engines without segment timings degrade cleanly to a single segment covering `[0.0, duration]`, and empty or silent audio emits `[]`. Pass `--output` to deliver the finished output through the configured `[output]` driver instead of printing to stdout.
+
+**Structured result file (`--result-json <PATH>`):**
+
+For scripts, launchers, and callers that want a private, atomic, versioned result without parsing stdout, pass `--result-json <PATH>`:
+
+```json
+{
+  "schema_version": 1,
+  "status": "ok",
+  "engine": "whisper",
+  "raw_text": "hello vox type",
+  "text": "hello voxtype",
+  "segments": [
+    {
+      "start": 0.0,
+      "end": 2.1,
+      "text": "hello voxtype"
+    }
+  ]
+}
+```
+
+- `status` is `"ok"` when transcript text is non-empty, or `"empty"` for empty/silent audio or empty transcripts (`raw_text: ""`, `text: ""`, `segments: []`).
+- Writes to a private `0600` temporary file in the destination's parent directory and commits it atomically without clobbering. Refuses to overwrite an existing file or symlink (checked before transcription and enforced atomically at commit time).
+- Keeps transcript text off stdout and sends diagnostics/progress to stderr. When combined with `--format json`, the versioned result object (including `segments`) is written to `<PATH>` and stdout stays empty.
+- On error, exits non-zero and leaves no result file or temporary file behind.
 
 If the daemon fails to transcribe a recording, it saves the audio to `~/.local/state/voxtype/failed-audio/` and its notification and log line give the exact `voxtype transcribe` command to retry it. The 20 most recent failed recordings are kept, readable only by your user. Set `[audio] keep_failed_recordings = false` to keep none.
 
