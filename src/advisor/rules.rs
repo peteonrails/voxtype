@@ -862,7 +862,15 @@ fn evaluate_model_and_language(input: &AdvisorInput, out: &mut Vec<Suggestion>) 
         } else if let Some((te, tm)) =
             crate::model_upgrade::deterministic_migration_target(engine_name, model)
         {
-            (te.to_string(), tm.to_string())
+            if te == rec.engine
+                && tm == crate::model_upgrade::ULTRA_MODEL
+                && rec.model.starts_with("parakeet-ultra-")
+                && input.recommended_model_installed
+            {
+                (rec.engine.clone(), rec.model.clone())
+            } else {
+                (te.to_string(), tm.to_string())
+            }
         } else {
             (rec.engine.clone(), rec.model.clone())
         };

@@ -3,21 +3,21 @@
 ## Parakeet Ultra
 
 Parakeet Ultra is Moondream's post-trained Parakeet v3 checkpoint, not another
-engine. The model picker offers F16 (1,256,724,448 bytes), Q8_0 (740,363,168 bytes)
-and Q4_K_M (486,280,096 bytes). New compatible GGUF selections recommend
-`parakeet-ultra-Q8_0.gguf`. Existing explicit v3, custom and supported legacy
-ONNX/MIGraphX choices are retained. Switching back to a previously configured
-Parakeet model is not an automatic Ultra migration.
+engine. The model picker offers Q4_K_M (486,280,096 bytes, the default for new
+installs), Q8_0 (740,363,168 bytes), and F16 (1,256,724,448 bytes). Existing
+explicit Whisper, v3, and custom model choices are retained, and anyone who
+prefers Whisper can switch back at any time (`engine = "whisper"` or
+`voxtype setup model`).
 
 Download deliberately, then choose the model in CLI, terminal or graphical settings:
 
 ```sh
-voxtype setup --download --model parakeet-ultra-Q8_0.gguf
-voxtype config set parakeet.model parakeet-ultra-Q8_0.gguf
+voxtype setup --download --model parakeet-ultra-Q4_K_M.gguf
+voxtype config set parakeet.model parakeet-ultra-Q4_K_M.gguf
 voxtype config set engine parakeet
 ```
 
-F16 and Q4_K_M use the corresponding exact filenames. Saving settings never
+Q8_0 and F16 use the corresponding exact filenames. Saving settings never
 downloads weights. Ultra recognizes the same 25 European languages as v3
 automatically; it does not expose a language hint, translation or streaming
 control. The tray therefore correctly shows its language as automatic and
@@ -2004,7 +2004,7 @@ Whisper is OpenAI's speech recognition model, running locally in-process via `vo
 
 ### Parakeet
 
-Parakeet (TDT, Ultra, and Nemotron streaming) runs natively in-process via `voxasr` on GGUF weights. Selecting Parakeet defaults to `parakeet-tdt-0.6b-v3-Q8_0.gguf` or `parakeet-ultra-Q8_0.gguf`. Download any model with `voxtype setup model` or `voxtype setup --download --model <name>`.
+Parakeet (TDT, Ultra, and Nemotron streaming) runs natively in-process via `voxasr` on GGUF weights. New installs and fresh Parakeet selections default to `parakeet-ultra-Q4_K_M.gguf` (486 MB). Download any model with `voxtype setup model` or `voxtype setup --download --model <name>`.
 
 Parakeet offers:
 
@@ -2015,7 +2015,7 @@ Parakeet offers:
 
 **Requirements:**
 - The standard Voxtype 2.0 binary
-- A Parakeet GGUF model downloaded (~600 MB to 1.3 GB)
+- A Parakeet GGUF model downloaded (~486 MB to 1.3 GB)
 
 **Configuration:**
 
@@ -2023,7 +2023,7 @@ Parakeet offers:
 engine = "parakeet"
 
 [parakeet]
-model = "parakeet-ultra-Q8_0.gguf"  # or "parakeet-tdt-0.6b-v3-Q8_0.gguf"
+model = "parakeet-ultra-Q4_K_M.gguf"  # or "parakeet-ultra-Q8_0.gguf"
 # on_demand_loading = false
 # streaming = true              # type text as you speak; requires toggle activation unless streaming_commit is on_stop
 ```

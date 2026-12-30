@@ -5307,6 +5307,9 @@ mod tests {
             KeyType::DynamicEnum {
                 source: "cloud_engines",
             } => "remote".to_string(),
+            KeyType::DynamicEnum { source: "models" } if spec.key == "parakeet.model" => {
+                "parakeet-ultra-Q4_K_M.gguf".to_string()
+            }
             KeyType::DynamicEnum { .. } => "test-value".to_string(),
             KeyType::String => "test-value".to_string(),
             KeyType::StringList => match spec.key {
@@ -5928,7 +5931,7 @@ mod tests {
         assert_eq!(doc["schema_version"], json!(SCHEMA_VERSION));
         assert_eq!(doc["voxtype_version"], json!(env!("CARGO_PKG_VERSION")));
         assert_eq!(doc["config_path"], json!(path.display().to_string()));
-        assert_eq!(doc["engine"], json!("whisper"));
+        assert_eq!(doc["engine"], json!("parakeet"));
         assert!(doc["replacements"].is_object());
         assert!(doc["profiles"].is_object());
         assert!(doc["profile_keys"].is_array());
@@ -6052,6 +6055,7 @@ mod tests {
         let (_dir, path) = temp_config();
         let ed = ConfigEditor::load_from_path(path.clone()).unwrap();
         let mut cfg = load_config(Some(&path)).unwrap();
+        cfg.engine = crate::config::TranscriptionEngine::Whisper;
         cfg.whisper.language = LanguageConfig::Single("en".into());
         cfg.text.lard_model_path = Some("/nonexistent/voxtype-test/lard.vxdf".into());
 
