@@ -18,10 +18,12 @@
 pub mod client;
 pub mod device;
 pub mod opus;
+pub mod plans;
 pub mod store;
 
 pub use client::{CloudClient, CloudError, Upload, UploadKind, Usage};
 pub use device::DEVICE_ID_DISCLOSURE;
+pub use plans::{CloudPlan, PlanAvailability, CLOUD_PLANS};
 
 use crate::config::{CloudUploadFormat, VoxtypeCloudConfig};
 use std::io::Cursor;

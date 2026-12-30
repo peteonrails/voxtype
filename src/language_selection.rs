@@ -34,8 +34,10 @@ impl LanguageMenu {
                     .extend(crate::config::COHERE_LANGUAGES.iter().map(|&code| {
                         (
                             code,
-                            whisper_rs::get_lang_id(code)
-                                .and_then(whisper_rs::get_lang_str_full)
+                            voxasr::whisper_model::LANGUAGES
+                                .iter()
+                                .find(|&&(c, _, _)| c == code)
+                                .map(|&(_, _, full)| full)
                                 .unwrap_or(code),
                         )
                     }));
@@ -56,15 +58,16 @@ impl LanguageMenu {
                         menu.explanation = "English only (fixed checkpoint)".into();
                     } else {
                         menu.choices.push(("auto", "Auto"));
-                        for id in 0..=whisper_rs::get_lang_max_id() {
-                            if let (Some(code), Some(label)) = (
-                                whisper_rs::get_lang_str(id),
-                                whisper_rs::get_lang_str_full(id),
-                            ) {
-                                // Cantonese was added with the v3 vocabulary.
-                                if code != "yue" || name.starts_with("large-v3") {
-                                    menu.choices.push((code, label));
-                                }
+                        let mut by_id: Vec<(usize, &'static str, &'static str)> =
+                            voxasr::whisper_model::LANGUAGES
+                                .iter()
+                                .map(|&(code, id, label)| (id, code, label))
+                                .collect();
+                        by_id.sort_by_key(|&(id, _, _)| id);
+                        for (_, code, label) in by_id {
+                            // Cantonese was added with the v3 vocabulary.
+                            if code != "yue" || name.starts_with("large-v3") {
+                                menu.choices.push((code, label));
                             }
                         }
                         menu.current = config.whisper.language.as_vec().join(",");

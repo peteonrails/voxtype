@@ -605,7 +605,7 @@ fn pick_call_sink(default_sink: Option<&str>, sink_inputs: &str, sinks: &str) ->
 
     const CALL_APP_HINTS: &[&str] = &[
         "teams", "zoom", "slack", "discord", "vesktop", "meet", "webex", "signal", "telegram",
-        "chromium", "chrome", "brave", "firefox", "vivaldi", "edge",
+        "chromium", "chrome", "brave", "firefox", "vivaldi", "edge", "helium",
     ];
 
     let mut non_default_match: Option<String> = None;
@@ -874,6 +874,26 @@ Sink Input #102
         assert_eq!(
             pick_call_sink(Some("alsa_output.Speaker__sink"), sink_inputs, sinks),
             None
+        );
+    }
+
+    #[test]
+    fn pick_call_sink_recognizes_helium_browser() {
+        let sinks = "\
+42\talsa_output.Speaker__sink\tPipeWire\ts32le 2ch 48000Hz\tIDLE
+58\tbluez_output.Headset.1\tPipeWire\ts16le 1ch 16000Hz\tRUNNING
+";
+        let sink_inputs = "\
+Sink Input #201
+\tSink: 58
+\tCorked: no
+\tProperties:
+\t\tapplication.name = \"Helium input\"
+\t\tapplication.process.binary = \"helium\"
+";
+        assert_eq!(
+            pick_call_sink(Some("alsa_output.Speaker__sink"), sink_inputs, sinks),
+            Some("bluez_output.Headset.1".to_string())
         );
     }
 }

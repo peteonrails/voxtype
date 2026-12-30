@@ -75,6 +75,10 @@ pub struct Env {
     /// The command the wrapper runs
     pub voxtype: PathBuf,
     pub events_path: PathBuf,
+    /// Bundled `<prefix>/share/voxtype/browser-extension` directory inside an AppImage
+    pub bundled_extension_dir: Option<PathBuf>,
+    /// Whether voxtype is currently running from its own AppImage mount
+    pub is_appimage: bool,
 }
 
 impl Env {
@@ -84,12 +88,20 @@ impl Env {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
             .unwrap_or_else(|| PathBuf::from(".config"));
+        let is_appimage = crate::setup::is_running_in_own_appimage();
+        let bundled_extension_dir = if is_appimage {
+            crate::setup::exe_prefix().map(|p| p.join("share/voxtype/browser-extension"))
+        } else {
+            None
+        };
         Self {
             config_home,
             data_dir: crate::config::Config::data_dir(),
             packaged_host: packaged_host(),
             voxtype: voxtype_command(),
             events_path,
+            bundled_extension_dir,
+            is_appimage,
         }
     }
 
@@ -108,9 +120,15 @@ impl Env {
         self.data_dir.join("meeting-speaker-host")
     }
 
-    /// The host the manifests name: the packaged wrapper when there is one.
+    /// Persistent directory where unpacked extension assets are staged for AppImage runs.
+    pub fn extension_dir(&self) -> PathBuf {
+        self.data_dir.join("browser-extension")
+    }
+
+    /// The host the manifests name: the packaged wrapper when there is one
+    /// (never an ephemeral AppImage mount's wrapper).
     fn host_path(&self) -> PathBuf {
-        if is_executable(&self.packaged_host) {
+        if !self.is_appimage && is_executable(&self.packaged_host) {
             self.packaged_host.clone()
         } else {
             self.user_host()
@@ -122,13 +140,25 @@ impl Env {
 /// running binary's prefix, as a Nix profile (`<prefix>/bin/voxtype` and
 /// `<prefix>/lib/voxtype/`) or a `/usr/local/lib/voxtype` install lays it
 /// out. [`PACKAGED_HOST`] when there is none, which `host_path` then skips.
+/// When running inside our own AppImage, ephemeral `<prefix>/lib/voxtype` is
+/// ignored so manifests point to `~/.local/share/voxtype/meeting-speaker-host`.
 fn packaged_host() -> PathBuf {
-    let packaged = PathBuf::from(PACKAGED_HOST);
+    packaged_host_with(
+        crate::setup::is_running_in_own_appimage(),
+        std::env::current_exe().ok().as_deref(),
+        Path::new(PACKAGED_HOST),
+    )
+}
+
+fn packaged_host_with(is_appimage: bool, exe: Option<&Path>, system_packaged: &Path) -> PathBuf {
+    let packaged = system_packaged.to_path_buf();
+    if is_appimage {
+        return packaged;
+    }
     if is_executable(&packaged) {
         return packaged;
     }
-    let exe = std::env::current_exe().ok();
-    let dir = exe.as_deref().and_then(Path::parent);
+    let dir = exe.and_then(Path::parent);
     let beside = dir.map(|d| d.join("meeting-speaker-host"));
     let prefix = dir
         .and_then(Path::parent)
@@ -140,15 +170,34 @@ fn packaged_host() -> PathBuf {
         .unwrap_or(packaged)
 }
 
-/// The voxtype the wrapper should run: the one on `PATH`, which survives
-/// upgrades that move the real binary, else this one.
+/// The voxtype the wrapper should run: when running inside our own AppImage,
+/// use `persistent_exe_path()` directly before searching `PATH` (preventing
+/// `$APPDIR/usr/bin/voxtype` on `PATH` from leaking into the host wrapper);
+/// otherwise prefer `PATH`, then `persistent_exe_path()`, then `/usr/bin/voxtype`.
 fn voxtype_command() -> PathBuf {
-    std::env::var_os("PATH")
+    voxtype_command_with(
+        crate::setup::is_running_in_own_appimage(),
+        crate::setup::persistent_exe_path().ok(),
+        std::env::var_os("PATH").as_deref(),
+    )
+}
+
+fn voxtype_command_with(
+    is_appimage: bool,
+    persistent_exe: Option<PathBuf>,
+    path_env: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    if is_appimage {
+        if let Some(exe) = persistent_exe {
+            return exe;
+        }
+    }
+    path_env
         .into_iter()
-        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .flat_map(|p| std::env::split_paths(p).collect::<Vec<_>>())
         .map(|dir| dir.join("voxtype"))
         .find(|p| p.is_absolute() && is_executable(p))
-        .or_else(|| std::env::current_exe().ok())
+        .or(persistent_exe)
         .unwrap_or_else(|| PathBuf::from("/usr/bin/voxtype"))
 }
 
@@ -242,8 +291,40 @@ fn state(env: &Env, browser: &Browser) -> BrowserState {
     BrowserState::Ready
 }
 
+/// Recursively copy `src` into `dst`, overwriting existing files on upgrade.
+pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if src_path.is_dir() {
+            copy_dir_recursive(&src_path, &dst_path)?;
+        } else {
+            if let Ok(meta) = std::fs::symlink_metadata(&dst_path) {
+                if !meta.file_type().is_dir() {
+                    let _ = std::fs::remove_file(&dst_path);
+                }
+            }
+            std::fs::copy(&src_path, &dst_path)?;
+            if let Ok(meta) = std::fs::metadata(&dst_path) {
+                let mut perms = meta.permissions();
+                let mode = perms.mode();
+                if mode & 0o200 == 0 {
+                    perms.set_mode(mode | 0o200);
+                    let _ = std::fs::set_permissions(&dst_path, perms);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Write the wrapper (unless packaged) and a manifest for each chosen
-/// browser. Returns the manifests written.
+/// browser. When running from an AppImage with bundled extension assets,
+/// also stages those unpacked files into `~/.local/share/voxtype/browser-extension`
+/// so the browser can load them from a persistent path after unmount.
+/// Returns the manifests written.
 pub fn install(env: &Env, browser: Option<&str>) -> std::io::Result<Vec<PathBuf>> {
     let browsers = chosen(env, browser);
     if browsers.is_empty() {
@@ -254,6 +335,13 @@ pub fn install(env: &Env, browser: Option<&str>) -> std::io::Result<Vec<PathBuf>
         std::fs::create_dir_all(&env.data_dir)?;
         std::fs::write(&host, wrapper_script(&env.voxtype))?;
         std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755))?;
+    }
+    if env.is_appimage {
+        if let Some(ref bundled) = env.bundled_extension_dir {
+            if bundled.is_dir() {
+                copy_dir_recursive(bundled, &env.extension_dir())?;
+            }
+        }
     }
     let body = serde_json::to_string_pretty(&manifest(&host))? + "\n";
     let mut written = Vec::new();
@@ -292,17 +380,52 @@ pub fn uninstall(env: &Env, browser: Option<&str>) -> std::io::Result<Vec<PathBu
 
 /// Where to get the extension itself.
 pub fn extension_hint() -> String {
+    let is_appimage = crate::setup::is_running_in_own_appimage();
+    let persistent = crate::config::Config::data_dir().join("browser-extension");
+    let bundled = if is_appimage {
+        crate::setup::exe_prefix().map(|p| p.join("share/voxtype/browser-extension"))
+    } else {
+        None
+    };
+    extension_hint_with(
+        is_appimage,
+        &persistent,
+        bundled.as_deref(),
+        Path::new(PACKAGED_EXTENSION_DIR),
+    )
+}
+
+/// Where to get the extension itself, using `env` for AppImage persistent staging.
+pub fn extension_hint_for(env: &Env) -> String {
+    let persistent = env.extension_dir();
+    extension_hint_with(
+        env.is_appimage,
+        &persistent,
+        env.bundled_extension_dir.as_deref(),
+        Path::new(PACKAGED_EXTENSION_DIR),
+    )
+}
+
+fn extension_hint_with(
+    is_appimage: bool,
+    persistent_dir: &Path,
+    bundled_dir: Option<&Path>,
+    packaged_dir: &Path,
+) -> String {
     if !STORE_EXTENSION_ID.is_empty() {
         return format!(
             "Install the voxtype extension from the Chrome Web Store:\n  \
              https://chromewebstore.google.com/detail/{STORE_EXTENSION_ID}"
         );
     }
-    let folder = if Path::new(PACKAGED_EXTENSION_DIR).is_dir() {
-        PACKAGED_EXTENSION_DIR.to_string()
-    } else {
-        "the browser-extension/extension folder of the voxtype source".to_string()
-    };
+    let folder =
+        if persistent_dir.is_dir() || (is_appimage && bundled_dir.is_some_and(Path::is_dir)) {
+            persistent_dir.display().to_string()
+        } else if !is_appimage && packaged_dir.is_dir() {
+            packaged_dir.display().to_string()
+        } else {
+            "the browser-extension/extension folder of the voxtype source".to_string()
+        };
     format!(
         "The voxtype extension is not in the Chrome Web Store yet. To load it:\n  \
          open chrome://extensions (brave://extensions, edge://extensions),\n  \
@@ -378,7 +501,7 @@ fn print_status(env: &Env) {
         ),
     }
     println!();
-    println!("{}", extension_hint());
+    println!("{}", extension_hint_for(env));
 }
 
 /// What `voxtype setup browser-extension` was asked to do.
@@ -415,7 +538,7 @@ pub fn run(
             }
             println!("Host:  {}", env.host_path().display());
             println!();
-            println!("{}", extension_hint());
+            println!("{}", extension_hint_for(&env));
             println!();
             println!(
                 "Then join a call in the browser and start a meeting: `voxtype meeting status`\n\
@@ -450,6 +573,8 @@ mod tests {
             packaged_host: dir.join("usr-lib").join("meeting-speaker-host"),
             voxtype,
             events_path: dir.join("run").join("meeting-speakers.ndjson"),
+            bundled_extension_dir: None,
+            is_appimage: false,
         }
     }
 
@@ -617,6 +742,123 @@ mod tests {
         assert_eq!(
             feed::default_path(),
             crate::config::Config::runtime_dir().join("meeting-speakers.ndjson")
+        );
+    }
+
+    #[test]
+    fn appimage_voxtype_command_prefers_persistent_exe_before_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let mount_bin = dir.path().join("mount/usr/bin");
+        std::fs::create_dir_all(&mount_bin).unwrap();
+        let ephemeral_voxtype = mount_bin.join("voxtype");
+        std::fs::write(&ephemeral_voxtype, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&ephemeral_voxtype, std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+
+        let persistent_appimage = dir.path().join("voxtype-2.0.0-x86_64.AppImage");
+        let path_env = std::ffi::OsString::from(&mount_bin);
+
+        // Inside own AppImage: persistent .AppImage path beats $APPDIR/usr/bin on PATH.
+        assert_eq!(
+            voxtype_command_with(true, Some(persistent_appimage.clone()), Some(&path_env)),
+            persistent_appimage
+        );
+
+        // Outside AppImage: PATH still takes precedence over current_exe().
+        let fallback_exe = dir.path().join("fallback/voxtype");
+        assert_eq!(
+            voxtype_command_with(false, Some(fallback_exe), Some(&path_env)),
+            ephemeral_voxtype
+        );
+    }
+
+    #[test]
+    fn appimage_ignores_ephemeral_packaged_host_and_stages_extension_recursively() {
+        let dir = tempfile::tempdir().unwrap();
+        let mount_usr = dir.path().join("mount/usr");
+        let mount_bin_exe = mount_usr.join("bin/voxtype");
+        let mount_host = mount_usr.join("lib/voxtype/meeting-speaker-host");
+        std::fs::create_dir_all(mount_bin_exe.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(mount_host.parent().unwrap()).unwrap();
+        std::fs::write(&mount_bin_exe, "#!/bin/sh\n").unwrap();
+        std::fs::write(&mount_host, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&mount_host, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Packaged host check inside own AppImage must NOT return the ephemeral mount host.
+        let nonexistent_system = dir.path().join("system/meeting-speaker-host");
+        assert_eq!(
+            packaged_host_with(true, Some(&mount_bin_exe), &nonexistent_system),
+            nonexistent_system
+        );
+        // Outside AppImage, prefix-relative host IS found when system packaged host is absent.
+        assert_eq!(
+            packaged_host_with(false, Some(&mount_bin_exe), &nonexistent_system),
+            mount_host
+        );
+
+        let bundled_ext = mount_usr.join("share/voxtype/browser-extension");
+        std::fs::create_dir_all(bundled_ext.join("icons")).unwrap();
+        std::fs::create_dir_all(bundled_ext.join("content")).unwrap();
+        std::fs::write(bundled_ext.join("manifest.json"), "{\"version\":\"2.0.0\"}").unwrap();
+        std::fs::write(bundled_ext.join("background.js"), "// v2").unwrap();
+        std::fs::write(bundled_ext.join("icons/icon48.png"), b"pngv2").unwrap();
+        std::fs::write(bundled_ext.join("content/meet.js"), "// meet v2").unwrap();
+        // Simulate read-only SquashFS source file permissions.
+        std::fs::set_permissions(
+            bundled_ext.join("manifest.json"),
+            std::fs::Permissions::from_mode(0o444),
+        )
+        .unwrap();
+
+        let mut e = env(dir.path());
+        e.is_appimage = true;
+        e.packaged_host = mount_host;
+        e.bundled_extension_dir = Some(bundled_ext.clone());
+
+        // Pre-populate stale files in persistent extension dir to verify upgrade overwrite.
+        std::fs::create_dir_all(e.extension_dir().join("icons")).unwrap();
+        std::fs::write(e.extension_dir().join("manifest.json"), "stale").unwrap();
+        std::fs::set_permissions(
+            e.extension_dir().join("manifest.json"),
+            std::fs::Permissions::from_mode(0o444),
+        )
+        .unwrap();
+
+        let written = install(&e, Some("chrome")).unwrap();
+        assert_eq!(written.len(), 1);
+
+        // Manifest points to user wrapper, NOT ephemeral mount host.
+        let m: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&written[0]).unwrap()).unwrap();
+        assert_eq!(m["path"], e.user_host().display().to_string());
+
+        // Extension files copied recursively and overwritten.
+        assert_eq!(
+            std::fs::read_to_string(e.extension_dir().join("manifest.json")).unwrap(),
+            "{\"version\":\"2.0.0\"}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(e.extension_dir().join("background.js")).unwrap(),
+            "// v2"
+        );
+        assert_eq!(
+            std::fs::read(e.extension_dir().join("icons/icon48.png")).unwrap(),
+            b"pngv2"
+        );
+        assert_eq!(
+            std::fs::read_to_string(e.extension_dir().join("content/meet.js")).unwrap(),
+            "// meet v2"
+        );
+
+        // extension_hint_for points at persistent extension_dir, not ephemeral mount.
+        let hint = extension_hint_for(&e);
+        assert!(
+            hint.contains(&e.extension_dir().display().to_string()),
+            "expected persistent extension dir in hint: {hint}"
+        );
+        assert!(
+            !hint.contains(&bundled_ext.display().to_string()),
+            "hint must not expose ephemeral mount dir: {hint}"
         );
     }
 }

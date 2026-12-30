@@ -43,7 +43,7 @@ pub struct RemoteTranscriber {
     api_key: Option<String>,
     /// Optional initial prompt for transcription context
     initial_prompt: Option<String>,
-    /// Profile vocabulary selected for the current recording.
+    /// Vocabulary selected for the current recording.
     active_vocabulary: Mutex<Vec<String>>,
     /// Send an explicit `language=auto` field instead of omitting it
     send_auto_language: bool,
@@ -857,7 +857,7 @@ impl RemoteTranscriber {
             field(name, value.as_bytes());
         }
 
-        // Preserve the configured prompt and append active profile terms.
+        // Preserve the configured prompt and append the recording's terms.
         if self.provider.is_none_or(|p| p.prompt) {
             let vocabulary = self
                 .active_vocabulary
@@ -912,7 +912,10 @@ impl RemoteTranscriber {
             self.build_multipart_body_as(&audio_data, format, filename, content_type);
         let url = self.request_url();
 
-        let mut request = ureq::post(&url).timeout(self.timeout).set(
+        let agent = crate::http::agent_builder_for_url(&url)
+            .timeout(self.timeout)
+            .build();
+        let mut request = agent.post(&url).set(
             "Content-Type",
             &format!("multipart/form-data; boundary={}", boundary),
         );
@@ -1078,15 +1081,118 @@ fn normalize_detected_language(raw: &str) -> Option<String> {
     // Deprecated ISO 639-1 code for Hebrew still returned by some Whisper servers.
     let candidate = if candidate == "iw" { "he" } else { candidate };
 
-    if let Some(code) = whisper_rs::get_lang_id(candidate).and_then(whisper_rs::get_lang_str) {
-        return Some(if code == "iw" {
-            "he".to_string()
-        } else {
-            code.to_string()
-        });
+    if let Some(code) = whisper_language_name_to_code(candidate) {
+        return Some(code.to_string());
     }
 
     Some(candidate.to_string())
+}
+
+/// Map a lowercase English Whisper language name to its ISO 639-1 code.
+fn whisper_language_name_to_code(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "english" => "en",
+        "chinese" => "zh",
+        "german" => "de",
+        "spanish" | "castilian" => "es",
+        "russian" => "ru",
+        "korean" => "ko",
+        "french" => "fr",
+        "japanese" => "ja",
+        "portuguese" => "pt",
+        "turkish" => "tr",
+        "polish" => "pl",
+        "catalan" | "valencian" => "ca",
+        "dutch" | "flemish" => "nl",
+        "arabic" => "ar",
+        "swedish" => "sv",
+        "italian" => "it",
+        "indonesian" => "id",
+        "hindi" => "hi",
+        "finnish" => "fi",
+        "vietnamese" => "vi",
+        "hebrew" => "he",
+        "ukrainian" => "uk",
+        "greek" => "el",
+        "malay" => "ms",
+        "czech" => "cs",
+        "romanian" | "moldavian" | "moldovan" => "ro",
+        "danish" => "da",
+        "hungarian" => "hu",
+        "tamil" => "ta",
+        "norwegian" => "no",
+        "thai" => "th",
+        "urdu" => "ur",
+        "croatian" => "hr",
+        "bulgarian" => "bg",
+        "lithuanian" => "lt",
+        "latin" => "la",
+        "maori" => "mi",
+        "malayalam" => "ml",
+        "welsh" => "cy",
+        "slovak" => "sk",
+        "telugu" => "te",
+        "persian" => "fa",
+        "latvian" => "lv",
+        "bengali" => "bn",
+        "serbian" => "sr",
+        "azerbaijani" => "az",
+        "slovenian" => "sl",
+        "kannada" => "kn",
+        "estonian" => "et",
+        "macedonian" => "mk",
+        "breton" => "br",
+        "basque" => "eu",
+        "icelandic" => "is",
+        "armenian" => "hy",
+        "nepali" => "ne",
+        "mongolian" => "mn",
+        "bosnian" => "bs",
+        "kazakh" => "kk",
+        "albanian" => "sq",
+        "swahili" => "sw",
+        "galician" => "gl",
+        "marathi" => "mr",
+        "punjabi" | "panjabi" => "pa",
+        "sinhala" | "sinhalese" => "si",
+        "khmer" => "km",
+        "shona" => "sn",
+        "yoruba" => "yo",
+        "somali" => "so",
+        "afrikaans" => "af",
+        "occitan" => "oc",
+        "georgian" => "ka",
+        "belarusian" => "be",
+        "tajik" => "tg",
+        "sindhi" => "sd",
+        "gujarati" => "gu",
+        "amharic" => "am",
+        "yiddish" => "yi",
+        "lao" => "lo",
+        "uzbek" => "uz",
+        "faroese" => "fo",
+        "haitian creole" | "haitian" => "ht",
+        "pashto" | "pushto" => "ps",
+        "turkmen" => "tk",
+        "nynorsk" => "nn",
+        "maltese" => "mt",
+        "sanskrit" => "sa",
+        "luxembourgish" | "letzeburgesch" => "lb",
+        "myanmar" | "burmese" => "my",
+        "tibetan" => "bo",
+        "tagalog" => "tl",
+        "malagasy" => "mg",
+        "assamese" => "as",
+        "tatar" => "tt",
+        "hawaiian" => "haw",
+        "lingala" => "ln",
+        "hausa" => "ha",
+        "bashkir" => "ba",
+        "javanese" => "jw",
+        "sundanese" => "su",
+        "cantonese" => "yue",
+        _ => return None,
+    })
 }
 
 fn opus_encode_error(error: opus_pure::Error) -> TranscribeError {

@@ -1,0 +1,53 @@
+# Build environment for the unified Voxtype 2.0 x86_64 Linux binary.
+#
+# Single binary per architecture: voxasr runtime-dispatches CPU SIMD kernels
+# (portable, AVX2, AVX-512) and dlopens libvulkan.so.1 for GPU acceleration.
+# Base image ubuntu:22.04 caps glibc at 2.35 and compiles with an x86-64-v2
+# baseline so the same binary runs on 2008+ x86_64 CPUs up through Zen 5.
+FROM ubuntu:22.04
+
+ARG VERSION=2.0.0
+ARG DEBIAN_FRONTEND=noninteractive
+ENV VERSION=${VERSION}
+
+RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' \
+    > /etc/apt/apt.conf.d/80-voxtype-retries
+
+RUN for attempt in 1 2 3 4; do apt-get update && apt-get install -y \
+    curl \
+    build-essential \
+    clang \
+    pkg-config \
+    libasound2-dev \
+    libx11-dev \
+    libxi-dev \
+    libxtst-dev \
+    libgtk-3-dev \
+    libglib2.0-dev \
+    libappindicator3-dev \
+    git \
+    binutils \
+    && break; \
+    [ "$attempt" = 4 ] && exit 1; \
+    echo "apt failed (attempt $attempt), retrying in 90s"; \
+    rm -rf /var/lib/apt/lists/*; sleep 90; \
+    done && rm -rf /var/lib/apt/lists/*
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+WORKDIR /build
+COPY . .
+
+# x86-64-v2 floor for general code; voxasr-x86 uses runtime #[target_feature]
+# dispatch for AVX2 and AVX-512 kernels.
+ENV RUSTFLAGS="-C target-cpu=x86-64-v2"
+
+RUN cargo build --release --locked \
+    && cp target/release/voxtype /tmp/voxtype-x86_64 \
+    && /tmp/voxtype-x86_64 --version
+
+CMD mkdir -p /output \
+    && cp /tmp/voxtype-x86_64 /output/voxtype-${VERSION}-linux-x86_64 \
+    && chmod 755 /output/voxtype-${VERSION}-linux-x86_64 \
+    && ls -lh /output/voxtype-${VERSION}-linux-x86_64

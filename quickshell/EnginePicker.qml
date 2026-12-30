@@ -8,25 +8,19 @@
 //
 // ## Read path
 //
-// 1. Available engines: the canonical list of 9 transcription engines
-//    is hardcoded here to match `ENGINE_NAMES` in `src/config_set.rs`.
-//    Whether the running binary was compiled with the matching Cargo
-//    feature is discovered by spawning `voxtype info variants --json`
-//    once when the panel opens and reading the `compiled_features`
-//    array (fixed in #384 to enumerate every ONNX engine, not just
-//    parakeet + GPU backends). Engines absent from that array are
-//    rendered dim with a "(not compiled)" suffix so the user can see
-//    why a row won't switch. When the JSON parse fails (older binary
-//    that predates #384, or `--json` returning text), the picker
-//    falls back to showing every engine as available and relies on
-//    `voxtype config set engine`'s feature gate to reject a request
-//    that targets an uncompiled engine. Whisper is always available;
-//    it is not a Cargo feature.
+// 1. Available engines & installed models: queried when the panel
+//    opens via `voxtype info engines --json` and `voxtype info models
+//    --json`. Only active 2.0 engines (plus any retired 1.x ONNX engine
+//    only if currently configured) are listed, and compiled status
+//    comes from each entry's `compiled` flag. If the CLI probe fails,
+//    the picker falls back to the active 2.0 engine set (`whisper`,
+//    `parakeet`, `cohere`, `gguf`) and lets `voxtype config set engine`
+//    reject uncompiled selections.
 //
-// 2. Currently-active engine: read from
-//    `~/.config/voxtype/config.toml` via FileView. The file is parsed
-//    line-by-line for `engine = "<name>"`; if the key is absent the
-//    default is whisper (matches `TranscriptionEngine::default()`).
+// 2. Currently-active engine: taken from `info engines --json`'s
+//    `active` marker (which honors `[dictation]` and `VOXTYPE_ENGINE`),
+//    with a line-by-line scan of `~/.config/voxtype/config.toml` as a
+//    fast local fallback (`[dictation].local_engine` / root `engine`).
 //
 // ## Open/close trigger
 //
@@ -127,10 +121,9 @@ PanelWindow {
     /// Falls back to "whisper" when the key is absent or unreadable.
     readonly property string activeEngine: _activeEngine
 
-    /// List of engines the running binary advertises via
-    /// `voxtype info variants --json` `compiled_features`. Used to
-    /// distinguish "definitely available" from "may not be compiled
-    /// in" in the row styling.
+    /// List of engine names the running binary reports as compiled via
+    /// `voxtype info engines --json`. Used to distinguish available
+    /// engines from uncompiled ones in row styling.
     readonly property var compiledFeatures: _compiledFeatures
 
     // ----- panel surface -----
@@ -147,25 +140,60 @@ PanelWindow {
 
     // ----- engine catalog -----
 
-    // Hardcoded list keeps the UI deterministic and matches
-    // `ENGINE_NAMES` in src/config_set.rs. If a new engine lands
-    // upstream, add it here.
-    readonly property var engines: [
-        { name: "whisper",     label: "Whisper",     blurb: "whisper.cpp default; CPU/GPU" },
-        { name: "parakeet",    label: "Parakeet",    blurb: "NVIDIA FastConformer; fast English" },
-        { name: "moonshine",   label: "Moonshine",   blurb: "Encoder-decoder ASR" },
-        { name: "sensevoice",  label: "SenseVoice",  blurb: "Alibaba multilingual CTC" },
-        { name: "paraformer",  label: "Paraformer",  blurb: "FunASR CTC encoder" },
-        { name: "dolphin",     label: "Dolphin",     blurb: "Dictation-optimized CTC" },
-        { name: "omnilingual", label: "Omnilingual", blurb: "FunASR 50+ languages" },
-        { name: "cohere",      label: "Cohere",      blurb: "Whisper-style; top of OpenASR" },
-        { name: "openvino",    label: "OpenVINO",    blurb: "OpenVINO Whisper; Intel NPU/GPU/CPU" }
+    readonly property var _engineBlurbs: ({
+        whisper: "VoxASR · Whisper family",
+        parakeet: "VoxASR · Parakeet & Nemotron families",
+        cohere: "VoxASR · Cohere family",
+        gguf: "VoxASR · Moonshine, Paraformer, Qwen3-ASR & more",
+        remote: "Remote HTTP transcription API",
+        openai: "OpenAI cloud transcription",
+        deepgram: "Deepgram cloud transcription",
+        soniox: "Soniox cloud transcription",
+        mistral: "Mistral cloud transcription"
+    })
+
+    readonly property var _fallbackEngines: [
+        { name: "whisper",  label: "Whisper",  blurb: "VoxASR · Whisper family" },
+        { name: "parakeet", label: "Parakeet", blurb: "VoxASR · Parakeet & Nemotron families" },
+        { name: "cohere",   label: "Cohere",   blurb: "VoxASR · Cohere family" },
+        { name: "gguf",     label: "GGUF",     blurb: "VoxASR · Moonshine, Paraformer, Qwen3-ASR & more" }
     ]
+
+    property string _backendLabel: "VoxASR"
+    property string _backendDescription: "Native GGUF speech runtime"
+    readonly property string backendSummary: _backendDescription.length > 0
+        ? (_backendLabel + " (" + _backendDescription + ")") : _backendLabel
+
+    property var _catalogEngines: []
+    property var _modelSummaryByEngine: ({})
+    property var _familySummaryByEngine: ({})
+
+    readonly property var engines: {
+        const base = _catalogEngines.length > 0 ? _catalogEngines : _fallbackEngines;
+        return base.map(function(entry) {
+            const summary = _modelSummaryByEngine[entry.name] || "";
+            const fams = _familySummaryByEngine[entry.name] || "";
+            let blurb = entry.blurb;
+            if (!entry.retiredOnnx && fams.length > 0 && entry.name === "gguf") {
+                blurb = root._backendLabel + " · " + fams;
+            }
+            if (summary.length > 0) {
+                blurb = blurb + " · " + summary;
+            }
+            return {
+                name: entry.name,
+                label: entry.label,
+                blurb: blurb,
+                retiredOnnx: Boolean(entry.retiredOnnx)
+            };
+        });
+    }
 
     // ----- internal state -----
 
     property string _activeEngine: "whisper"
     property var _compiledFeatures: []
+    property bool _hasEngineProbe: false
     property int _selectedIndex: 0
     // Transient line for switch progress / errors. Cleared after a few
     // seconds or replaced by the next action.
@@ -240,11 +268,11 @@ PanelWindow {
         }
     }
 
-    // ----- `voxtype info variants --json` (compiled features) -----
+    // ----- `voxtype info engines --json` & `info models --json` -----
 
     Process {
         id: featuresProcess
-        command: [root.voxtypeBinary, "info", "variants", "--json"]
+        command: [root.voxtypeBinary, "info", "engines", "--json"]
         running: false
 
         property string _buffer: ""
@@ -256,7 +284,7 @@ PanelWindow {
 
         onRunningChanged: {
             if (!featuresProcess.running) {
-                root._parseFeaturesJson(featuresProcess._buffer);
+                root._parseEnginesJson(featuresProcess._buffer);
                 featuresProcess._buffer = "";
             }
         }
@@ -265,6 +293,32 @@ PanelWindow {
             if (featuresProcess.running) return;
             featuresProcess._buffer = "";
             featuresProcess.running = true;
+        }
+    }
+
+    Process {
+        id: modelsProcess
+        command: [root.voxtypeBinary, "info", "models", "--json"]
+        running: false
+
+        property string _buffer: ""
+
+        stdout: SplitParser {
+            splitMarker: "\n"
+            onRead: function(line) { modelsProcess._buffer += line + "\n"; }
+        }
+
+        onRunningChanged: {
+            if (!modelsProcess.running) {
+                root._parseModelsJson(modelsProcess._buffer);
+                modelsProcess._buffer = "";
+            }
+        }
+
+        function refresh() {
+            if (modelsProcess.running) return;
+            modelsProcess._buffer = "";
+            modelsProcess.running = true;
         }
     }
 
@@ -329,6 +383,7 @@ PanelWindow {
         if (root.open) {
             configFile.reload();
             featuresProcess.refresh();
+            modelsProcess.refresh();
             // Reset transient state so a previous "Failed to..." line
             // doesn't carry over into a fresh open.
             root._actionStatus = "";
@@ -347,53 +402,132 @@ PanelWindow {
     }
 
     function _parseEngineFromToml(content) {
-        // Minimal TOML scan: find `engine = "<value>"` at the top
-        // level. The setting lives on the root table in voxtype's
-        // schema (see `Config.engine` in src/config.rs), so we stop
-        // scanning when a `[section]` header is reached to avoid
-        // matching a hypothetical `[xyz] engine = ...` inside a
-        // nested table. Comments after the value are tolerated.
         if (!content || content.length === 0) return "whisper";
         const lines = content.split("\n");
+        let section = "";
+        let rootEngine = "";
+        let dictationSource = "";
+        let localEngine = "";
+        let cloudEngine = "";
         for (let i = 0; i < lines.length; ++i) {
-            const raw = lines[i];
-            const line = raw.replace(/^\s+/, "");
+            const line = lines[i].replace(/^\s+/, "");
             if (line.length === 0 || line[0] === "#") continue;
-            if (line[0] === "[") break;
-            // Match: engine = "<name>"  (single or double quotes,
-            // optional trailing comment).
-            const m = line.match(/^engine\s*=\s*["']([^"']+)["']/);
-            if (m) {
-                return m[1];
+            const secMatch = line.match(/^\[([^\]]+)\]/);
+            if (secMatch) {
+                section = secMatch[1].trim();
+                continue;
             }
+            const m = line.match(/^([A-Za-z0-9_]+)\s*=\s*["']([^"']+)["']/);
+            if (!m) continue;
+            if (section === "" && m[1] === "engine") rootEngine = m[2];
+            else if (section === "dictation" && m[1] === "source") dictationSource = m[2];
+            else if (section === "dictation" && m[1] === "local_engine") localEngine = m[2];
+            else if (section === "dictation" && m[1] === "cloud_engine") cloudEngine = m[2];
         }
+        if (dictationSource === "cloud" && cloudEngine) return cloudEngine;
+        if (dictationSource === "local" && localEngine) return localEngine;
+        if (rootEngine) return rootEngine;
+        if (localEngine) return localEngine;
         return "whisper";
     }
 
-    function _parseFeaturesJson(buf) {
+    function _prettyEngineName(name) {
+        if (!name) return "";
+        if (name === "gguf") return "GGUF";
+        return name.charAt(0).toUpperCase() + name.slice(1);
+    }
+
+    function _parseEnginesJson(buf) {
+        if (!buf || buf.length === 0) return;
+        try {
+            const arr = JSON.parse(buf);
+            if (!Array.isArray(arr)) return;
+            const compiled = [];
+            const catalog = [];
+            let active = "";
+            for (let i = 0; i < arr.length; ++i) {
+                const entry = arr[i];
+                if (!entry || !entry.name) continue;
+                const name = String(entry.name);
+                const isActive = Boolean(entry.active);
+                const isCompiled = Boolean(entry.compiled);
+                const isRetiredOnnx = Boolean(entry.retired_onnx);
+                const location = entry.location ? String(entry.location) : "local";
+                if (isCompiled) compiled.push(name);
+                if (isActive) active = name;
+                if (isRetiredOnnx && !isActive) continue;
+                if (!isCompiled && !isActive) continue;
+                if (location === "cloud" && name !== "remote" && !isActive) continue;
+                const label = entry.display_name ? String(entry.display_name) : root._prettyEngineName(name);
+                let blurb = root._engineBlurbs[name] || (location === "cloud" ? "Cloud ASR" : (root._backendLabel + " local ASR"));
+                if (isRetiredOnnx) blurb = "1.x ONNX retired in 2.0 · migrate via voxtype setup migrate";
+                catalog.push({
+                    name: name,
+                    label: label,
+                    blurb: blurb,
+                    retiredOnnx: isRetiredOnnx
+                });
+            }
+            root._compiledFeatures = compiled;
+            root._hasEngineProbe = true;
+            if (catalog.length > 0) root._catalogEngines = catalog;
+            if (active.length > 0) {
+                root._activeEngine = active;
+                const idx = root._indexOfEngine(active);
+                if (idx >= 0) root._selectedIndex = idx;
+            }
+        } catch (e) {
+            root._compiledFeatures = [];
+            root._hasEngineProbe = false;
+        }
+    }
+
+    function _parseModelsJson(buf) {
         if (!buf || buf.length === 0) return;
         try {
             const obj = JSON.parse(buf);
-            if (obj && Array.isArray(obj.compiled_features)) {
-                root._compiledFeatures = obj.compiled_features;
-            } else {
-                root._compiledFeatures = [];
+            if (obj && obj.local_backend && typeof obj.local_backend === "object") {
+                if (obj.local_backend.label) root._backendLabel = String(obj.local_backend.label);
+                if (obj.local_backend.description) root._backendDescription = String(obj.local_backend.description);
             }
+            const enginesObj = obj && obj.engines;
+            if (!enginesObj || typeof enginesObj !== "object") return;
+            const summaries = {};
+            const familySummaries = {};
+            const keys = Object.keys(enginesObj);
+            for (let i = 0; i < keys.length; ++i) {
+                const eng = keys[i];
+                const info = enginesObj[eng];
+                const models = info && Array.isArray(info.models) ? info.models : [];
+                let installedCount = 0;
+                const famLabels = [];
+                for (let j = 0; j < models.length; ++j) {
+                    const m = models[j];
+                    if (!m) continue;
+                    if (m.installed) installedCount += 1;
+                    if (m.family_label) {
+                        const fl = String(m.family_label);
+                        if (famLabels.indexOf(fl) === -1) famLabels.push(fl);
+                    }
+                }
+                if (models.length > 0) {
+                    summaries[eng] = installedCount + "/" + models.length + " installed";
+                }
+                if (famLabels.length > 0) {
+                    familySummaries[eng] = famLabels.slice(0, 3).join(", ")
+                        + (famLabels.length > 3 ? " & more" : "");
+                }
+            }
+            root._modelSummaryByEngine = summaries;
+            root._familySummaryByEngine = familySummaries;
         } catch (e) {
-            // Older voxtype binaries that predate `info variants
-            // --json` print human-readable text; treat as "unknown
-            // features" and let the switch-time check be authoritative.
-            root._compiledFeatures = [];
         }
     }
 
     function _engineAvailable(name) {
-        // Whisper is always available; it's not a Cargo feature.
-        if (name === "whisper") return true;
-        // If we have no feature info (older binary, parse failure),
-        // optimistically show every engine as available and let
-        // `config set engine` reject unsupported ones at switch time.
-        if (root._compiledFeatures.length === 0) return true;
+        if (!root._hasEngineProbe) {
+            return true;
+        }
         return root._compiledFeatures.indexOf(name) >= 0;
     }
 
@@ -512,13 +646,27 @@ PanelWindow {
                 Layout.fillWidth: true
                 spacing: 8
 
-                Text {
+                ColumnLayout {
                     Layout.fillWidth: true
-                    text: "Transcription engine"
-                    font.family: "JetBrainsMono Nerd Font"
-                    font.bold: true
-                    font.pixelSize: 16
-                    color: VT.Theme.textColor
+                    spacing: 2
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Local speech models"
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.bold: true
+                        font.pixelSize: 16
+                        color: VT.Theme.textColor
+                    }
+
+                    Text {
+                        objectName: "voxasrBackendHeader"
+                        Layout.fillWidth: true
+                        text: root.backendSummary
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.pixelSize: 11
+                        color: VT.Theme.idleColor
+                    }
                 }
 
                 Text {
@@ -628,9 +776,7 @@ PanelWindow {
 
             Text {
                 Layout.fillWidth: true
-                text: row.isAvailable
-                      ? row.blurb
-                      : (row.blurb + "  (not compiled)")
+                text: row.blurb
                 font.family: "JetBrainsMono Nerd Font"
                 font.pixelSize: 11
                 color: VT.Theme.idleColor

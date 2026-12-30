@@ -6,6 +6,7 @@
 //!   cargo xtask dist [--vulkan]     Build release binary for distribution
 //!   cargo xtask dev [-- ARGS...]    Build and run the optimized Vulkan dev daemon
 //!   cargo xtask man [DIR]           Render the man pages into DIR (default target/man)
+//!   cargo xtask completions [DIR]   Render shell completions into DIR (default packaging/completions)
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,7 @@ use std::process::{Command, ExitCode, Stdio};
 #[path = "../../src/cli/mod.rs"]
 #[allow(dead_code, unused_imports)]
 mod cli;
+mod completions;
 mod man;
 
 // The CLI help lists the engines from this enum, as `crate::TranscriptionEngine`.
@@ -40,6 +42,7 @@ fn main() -> ExitCode {
         "uninstall" => uninstall(),
         "dist" => dist(vulkan),
         "man" => man_pages(args.get(1).map(String::as_str)),
+        "completions" => shell_completions(args.get(1).map(String::as_str)),
         "help" | "--help" | "-h" => {
             print_help();
             Ok(())
@@ -74,6 +77,9 @@ Commands:
   dist       Build optimized release binary for distribution
   man [DIR]  Render man pages into DIR (default: target/man); used by
              scripts/package.sh, needs no voxtype build
+  completions [DIR]
+             Render bash/zsh/fish completions into DIR (default:
+             packaging/completions), needs no voxtype build
 
 Options:
   --vulkan   Build with Vulkan GPU acceleration (alias: --gpu)
@@ -91,6 +97,7 @@ Examples:
   cargo xtask dist --vulkan      # Build Vulkan binary for distribution
   cargo xtask uninstall          # Remove installed binary
   cargo xtask man /tmp/man1      # Render man pages into /tmp/man1
+  cargo xtask completions        # Regenerate packaging/completions/
 "#
     );
 }
@@ -156,6 +163,31 @@ fn man_pages(dir: Option<&str>) -> anyhow::Result<()> {
     let written = man::write_man_pages(&cmd, &out)
         .with_context(|| format!("writing man pages to {}", out.display()))?;
     println!("Wrote {written} man pages to {}", out.display());
+    Ok(())
+}
+
+/// Render bash, zsh, and fish completions into `dir` (relative paths resolve
+/// against the current directory; default `packaging/completions` under the
+/// project root).
+fn shell_completions(dir: Option<&str>) -> anyhow::Result<()> {
+    use anyhow::Context;
+    use clap::CommandFactory;
+
+    let root = project_root();
+    let out = match dir {
+        Some(d) => env::current_dir()?.join(d),
+        None => root.join("packaging/completions"),
+    };
+
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml"))?;
+    let (version, authors) = package_metadata(&manifest)?;
+
+    let cmd = cli::Cli::command()
+        .version(version.leak() as &str)
+        .author(authors.leak() as &str);
+    completions::write_completions(&cmd, &out)
+        .with_context(|| format!("writing shell completions to {}", out.display()))?;
+    println!("Wrote shell completions to {}", out.display());
     Ok(())
 }
 
@@ -450,5 +482,44 @@ version = "not-this-one"
         let (version, authors) = package_metadata(&manifest).unwrap();
         assert!(!version.is_empty());
         assert!(authors.starts_with("Peter Jackson"));
+    }
+
+    #[test]
+    fn completions_include_v2_subcommands() {
+        use clap::CommandFactory;
+
+        let dir = env::temp_dir().join(format!("voxtype-xtask-completions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        completions::write_completions(&cli::Cli::command(), &dir).unwrap();
+
+        for (file, required) in [
+            (
+                "voxtype.bash",
+                &["advise", "calibrate", "recommend", "plans"][..],
+            ),
+            (
+                "voxtype.zsh",
+                &["advise", "calibrate", "recommend", "plans"][..],
+            ),
+            (
+                "voxtype.fish",
+                &["advise", "calibrate", "recommend", "plans"][..],
+            ),
+        ] {
+            let content = std::fs::read_to_string(dir.join(file)).unwrap();
+            assert!(!content.is_empty(), "{file} should not be empty");
+            for token in required {
+                assert!(
+                    content.contains(token),
+                    "{file} missing expected v2 subcommand `{token}`"
+                );
+            }
+        }
+        assert!(
+            !dir.join("_voxtype").exists(),
+            "zsh completion should be renamed from _voxtype to voxtype.zsh"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

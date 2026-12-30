@@ -1,307 +1,366 @@
-//! Build page: which voxtype build the `voxtype` command runs.
+//! Build & Runtime page: Voxtype 2.0 single-binary runtime, GPU/SIMD status,
+//! and 1.x upgrade cleanup.
 //!
-//! Package installs ship several builds of the same version: Whisper or the
-//! ONNX engines (Parakeet and the rest), each for the processor or for a
-//! graphics card. This page lists the ones on disk, says which is in use
-//! and which suits this machine, and switches with Enter.
+//! Voxtype 2.0 ships as a single unified binary with runtime CPU SIMD dispatch
+//! and Vulkan GPU `dlopen` loading, retiring 1.x multi-binary variant switching.
+//! This page surfaces runtime hardware status alongside R2 legacy-artifact
+//! cleanup, R3 1.x model migration, Health advisor, and Guided Calibration.
 
-use crate::setup::binary::{Acceleration, EngineFamily, InstallKind, Inventory, Variant};
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     layout::Rect,
-    style::Modifier,
     text::{Line, Span},
-    widgets::{Paragraph, Wrap},
     Frame,
 };
 
+use crate::recommend::{AcceleratorKind, DeviceUsability, HardwareProbe};
+use crate::setup::legacy_cleanup::LegacyReport;
+use crate::setup::vulkan_check::{self, Storage16, VulkanFacts};
+
 use super::app::{Action, App};
-use super::common::{self, str_width, truncate};
+use super::common::{self, FormRowSpec};
+use super::section::Section;
 use super::theme;
 
-/// The builds worth listing, in display order.
-const ORDER: &[Variant] = &[
-    Variant::WhisperAvx2,
-    Variant::WhisperAvx512,
-    Variant::WhisperVulkan,
-    Variant::WhisperBaseline,
-    Variant::OnnxAvx2,
-    Variant::OnnxAvx512,
-    Variant::OnnxCuda12,
-    Variant::OnnxCuda13,
-    Variant::OnnxCuda,
-    Variant::OnnxMigraphx,
-];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Row {
+    Binary,
+    CpuSimd,
+    VulkanGpu,
+    LegacyArtifacts,
+    ModelMigration,
+    HealthAdvisor,
+    VoiceCalibration,
+}
 
-/// Which engines a build runs, in words.
-pub fn engines_name(family: EngineFamily) -> &'static str {
-    match family {
-        EngineFamily::Whisper => "Whisper",
-        EngineFamily::Onnx => "Parakeet and others",
+impl Row {
+    pub const ALL: &'static [Row] = &[
+        Row::Binary,
+        Row::CpuSimd,
+        Row::VulkanGpu,
+        Row::LegacyArtifacts,
+        Row::ModelMigration,
+        Row::HealthAdvisor,
+        Row::VoiceCalibration,
+    ];
+}
+
+/// Detect runtime facts for the Build/Runtime page without blocking tests on
+/// live host probes.
+pub fn load_runtime_facts() -> (HardwareProbe, VulkanFacts) {
+    if cfg!(test) {
+        let probe = HardwareProbe::synthetic_fast_cpu(16_384);
+        let vulkan = VulkanFacts {
+            binary_needs_avx2: false,
+            cpu_has_avx2: probe.cpu.avx2,
+            storage16: Storage16::Unknown,
+        };
+        (probe, vulkan)
+    } else {
+        let probe = HardwareProbe::detect();
+        let vulkan = vulkan_check::detect(false);
+        (probe, vulkan)
     }
 }
 
-/// What a build runs on, in words.
-pub fn hardware_name(v: Variant) -> &'static str {
-    match v {
-        Variant::WhisperBaseline => "Older CPUs",
-        Variant::WhisperAvx2 | Variant::OnnxAvx2 => "CPU",
-        Variant::WhisperAvx512 | Variant::OnnxAvx512 => "CPU with AVX-512",
-        Variant::WhisperVulkan => "GPU (Vulkan)",
-        Variant::OnnxCuda12 => "NVIDIA GPU (CUDA 12)",
-        Variant::OnnxCuda13 => "NVIDIA GPU (CUDA 13)",
-        Variant::OnnxCuda => "NVIDIA GPU (CUDA)",
-        Variant::OnnxMigraphx => "AMD GPU (MIGraphX)",
-        Variant::WhisperNative | Variant::OnnxNative => "This machine",
+pub fn simd_summary(probe: &HardwareProbe) -> String {
+    let mut features = Vec::new();
+    if probe.cpu.avx512 {
+        features.push("AVX-512");
+    }
+    if probe.cpu.avx2 {
+        features.push("AVX2");
+    }
+    if probe.cpu.neon {
+        features.push("NEON");
+    }
+    if features.is_empty() {
+        format!("{} (runtime dispatch)", probe.cpu.best_kernel)
+    } else {
+        format!("{} ({})", features.join(" + "), probe.cpu.best_kernel)
     }
 }
 
-/// A build's name in messages: "Whisper on GPU (Vulkan)".
-pub fn variant_name(v: Variant) -> String {
-    format!("{} on {}", engines_name(v.family()), hardware_name(v))
+pub fn vulkan_summary(probe: &HardwareProbe, vulkan: &VulkanFacts) -> String {
+    if let Some(blocker) = vulkan_check::blocker(vulkan) {
+        return format!("Blocked ({})", blocker.summary());
+    }
+    let usable_gpu = probe.devices.iter().find(|d| {
+        matches!(
+            d.kind,
+            AcceleratorKind::DiscreteGpu
+                | AcceleratorKind::IntegratedGpu
+                | AcceleratorKind::AppleMetal
+        ) && d.usability == DeviceUsability::Usable
+    });
+    if let Some(dev) = usable_gpu {
+        return format!("Ready ({} · {})", dev.name, dev.driver);
+    }
+    let unusable_gpu = probe.devices.iter().find(|d| {
+        matches!(
+            d.kind,
+            AcceleratorKind::DiscreteGpu | AcceleratorKind::IntegratedGpu
+        ) && d.usability != DeviceUsability::Usable
+    });
+    if let Some(dev) = unusable_gpu {
+        return format!("CPU fallback ({})", dev.name);
+    }
+    "CPU runtime (no Vulkan GPU active)".to_string()
 }
 
-/// The builds shown: every one installed, plus a recommended one that
-/// isn't, so the better choice is never invisible.
-pub fn listed(inv: &Inventory) -> Vec<Variant> {
-    ORDER
+pub fn legacy_summary(report: &LegacyReport) -> String {
+    if report.is_empty() {
+        "Clean (no 1.x binaries or overrides)".to_string()
+    } else {
+        let fixable = report.user_fixable_count();
+        let total = report.artifacts.len();
+        if fixable > 0 {
+            format!("{total} found ({fixable} user-fixable)")
+        } else {
+            format!("{total} found (manual command)")
+        }
+    }
+}
+
+pub fn migration_summary(app: &App) -> (bool, String) {
+    let Some(status) = &app.upgrade_status else {
+        return (false, "Up to date (2.0 GGUF/Whisper)".to_string());
+    };
+    let has_primary = !status.offers.is_empty() || status.removal_notice.is_some();
+    let profile_count = status.profile_offers.len();
+    let disk_count = status.models_dir_artifacts.len();
+    if has_primary || profile_count > 0 {
+        let mut parts = Vec::new();
+        if has_primary {
+            parts.push("active config".to_string());
+        }
+        if profile_count > 0 {
+            parts.push(format!("{profile_count} profile(s)"));
+        }
+        (
+            true,
+            format!("Migration needed ({}) — Enter to migrate", parts.join(", ")),
+        )
+    } else if status.cleanup.is_some() || disk_count > 0 {
+        (
+            false,
+            format!("{disk_count} 1.x model file(s) on disk — Enter to manage"),
+        )
+    } else {
+        (false, "Up to date (2.0 GGUF/Whisper)".to_string())
+    }
+}
+
+pub fn rows(app: &App) -> Vec<FormRowSpec> {
+    let cursor = app.build_cursor.min(Row::ALL.len() - 1);
+    let probe = app
+        .runtime_probe
+        .clone()
+        .unwrap_or_else(|| HardwareProbe::synthetic_fast_cpu(16_384));
+    let vulkan = app.vulkan_facts.clone().unwrap_or(VulkanFacts {
+        binary_needs_avx2: false,
+        cpu_has_avx2: probe.cpu.avx2,
+        storage16: Storage16::Unknown,
+    });
+    let (migration_attention, migration_val) = migration_summary(app);
+    let legacy_attention = !app.legacy_report.is_empty();
+    let advisor_val = match &app.health {
+        Some(report) if !report.suggestions.is_empty() => {
+            format!(
+                "{} suggestion(s) — Enter to open Health",
+                report.suggestions.len()
+            )
+        }
+        Some(_) => "Healthy — Enter to open Health".to_string(),
+        None => "Open Health advisor".to_string(),
+    };
+
+    Row::ALL
         .iter()
-        .copied()
-        .filter(|v| {
-            let installed = inv
-                .variants
-                .iter()
-                .any(|s| s.variant == *v && (s.installed || s.active));
-            installed || *v == inv.recommendation.whisper || inv.recommendation.onnx == Some(*v)
+        .enumerate()
+        .map(|(i, row)| {
+            let focused = i == cursor;
+            match row {
+                Row::Binary => FormRowSpec::new(
+                    focused,
+                    "Runtime",
+                    format!("Voxtype {} single binary", env!("CARGO_PKG_VERSION")),
+                ),
+                Row::CpuSimd => FormRowSpec::new(focused, "CPU SIMD", simd_summary(&probe)),
+                Row::VulkanGpu => {
+                    FormRowSpec::new(focused, "GPU / Vulkan", vulkan_summary(&probe, &vulkan))
+                }
+                Row::LegacyArtifacts => {
+                    let spec = FormRowSpec::action(
+                        focused,
+                        "1.x cleanup",
+                        legacy_summary(&app.legacy_report),
+                    );
+                    if legacy_attention {
+                        spec.attention()
+                    } else {
+                        spec
+                    }
+                }
+                Row::ModelMigration => {
+                    let spec = FormRowSpec::action(focused, "1.x models", migration_val.clone());
+                    if migration_attention {
+                        spec.attention()
+                    } else {
+                        spec
+                    }
+                }
+                Row::HealthAdvisor => {
+                    FormRowSpec::action(focused, "Config advisor", advisor_val.clone())
+                }
+                Row::VoiceCalibration => {
+                    FormRowSpec::action(focused, "Voice calibration", "Run guided calibration")
+                }
+            }
         })
         .collect()
 }
 
-pub fn initial_cursor(inv: &Inventory) -> usize {
-    let list = listed(inv);
-    inv.active_variant
-        .and_then(|a| list.iter().position(|v| *v == a))
-        .unwrap_or(0)
-}
+fn guidance(app: &App) -> Vec<Line<'static>> {
+    let cursor = app.build_cursor.min(Row::ALL.len() - 1);
+    let row = Row::ALL[cursor];
+    let text = |s: String| Line::from(s);
+    let dim = |s: String| Line::from(Span::styled(s, theme::muted()));
 
-/// Why a build can't be switched to, in words; `None` when it can.
-fn blocker(app: &App, v: Variant) -> Option<&'static str> {
-    let Some(s) = app.inventory.variants.iter().find(|s| s.variant == v) else {
-        return Some("not installed");
-    };
-    if s.active {
-        Some("in use")
-    } else if !s.installed {
-        Some("not installed")
-    } else if !s.runs_on_this_cpu {
-        Some("needs a newer CPU")
-    } else if !s.gpu_available {
-        Some(match v.acceleration() {
-            Acceleration::Cuda => "no NVIDIA GPU found",
-            Acceleration::Migraphx => "no AMD GPU found",
-            _ => "no GPU found",
-        })
-    } else {
-        None
+    match row {
+        Row::Binary => vec![
+            text(format!(
+                "Single unified 2.0 binary at {}. Local engines (Whisper, Parakeet, \
+                 Cohere, GGUF) and cloud providers run in one binary with no 1.x \
+                 variant switching.",
+                app.inventory.binary_path.display()
+            )),
+            dim("Companion binaries (voxtype-osd*, voxtype-audio-bridge, voxtype-meetings-gtk4) remain dedicated helper executables.".into()),
+        ],
+        Row::CpuSimd => {
+            let probe = app
+                .runtime_probe
+                .as_ref()
+                .cloned()
+                .unwrap_or_else(|| HardwareProbe::synthetic_fast_cpu(16_384));
+            vec![
+                text(format!(
+                    "Detected {} ({} cores, {} MiB RAM). Voxtype 2.0 selects the \
+                     fastest SIMD kernel at runtime rather than shipping separate \
+                     AVX2/AVX-512 binaries.",
+                    probe.cpu.best_kernel, probe.cpu.cores, probe.cpu.total_ram_mb
+                )),
+                dim("Compiled capabilities: ".to_string() + &app.inventory.compiled_features.join(", ")),
+            ]
+        }
+        Row::VulkanGpu => {
+            let mut lines = vec![text(
+                "Voxtype 2.0 loads Vulkan dynamically (dlopen) when a compatible GPU \
+                 and driver are available, and falls back to CPU SIMD automatically."
+                    .to_string(),
+            )];
+            if let Some(probe) = &app.runtime_probe {
+                for dev in &probe.devices {
+                    if matches!(
+                        dev.kind,
+                        AcceleratorKind::DiscreteGpu
+                            | AcceleratorKind::IntegratedGpu
+                            | AcceleratorKind::AppleMetal
+                            | AcceleratorKind::HexagonNpu
+                    ) {
+                        let status = match dev.usability {
+                            DeviceUsability::Usable => "usable".to_string(),
+                            DeviceUsability::DetectedUnverified => "unverified".to_string(),
+                            DeviceUsability::Unusable => dev
+                                .reason
+                                .clone()
+                                .unwrap_or_else(|| "unusable".to_string()),
+                        };
+                        lines.push(dim(format!("{} ({}): {}", dev.name, dev.driver, status)));
+                    }
+                }
+            }
+            lines
+        }
+        Row::LegacyArtifacts => {
+            if app.legacy_report.is_empty() {
+                vec![
+                    text("No leftover 1.x variant binaries, wrapper shims, or stale systemd overrides were detected.".into()),
+                    dim("Checks /usr/lib/voxtype, /usr/bin/voxtype, ~/.local/bin, and ~/.config/systemd/user.".into()),
+                ]
+            } else {
+                let mut lines = vec![Line::from(Span::styled(
+                    format!(
+                        "Found {} stale 1.x artifact(s). Press Enter to run guided user-path cleanup (`voxtype setup migrate --cleanup-binaries`).",
+                        app.legacy_report.artifacts.len()
+                    ),
+                    theme::warn(),
+                ))];
+                for item in app.legacy_report.artifacts.iter().take(6) {
+                    lines.push(text(format!("• {}", item.detail)));
+                    if !(item.writable_by_user && item.safe_auto_fix) {
+                        lines.push(dim(format!("  Run: {}", item.remediation_command)));
+                    }
+                }
+                lines
+            }
+        }
+        Row::ModelMigration => {
+            let mut lines = Vec::new();
+            if let Some(status) = &app.upgrade_status {
+                if let Some(notice) = &status.removal_notice {
+                    lines.push(Line::from(Span::styled(
+                        notice.message.clone(),
+                        theme::warn(),
+                    )));
+                }
+                for offer in &status.offers {
+                    lines.push(text(format!(
+                        "• {}: {} -> {}/{}",
+                        offer.id, offer.title, offer.engine, offer.model
+                    )));
+                }
+                for prof in &status.profile_offers {
+                    lines.push(text(format!(
+                        "• [profiles.{}]: {}/{} needs migration",
+                        prof.profile, prof.current.engine, prof.current.model
+                    )));
+                }
+                if !status.models_dir_artifacts.is_empty() {
+                    lines.push(dim(format!(
+                        "{} 1.x model file(s)/dir(s) on disk. Old files are never deleted automatically; run `voxtype setup migrate --cleanup` when ready.",
+                        status.models_dir_artifacts.len()
+                    )));
+                }
+            }
+            if lines.is_empty() {
+                lines.push(text(
+                    "Active config and models use supported 2.0 GGUF / Whisper formats.".into(),
+                ));
+            }
+            lines.push(dim(
+                "Press Enter to run `voxtype setup migrate` in the terminal.".into(),
+            ));
+            lines
+        }
+        Row::HealthAdvisor => vec![
+            text("Open the Health page to review configuration advisor recommendations with measured hardware evidence, diff previews, and one-key undo.".into()),
+            dim("Press Enter to jump to Health (same report as `voxtype advise`).".into()),
+        ],
+        Row::VoiceCalibration => vec![
+            text("Run Guided Voice Calibration (`voxtype setup calibrate`) to test shortlisted local models on your own voice and microphone.".into()),
+            dim("Temporary recordings stay local and are deleted when calibration ends; config.toml changes only if you accept.".into()),
+        ],
     }
-}
-
-fn is_recommended(app: &App, v: Variant) -> bool {
-    let r = &app.inventory.recommendation;
-    v == r.whisper || r.onnx == Some(v)
-}
-
-fn summary(v: Variant) -> &'static str {
-    match v {
-        Variant::WhisperAvx2 => "Whisper on the processor. Works on any CPU from the last decade.",
-        Variant::WhisperAvx512 => {
-            "Whisper on the processor, faster on CPUs with AVX-512 (Intel Ice Lake, AMD Zen 4 and later)."
-        }
-        Variant::WhisperVulkan => {
-            "Whisper on the graphics card through Vulkan. Works with NVIDIA, AMD and Intel GPUs."
-        }
-        Variant::WhisperBaseline => "Whisper for older processors without AVX2. The slowest choice.",
-        Variant::OnnxAvx2 => {
-            "Parakeet, Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual and Cohere, on the processor."
-        }
-        Variant::OnnxAvx512 => {
-            "Parakeet and the other ONNX engines on the processor, a little faster with AVX-512."
-        }
-        Variant::OnnxCuda12 | Variant::OnnxCuda13 | Variant::OnnxCuda => {
-            "Parakeet and the other ONNX engines on an NVIDIA graphics card. Pick the CUDA version nvidia-smi reports."
-        }
-        Variant::OnnxMigraphx => {
-            "Parakeet and the other ONNX engines on an AMD graphics card through MIGraphX."
-        }
-        Variant::WhisperNative | Variant::OnnxNative => "A build made on this machine.",
-    }
-}
-
-fn render_source_build(f: &mut Frame, area: Rect, app: &App) {
-    let block = common::pane("Build", app.content_focused());
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-    let features = if app.inventory.compiled_features.is_empty() {
-        "Whisper only".to_string()
-    } else {
-        app.inventory.compiled_features.join(", ")
-    };
-    let nix = crate::setup::install_hint::is_nix_store_path(&app.inventory.binary_path);
-    let (label, guidance) = if nix {
-        (
-            "Nix package with  ",
-            "Each voxtype flake package is one fixed build. To change engine or backend, \
-             set programs.voxtype.package to another flake package (vulkan, onnx, \
-             onnx-cuda, onnx-migraphx).",
-        )
-    } else {
-        (
-            "Built from source with  ",
-            "There is no other build to switch to. To run another engine, rebuild with it, \
-             for example: cargo build --release --features parakeet",
-        )
-    };
-    let lines = vec![
-        Line::from(vec![
-            Span::styled(label, theme::muted()),
-            Span::raw(features),
-        ]),
-        Line::from(""),
-        Line::from(Span::styled(guidance, theme::muted())),
-    ];
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
 }
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
     app.set_page_message(None);
-    if app.inventory.install_kind == InstallKind::Source {
-        render_source_build(f, area, app);
-        return;
-    }
-    let focused = app.content_focused();
-    let block = common::pane("Build", focused);
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
-    let list = listed(&app.inventory);
-    let width = inner.width as usize;
-    let engines_w = list
-        .iter()
-        .map(|v| str_width(engines_name(v.family())))
-        .max()
-        .unwrap_or(0);
-    let hardware_w = list
-        .iter()
-        .map(|v| str_width(hardware_name(*v)))
-        .max()
-        .unwrap_or(0);
-
-    let mut lines: Vec<Line> = Vec::new();
-    for (i, v) in list.iter().enumerate() {
-        let row_focused = focused && i == app.build_cursor;
-        let label_style = if row_focused {
-            theme::accent().add_modifier(Modifier::BOLD)
-        } else {
-            theme::text()
-        };
-        let mut spans = vec![
-            Span::styled(
-                if row_focused { "› " } else { "  " },
-                theme::accent().add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("{:<w$}", engines_name(v.family()), w = engines_w),
-                label_style,
-            ),
-            Span::raw("   "),
-            Span::styled(
-                format!("{:<w$}", hardware_name(*v), w = hardware_w),
-                label_style,
-            ),
-            Span::raw("   "),
-        ];
-        let used = 2 + engines_w + 3 + hardware_w + 3;
-        let room = width.saturating_sub(used);
-        // Words when they fit, else the glyph alone; the explanation below
-        // always says it in full.
-        let (full, glyph, style) = match blocker(app, *v) {
-            Some("in use") => (
-                "● in use".to_string(),
-                "●",
-                theme::accent().add_modifier(Modifier::BOLD),
-            ),
-            why if is_recommended(app, *v) => (
-                match why {
-                    Some(why) => format!("★ recommended, {}", why),
-                    None => "★ recommended".to_string(),
-                },
-                "★",
-                theme::info(),
-            ),
-            Some(why) => (why.to_string(), "·", theme::muted()),
-            None => (String::new(), "", theme::muted()),
-        };
-        let shown = if str_width(&full) <= room {
-            full
-        } else {
-            truncate(glyph, room)
-        };
-        spans.push(Span::styled(shown, style));
-        lines.push(Line::from(spans));
-    }
-
-    let rows_height = (lines.len() as u16).min(inner.height);
-    f.render_widget(
-        Paragraph::new(lines),
-        Rect {
-            height: rows_height,
-            ..inner
-        },
-    );
-
-    let Some(v) = list.get(app.build_cursor).copied() else {
-        return;
-    };
-    let mut about: Vec<Line> = vec![Line::from(summary(v))];
-    let rec = &app.inventory.recommendation;
-    if v == rec.whisper || rec.onnx == Some(v) {
-        let reason = if v == rec.whisper {
-            rec.whisper_reason
-        } else {
-            rec.onnx_reason
-        };
-        about.push(Line::from(Span::styled(
-            format!("★ Recommended for this machine: {}", reason),
-            theme::info(),
-        )));
-    }
-    about.push(Line::from(match blocker(app, v) {
-        None => "Enter switches to it. It asks for your password, then restarts voxtype.",
-        Some("in use") => "● This is the build voxtype runs now.",
-        Some("not installed") => {
-            "Not installed. Install the voxtype package for your distribution to get every build."
-        }
-        Some("needs a newer CPU") => "It needs a newer CPU than this one.",
-        Some(_) => "It needs a graphics card this machine doesn't have.",
-    }));
-    let desc = Rect {
-        x: inner.x + 2,
-        y: inner.y + rows_height + 1,
-        width: inner.width.min(76).saturating_sub(2),
-        height: inner.height.saturating_sub(rows_height + 1),
-    };
-    if desc.height > 0 {
-        f.render_widget(
-            Paragraph::new(about)
-                .style(theme::muted())
-                .wrap(Wrap { trim: true }),
-            desc,
-        );
-    }
+    common::render_form_with_guidance(f, area, app, None, &rows(app), guidance(app));
 }
 
 pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
-    let len = listed(&app.inventory).len();
+    let len = Row::ALL.len();
     match key.code {
         KeyCode::Up | KeyCode::Char('k') => {
             app.build_cursor = app.build_cursor.saturating_sub(1);
@@ -311,21 +370,31 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             app.build_cursor = (app.build_cursor + 1).min(len.saturating_sub(1));
             Action::None
         }
-        KeyCode::Enter => match selected_switchable(app) {
-            Some(v) => Action::SwitchVariant(v),
-            None => Action::None,
+        KeyCode::Char('r') => {
+            app.refresh_inventory();
+            let (probe, vulkan) = load_runtime_facts();
+            app.runtime_probe = Some(probe);
+            app.vulkan_facts = Some(vulkan);
+            app.notice = Some((
+                super::common::FeedbackLevel::Ok,
+                "Refreshed 2.0 runtime and upgrade status".to_string(),
+            ));
+            Action::None
+        }
+        KeyCode::Enter => match Row::ALL.get(app.build_cursor).copied() {
+            Some(Row::LegacyArtifacts) if !app.legacy_report.is_empty() => {
+                Action::CleanupLegacyBinaries
+            }
+            Some(Row::ModelMigration) => Action::RunMigrate,
+            Some(Row::HealthAdvisor) => {
+                app.jump_to_section(Section::Health);
+                Action::None
+            }
+            Some(Row::VoiceCalibration) => Action::RunCalibrate,
+            _ => Action::None,
         },
         _ => Action::None,
     }
-}
-
-/// The build under the cursor, when switching to it can work.
-pub fn selected_switchable(app: &App) -> Option<Variant> {
-    if app.inventory.install_kind == InstallKind::Source {
-        return None;
-    }
-    let v = listed(&app.inventory).get(app.build_cursor).copied()?;
-    blocker(app, v).is_none().then_some(v)
 }
 
 #[cfg(test)]
@@ -333,22 +402,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_are_plain_words() {
+    fn runtime_rows_cover_simd_vulkan_and_cleanup() {
+        let mut app = App::new(false);
+        app.jump_to_section(Section::Build);
+        let list = rows(&app);
+        let labels: Vec<&str> = list.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(
-            variant_name(Variant::WhisperVulkan),
-            "Whisper on GPU (Vulkan)"
+            labels,
+            [
+                "Runtime",
+                "CPU SIMD",
+                "GPU / Vulkan",
+                "1.x cleanup",
+                "1.x models",
+                "Config advisor",
+                "Voice calibration",
+            ]
         );
-        assert_eq!(
-            variant_name(Variant::OnnxCuda12),
-            "Parakeet and others on NVIDIA GPU (CUDA 12)"
-        );
-    }
-
-    #[test]
-    fn every_listed_build_has_a_name_and_summary() {
-        for v in ORDER {
-            assert!(!hardware_name(*v).is_empty());
-            assert!(summary(*v).ends_with('.'));
-        }
+        let joined: String = list
+            .iter()
+            .map(|r| format!("{}={}", r.label, r.value))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("single binary"), "{joined}");
+        assert!(!joined.contains("voxtype-avx2"), "{joined}");
+        assert!(!joined.contains("onnx-"), "{joined}");
+        assert!(!joined.contains("variant"), "{joined}");
     }
 }

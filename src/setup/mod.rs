@@ -28,6 +28,7 @@ pub mod icons;
 pub mod install_hint;
 pub mod lard;
 pub mod launchd;
+pub mod legacy_cleanup;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod manifest;
@@ -95,6 +96,7 @@ pub struct OutputChainStatus {
     pub xdotool: OutputToolStatus,
     /// Opt-in only, never in the default chain; reported when installed.
     pub kwtype: OutputToolStatus,
+    pub kwin_type: OutputToolStatus,
     pub ydotool: OutputToolStatus,
     pub ydotool_daemon: bool,
     pub wl_copy: OutputToolStatus,
@@ -126,23 +128,91 @@ pub fn get_voxtype_path() -> String {
 /// Return the `APPIMAGE` path only when the running executable actually lives
 /// inside the same AppImage's `APPDIR`, ignoring an inherited `APPIMAGE` from
 /// a parent AppImage such as an Electron editor's integrated terminal (#927).
+pub fn own_appimage_path_from(
+    appimage: Option<&str>,
+    appdir: Option<&str>,
+    current_exe: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let appimage = appimage.filter(|s| !s.is_empty())?;
+    let appdir = std::path::Path::new(appdir.filter(|s| !s.is_empty())?);
+    let exe = current_exe?;
+    if exe.starts_with(appdir) {
+        return Some(std::path::PathBuf::from(appimage));
+    }
+    if let (Ok(canon_exe), Ok(canon_dir)) = (exe.canonicalize(), appdir.canonicalize()) {
+        if canon_exe.starts_with(&canon_dir) {
+            return Some(std::path::PathBuf::from(appimage));
+        }
+    }
+    None
+}
+
 fn own_appimage_path(
     appimage: Option<&str>,
     appdir: Option<&str>,
     current_exe: Option<&std::path::Path>,
 ) -> Option<String> {
-    let appimage = appimage.filter(|s| !s.is_empty())?;
-    let appdir = std::path::Path::new(appdir.filter(|s| !s.is_empty())?);
-    let exe = current_exe?;
-    if exe.starts_with(appdir) {
-        return Some(appimage.to_string());
+    own_appimage_path_from(appimage, appdir, current_exe).map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Return true when the running executable lives inside Voxtype's own AppImage
+/// mount (`APPIMAGE` and `APPDIR` are set and `current_exe()` is inside `APPDIR`).
+pub fn is_running_in_own_appimage() -> bool {
+    let appimage = std::env::var("APPIMAGE").ok();
+    let appdir = std::env::var("APPDIR").ok();
+    let exe = std::env::current_exe().ok();
+    own_appimage_path_from(appimage.as_deref(), appdir.as_deref(), exe.as_deref()).is_some()
+}
+
+/// Return the persistent executable path for detached spawns and user-stored
+/// references: the owning `.AppImage` file when running inside Voxtype's own
+/// AppImage, otherwise `std::env::current_exe()`.
+///
+/// Inherited foreign `APPIMAGE`/`APPDIR` values (for example from an Electron
+/// editor's integrated terminal) are ignored because `current_exe()` is outside
+/// `APPDIR`.
+pub fn persistent_exe_path() -> std::io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    let appimage = std::env::var("APPIMAGE").ok();
+    let appdir = std::env::var("APPDIR").ok();
+    if let Some(path) =
+        own_appimage_path_from(appimage.as_deref(), appdir.as_deref(), Some(exe.as_path()))
+    {
+        return Ok(path);
     }
-    if let (Ok(canon_exe), Ok(canon_dir)) = (exe.canonicalize(), appdir.canonicalize()) {
-        if canon_exe.starts_with(&canon_dir) {
-            return Some(appimage.to_string());
+    Ok(exe)
+}
+
+/// Resolve the installation prefix (`<prefix>` such as `/usr` or `<mount>/usr`)
+/// from a binary path under `<prefix>/bin/<name>`, `<prefix>/lib/voxtype/<name>`,
+/// or `<prefix>/lib64/voxtype/<name>`.
+pub fn exe_prefix_from(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let parent = exe.parent()?;
+    let parent_name = parent.file_name()?;
+    if parent_name == std::ffi::OsStr::new("bin") {
+        let prefix = parent.parent()?;
+        if !prefix.as_os_str().is_empty() {
+            return Some(prefix.to_path_buf());
+        }
+        return None;
+    }
+    if parent_name == std::ffi::OsStr::new("voxtype") {
+        let grandparent = parent.parent()?;
+        let gp_name = grandparent.file_name()?;
+        if gp_name == std::ffi::OsStr::new("lib") || gp_name == std::ffi::OsStr::new("lib64") {
+            let prefix = grandparent.parent()?;
+            if !prefix.as_os_str().is_empty() {
+                return Some(prefix.to_path_buf());
+            }
         }
     }
     None
+}
+
+/// Resolve the installation prefix for the currently running executable.
+pub fn exe_prefix() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    exe_prefix_from(&exe)
 }
 
 /// Get the voxtype binary path for service files
@@ -274,6 +344,7 @@ const OUTPUT_CHAIN_TOOLS: &[&str] = &[
     "dotool",
     "xdotool",
     "kwtype",
+    "kwin-type",
     "ydotool",
     "wl-copy",
     "xclip",
@@ -401,6 +472,13 @@ pub fn build_output_chain(
     let kwtype_note =
         (kwtype_installed && !on_kde_wayland).then(|| "KDE Plasma Wayland only".to_string());
 
+    // Check kwin-type: also KDE Plasma Wayland only (KWin >= 6.8).
+    let kwin_type_path = lookup("kwin-type");
+    let kwin_type_installed = kwin_type_path.is_some();
+    let kwin_type_available = kwin_type_installed && on_kde_wayland;
+    let kwin_type_note =
+        (kwin_type_installed && !on_kde_wayland).then(|| "KDE Plasma Wayland only".to_string());
+
     // Check ydotool
     let ydotool_path = lookup("ydotool");
     let ydotool_installed = ydotool_path.is_some();
@@ -524,6 +602,13 @@ pub fn build_output_chain(
             path: kwtype_path,
             note: kwtype_note,
         },
+        kwin_type: OutputToolStatus {
+            name: "kwin-type",
+            installed: kwin_type_installed,
+            available: kwin_type_available,
+            path: kwin_type_path,
+            note: kwin_type_note,
+        },
         ydotool: OutputToolStatus {
             name: "ydotool",
             installed: ydotool_installed,
@@ -618,6 +703,7 @@ pub fn configured_primary_method(
             OutputDriver::Dotool => status.dotool.available,
             OutputDriver::Xdotool => status.xdotool.available,
             OutputDriver::Kwtype => status.kwtype.available,
+            OutputDriver::KwinType => status.kwin_type.available,
             OutputDriver::Ydotool => status.ydotool.available,
             OutputDriver::Clipboard => status.wl_copy.available,
             OutputDriver::Xclip => status.xclip.available,
@@ -689,6 +775,11 @@ pub fn print_output_chain_status(status: &OutputChainStatus) {
         // kwtype: opt-in through driver_order, so shown only when installed.
         if status.kwtype.installed {
             print_tool_status(&status.kwtype, true);
+        }
+
+        // kwin-type: opt-in through driver_order, so shown only when installed.
+        if status.kwin_type.installed {
+            print_tool_status(&status.kwin_type, true);
         }
 
         // portal (compiled-in feature, opt-in through driver_order)
@@ -768,6 +859,7 @@ pub fn print_output_chain_status(status: &OutputChainStatus) {
             "dotool" => "dotool (keyboard layouts via dotool_xkb_layout)",
             "xdotool" => "xdotool (X11 via XTEST)",
             "kwtype" => "kwtype (KDE Plasma Wayland via KWin)",
+            "kwin-type" => "kwin-type (KDE Plasma Wayland via KWin >= 6.8)",
             "ydotool" => "ydotool (CJK not supported)",
             "clipboard" => "clipboard (requires manual paste)",
             "fcitx5" => "fcitx5 (input method, no key presses)",
@@ -956,13 +1048,21 @@ fn report_missing_engine(display: &str, model: &str, feature: &'static str) -> a
     anyhow::anyhow!("{feature} feature not enabled")
 }
 
+/// Report that a retired 1.x ONNX model/engine was removed in voxtype 2.0 and
+/// point the user to `voxtype setup migrate`.
+fn report_retired_onnx_engine(display: &str, model: &str) -> anyhow::Error {
+    print_failure(&format!(
+        "{display} ONNX model '{model}' is not supported in voxtype 2.0 (ONNX Runtime was removed)"
+    ));
+    println!("       Run `voxtype setup migrate` to switch to a 2.0 GGUF or Whisper model.");
+    anyhow::anyhow!("{display} ONNX was removed in voxtype 2.0")
+}
+
 struct OnnxSetupRoute {
     /// Name shown in status lines.
     display: &'static str,
     /// Engine name written to the config on --activate.
     engine: &'static str,
-    /// Cargo feature that compiles the engine's transcriber.
-    feature: &'static str,
     /// Whether this binary can run the engine. The registry and downloader
     /// are compiled unconditionally, but fetching a model the binary can't
     /// load helps nobody, so the gate matches the older per-engine branches.
@@ -982,8 +1082,7 @@ fn onnx_setup_route(kind: ModelKind) -> Option<OnnxSetupRoute> {
         ModelKind::Moonshine => Some(OnnxSetupRoute {
             display: "Moonshine",
             engine: "moonshine",
-            feature: "moonshine",
-            enabled: cfg!(feature = "moonshine"),
+            enabled: false,
             dir_name: model::moonshine_dir_name,
             config_value: model::moonshine_config_name,
             validate: model::validate_moonshine_model,
@@ -992,8 +1091,7 @@ fn onnx_setup_route(kind: ModelKind) -> Option<OnnxSetupRoute> {
         ModelKind::Paraformer => Some(OnnxSetupRoute {
             display: "Paraformer",
             engine: "paraformer",
-            feature: "paraformer",
-            enabled: cfg!(feature = "paraformer"),
+            enabled: false,
             dir_name: model::paraformer_dir_name,
             config_value: model::paraformer_dir_name,
             validate: model::validate_onnx_ctc_model,
@@ -1002,8 +1100,7 @@ fn onnx_setup_route(kind: ModelKind) -> Option<OnnxSetupRoute> {
         ModelKind::Dolphin => Some(OnnxSetupRoute {
             display: "Dolphin",
             engine: "dolphin",
-            feature: "dolphin",
-            enabled: cfg!(feature = "dolphin"),
+            enabled: false,
             dir_name: model::dolphin_dir_name,
             config_value: model::dolphin_dir_name,
             validate: model::validate_onnx_ctc_model,
@@ -1012,8 +1109,7 @@ fn onnx_setup_route(kind: ModelKind) -> Option<OnnxSetupRoute> {
         ModelKind::Omnilingual => Some(OnnxSetupRoute {
             display: "Omnilingual",
             engine: "omnilingual",
-            feature: "omnilingual",
-            enabled: cfg!(feature = "omnilingual"),
+            enabled: false,
             dir_name: model::omnilingual_dir_name,
             config_value: model::omnilingual_dir_name,
             validate: model::validate_onnx_ctc_model,
@@ -1022,14 +1118,91 @@ fn onnx_setup_route(kind: ModelKind) -> Option<OnnxSetupRoute> {
         ModelKind::Cohere => Some(OnnxSetupRoute {
             display: "Cohere Transcribe",
             engine: "cohere",
-            feature: "cohere",
-            enabled: cfg!(feature = "cohere"),
+            enabled: false,
             dir_name: model::cohere_dir_name,
             config_value: model::cohere_dir_name,
             validate: model::validate_cohere_model,
             download: model::download_cohere_model,
         }),
         _ => None,
+    }
+}
+
+/// Set `driver_order = ["portal"]` under `[output]` in a newly generated
+/// configuration string, preserving valid TOML.
+pub fn apply_portal_driver_order(config_toml: &str) -> String {
+    const COMMENTED_DEFAULT: &str =
+        "# driver_order = [\"wtype\", \"dotool\", \"ydotool\", \"clipboard\"]";
+    const PORTAL_LINE: &str = "driver_order = [\"portal\"]";
+
+    if config_toml.contains(COMMENTED_DEFAULT) {
+        return config_toml.replacen(COMMENTED_DEFAULT, PORTAL_LINE, 1);
+    }
+
+    let mut out = String::with_capacity(config_toml.len() + PORTAL_LINE.len() + 16);
+    let mut inserted = false;
+    for chunk in config_toml.split_inclusive('\n') {
+        out.push_str(chunk);
+        if !inserted && chunk.trim() == "[output]" {
+            if !chunk.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(PORTAL_LINE);
+            out.push('\n');
+            inserted = true;
+        }
+    }
+    if !inserted {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str("\n[output]\n");
+        out.push_str(PORTAL_LINE);
+        out.push('\n');
+    }
+    out
+}
+
+/// Pure decision helper for [`maybe_apply_portal_driver_order`].
+pub fn should_auto_configure_portal(
+    display_server: DisplayServer,
+    compositor_supports_wtype: bool,
+    has_cli_typer: bool,
+    portal_available: bool,
+) -> bool {
+    display_server == DisplayServer::Wayland
+        && !compositor_supports_wtype
+        && !has_cli_typer
+        && portal_available
+}
+
+/// On GNOME or KDE Wayland with no CLI typers installed and a working
+/// RemoteDesktop portal, enable `driver_order = ["portal"]` in a newly created
+/// config. Returns `(config_toml, applied)`.
+pub async fn maybe_apply_portal_driver_order(config_toml: &str) -> (String, bool) {
+    if detect_display_server() != DisplayServer::Wayland || compositor_supports_virtual_keyboard() {
+        return (config_toml.to_string(), false);
+    }
+    let has_cli_typer = ["wtype", "eitype", "dotool", "ydotool"]
+        .iter()
+        .any(|tool| which::which(tool).is_ok());
+    if has_cli_typer {
+        return (config_toml.to_string(), false);
+    }
+    #[cfg(all(feature = "portal", not(target_os = "macos")))]
+    let portal_available = crate::output::portal::probe_available().await;
+    #[cfg(not(all(feature = "portal", not(target_os = "macos"))))]
+    let portal_available = false;
+
+    if should_auto_configure_portal(
+        DisplayServer::Wayland,
+        false,
+        has_cli_typer,
+        portal_available,
+    ) {
+        (apply_portal_driver_order(config_toml), true)
+    } else {
+        (config_toml.to_string(), false)
     }
 }
 
@@ -1094,9 +1267,16 @@ pub async fn run_setup(
             if !quiet {
                 println!("\nCreating default config file...");
             }
-            std::fs::write(&config_path, crate::config::new_config_content())?;
+            let (content, portal_configured) =
+                maybe_apply_portal_driver_order(&crate::config::new_config_content()).await;
+            std::fs::write(&config_path, content)?;
             if !quiet {
                 print_success(&format!("Created: {:?}", config_path));
+                if portal_configured {
+                    print_info(
+                        "Configured [output] driver_order = [\"portal\"] (RemoteDesktop portal)",
+                    );
+                }
             }
         } else if !quiet {
             print_success(&format!("Config file: {:?}", config_path));
@@ -1104,6 +1284,13 @@ pub async fn run_setup(
     }
 
     let models_dir = Config::models_dir();
+
+    if !quiet {
+        let hex = npu::probe_hexagon_npu();
+        if hex.detected {
+            npu::print_hexagon_status(&hex);
+        }
+    }
 
     // Set when the run ends with a model on disk that can't be loaded, so the
     // summary doesn't report success over it.
@@ -1132,11 +1319,7 @@ pub async fn run_setup(
         }
 
         if !route.enabled {
-            return Err(report_missing_engine(
-                route.display,
-                model_name,
-                route.feature,
-            ));
+            return Err(report_retired_onnx_engine(route.display, model_name));
         }
 
         let dir_name = (route.dir_name)(model_name).unwrap(); // Safe: classifier matched
@@ -1312,44 +1495,12 @@ pub async fn run_setup(
             println!("\nSenseVoice model...");
         }
 
-        #[cfg(not(feature = "sensevoice"))]
         {
-            return Err(report_missing_engine(
-                "SenseVoice",
-                model_name,
-                "sensevoice",
+            print_failure(&format!(
+                "SenseVoice ONNX model '{}' was removed in 2.0; use the SenseVoice GGUF model instead",
+                model_name
             ));
-        }
-
-        #[cfg(feature = "sensevoice")]
-        {
-            let dir_name = model::sensevoice_dir_name(model_name).unwrap();
-            let model_path = models_dir.join(dir_name);
-            let model_valid =
-                model_path.exists() && model::validate_sensevoice_model(&model_path).is_ok();
-
-            if model_valid {
-                if !quiet {
-                    let size = std::fs::read_dir(&model_path)
-                        .map(|entries| {
-                            entries
-                                .flatten()
-                                .filter_map(|e| e.metadata().ok())
-                                .map(|m| m.len() as f64 / 1024.0 / 1024.0)
-                                .sum::<f64>()
-                        })
-                        .unwrap_or(0.0);
-                    print_success(&format!("Model ready: {} ({:.0} MB)", model_name, size));
-                }
-            } else if download {
-                model::download_sensevoice_model(model_name)?;
-            } else if !quiet {
-                print_info(&format!("Model '{}' not downloaded yet", model_name));
-                println!(
-                    "       Run: voxtype setup --download --model {}",
-                    model_name
-                );
-            }
+            anyhow::bail!("SenseVoice ONNX was removed in 2.0");
         }
     } else if is_parakeet {
         // Handle Parakeet model
@@ -1360,58 +1511,12 @@ pub async fn run_setup(
             println!("\nParakeet model...");
         }
 
-        // Check if parakeet feature is enabled
-        #[cfg(not(feature = "parakeet"))]
         {
-            return Err(report_missing_engine("Parakeet", model_name, "parakeet"));
-        }
-
-        #[cfg(feature = "parakeet")]
-        {
-            let model_path = models_dir.join(model_name);
-            let model_valid =
-                model_path.exists() && model::validate_parakeet_model(&model_path).is_ok();
-
-            if model_valid {
-                if !quiet {
-                    let size = std::fs::read_dir(&model_path)
-                        .map(|entries| {
-                            entries
-                                .flatten()
-                                .filter_map(|e| e.metadata().ok())
-                                .map(|m| m.len() as f64 / 1024.0 / 1024.0)
-                                .sum::<f64>()
-                        })
-                        .unwrap_or(0.0);
-                    print_success(&format!("Model ready: {} ({:.0} MB)", model_name, size));
-                }
-                if activate {
-                    model::set_parakeet_config(model_name)?;
-                    if !quiet {
-                        print_success(&format!(
-                            "Config updated: engine = \"parakeet\", model = \"{}\"",
-                            model_name
-                        ));
-                    }
-                }
-            } else if download {
-                model::download_parakeet_model(model_name)?;
-                if activate {
-                    model::set_parakeet_config(model_name)?;
-                    if !quiet {
-                        print_success(&format!(
-                            "Config updated: engine = \"parakeet\", model = \"{}\"",
-                            model_name
-                        ));
-                    }
-                }
-            } else if !quiet {
-                print_info(&format!("Model '{}' not downloaded yet", model_name));
-                println!(
-                    "       Run: voxtype setup --download --model {}",
-                    model_name
-                );
-            }
+            print_failure(&format!(
+                "Parakeet ONNX model '{}' was removed in 2.0; use a Parakeet GGUF model (e.g. parakeet-ultra-Q8_0.gguf)",
+                model_name
+            ));
+            anyhow::bail!("Parakeet ONNX was removed in 2.0");
         }
     } else {
         // Handle Whisper model
@@ -1491,12 +1596,21 @@ pub async fn run_setup(
         }
     }
 
+    // Turn on LARD disfluency cleanup by default when explicit English is
+    // configured and text.lard_disfluency has not yet been set (#1006).
+    if let Some(config_path) = Config::default_path().filter(|p| p.exists()) {
+        let interactive = !quiet && std::io::IsTerminal::is_terminal(&std::io::stdin());
+        if lard::maybe_enable_for_english_setup(config, &config_path, interactive, quiet) {
+            left_damaged = true;
+        }
+    }
+
     // Summary
     if !quiet {
         println!("\n---");
         if left_damaged {
             // Don't call a run that ended with an unusable model a success.
-            println!("\x1b[33m⚠ Setup finished, but the configured model needs replacing.\x1b[0m");
+            println!("\x1b[33m⚠ Setup finished, but a required model is missing or needs replacing.\x1b[0m");
         } else {
             println!("\x1b[32m✓ Setup complete!\x1b[0m");
         }
@@ -1752,6 +1866,7 @@ mod tests {
             dotool: tool("dotool", true),
             xdotool: tool("xdotool", false),
             kwtype: tool("kwtype", false),
+            kwin_type: tool("kwin-type", false),
             ydotool: tool("ydotool", false),
             ydotool_daemon: false,
             wl_copy: tool("wl-copy", true),
@@ -2044,5 +2159,195 @@ mod tests {
             .to_string();
         assert!(err.contains("Unknown model 'gargantuan-v9'"), "{}", err);
         assert!(err.contains("large-v3-turbo"), "{}", err);
+    }
+
+    #[test]
+    fn own_appimage_path_matches_when_exe_inside_appdir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let appdir = tmp.path().join("mount");
+        let exe = appdir.join("usr/bin/voxtype");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"").unwrap();
+
+        let appimage = tmp.path().join("voxtype-2.0.0-x86_64.AppImage");
+        assert_eq!(
+            own_appimage_path_from(
+                Some(appimage.to_str().unwrap()),
+                Some(appdir.to_str().unwrap()),
+                Some(&exe),
+            ),
+            Some(appimage.clone())
+        );
+        assert_eq!(
+            own_appimage_path(
+                Some(appimage.to_str().unwrap()),
+                Some(appdir.to_str().unwrap()),
+                Some(&exe),
+            )
+            .as_deref(),
+            Some(appimage.to_str().unwrap())
+        );
+    }
+
+    #[test]
+    fn own_appimage_path_ignores_missing_or_empty_env_vars() {
+        let exe = std::path::Path::new("/tmp/.mount_vox/usr/bin/voxtype");
+        assert_eq!(
+            own_appimage_path_from(None, Some("/tmp/.mount_vox"), Some(exe)),
+            None
+        );
+        assert_eq!(
+            own_appimage_path_from(Some(""), Some("/tmp/.mount_vox"), Some(exe)),
+            None
+        );
+        assert_eq!(
+            own_appimage_path_from(Some("/a.AppImage"), None, Some(exe)),
+            None
+        );
+        assert_eq!(
+            own_appimage_path_from(Some("/a.AppImage"), Some(""), Some(exe)),
+            None
+        );
+        assert_eq!(
+            own_appimage_path_from(Some("/a.AppImage"), Some("/tmp/.mount_vox"), None),
+            None
+        );
+    }
+
+    #[test]
+    fn own_appimage_path_ignores_inherited_foreign_appimage() {
+        let tmp = tempfile::tempdir().unwrap();
+        let foreign_appdir = tmp.path().join("electron_mount");
+        std::fs::create_dir_all(&foreign_appdir).unwrap();
+        let voxtype_exe = tmp.path().join("usr/bin/voxtype");
+        std::fs::create_dir_all(voxtype_exe.parent().unwrap()).unwrap();
+        std::fs::write(&voxtype_exe, b"").unwrap();
+
+        assert_eq!(
+            own_appimage_path_from(
+                Some("/opt/Cursor.AppImage"),
+                Some(foreign_appdir.to_str().unwrap()),
+                Some(&voxtype_exe),
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn persistent_exe_path_falls_back_to_current_exe_when_foreign_appimage_inherited() {
+        static APPIMAGE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = APPIMAGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_appimage = std::env::var_os("APPIMAGE");
+        let prev_appdir = std::env::var_os("APPDIR");
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("APPIMAGE", "/opt/ForeignEditor.AppImage");
+        std::env::set_var("APPDIR", tmp.path());
+
+        assert!(!is_running_in_own_appimage());
+        assert_eq!(
+            persistent_exe_path().unwrap(),
+            std::env::current_exe().unwrap()
+        );
+
+        match prev_appimage {
+            Some(v) => std::env::set_var("APPIMAGE", v),
+            None => std::env::remove_var("APPIMAGE"),
+        }
+        match prev_appdir {
+            Some(v) => std::env::set_var("APPDIR", v),
+            None => std::env::remove_var("APPDIR"),
+        }
+    }
+
+    #[test]
+    fn exe_prefix_from_handles_bin_and_lib_voxtype() {
+        assert_eq!(
+            exe_prefix_from(std::path::Path::new("/tmp/.mount_vox/usr/bin/voxtype")),
+            Some(std::path::PathBuf::from("/tmp/.mount_vox/usr"))
+        );
+        assert_eq!(
+            exe_prefix_from(std::path::Path::new(
+                "/tmp/.mount_vox/usr/lib/voxtype/voxtype-osd-quickshell"
+            )),
+            Some(std::path::PathBuf::from("/tmp/.mount_vox/usr"))
+        );
+        assert_eq!(
+            exe_prefix_from(std::path::Path::new(
+                "/usr/lib64/voxtype/voxtype-meetings-gtk4"
+            )),
+            Some(std::path::PathBuf::from("/usr"))
+        );
+        assert_eq!(
+            exe_prefix_from(std::path::Path::new("/home/user/src/target/debug/voxtype")),
+            None
+        );
+        assert_eq!(
+            exe_prefix_from(std::path::Path::new("/usr/lib/other/voxtype")),
+            None
+        );
+    }
+
+    #[test]
+    fn apply_portal_driver_order_updates_new_config_templates() {
+        for omarchy in [false, true] {
+            let template = crate::config::generated_config_content(omarchy);
+            let out = apply_portal_driver_order(&template);
+            assert!(
+                out.contains("\ndriver_order = [\"portal\"]\n"),
+                "omarchy={omarchy}"
+            );
+            let parsed: Config = toml::from_str(&out).expect("portal config must be valid TOML");
+            #[cfg(feature = "portal")]
+            assert_eq!(
+                parsed.output.driver_order,
+                Some(vec![crate::config::OutputDriver::Portal])
+            );
+            let _ = parsed;
+        }
+
+        let minimal = "[output]\ntype_delay_ms = 0\n";
+        let out = apply_portal_driver_order(minimal);
+        let parsed: Config = toml::from_str(&out).expect("minimal portal config must parse");
+        #[cfg(feature = "portal")]
+        assert_eq!(
+            parsed.output.driver_order,
+            Some(vec![crate::config::OutputDriver::Portal])
+        );
+        let _ = parsed;
+    }
+
+    #[test]
+    fn should_auto_configure_portal_requires_gnome_kde_wayland_no_typers_and_portal() {
+        assert!(should_auto_configure_portal(
+            DisplayServer::Wayland,
+            false,
+            false,
+            true
+        ));
+        assert!(!should_auto_configure_portal(
+            DisplayServer::Wayland,
+            true,
+            false,
+            true
+        ));
+        assert!(!should_auto_configure_portal(
+            DisplayServer::Wayland,
+            false,
+            true,
+            true
+        ));
+        assert!(!should_auto_configure_portal(
+            DisplayServer::Wayland,
+            false,
+            false,
+            false
+        ));
+        assert!(!should_auto_configure_portal(
+            DisplayServer::X11,
+            false,
+            false,
+            true
+        ));
     }
 }

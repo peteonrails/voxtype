@@ -1,35 +1,67 @@
-# /usr/bin/voxtype is created here instead of being packaged. voxtype-bin
-# creates the same path from its install script, so no package owns it, and
-# pacman will not install a package over a file nothing owns: with a packaged
-# link, switching from voxtype-bin stops at "/usr/bin/voxtype exists in
-# filesystem". An unowned link is also left alone by upgrades.
-_link_active_binary() {
-    # Keep a link that resolves: `voxtype setup gpu --enable` and `voxtype
-    # setup onnx --enable` point it at another variant, and this package is
-    # rebuilt often. Replace a missing or dangling one.
-    if [ ! -e /usr/bin/voxtype ]; then
-        ln -sfn /usr/lib/voxtype/voxtype-native /usr/bin/voxtype
+# Remove obsolete 1.x multi-binary/worker/ONNX artifacts left from earlier
+# releases while preserving all 2.0 companion binaries (voxtype-osd*,
+# voxtype-audio-bridge, voxtype-meetings-gtk4, meeting-speaker-host).
+_cleanup_legacy_1x_artifacts() {
+    local dir name path subdir
+    for dir in /usr/lib/voxtype /usr/lib64/voxtype; do
+        [ -d "$dir" ] || continue
+        for name in voxtype-avx2 voxtype-avx512 voxtype-vulkan voxtype-rocm voxtype-baseline \
+            voxtype-native voxtype-cpu voxtype-wrapper.sh; do
+            rm -f "$dir/$name"
+        done
+        for path in "$dir"/voxtype-cuda* "$dir"/voxtype-rocm* "$dir"/voxtype-onnx* \
+            "$dir"/voxtype-parakeet* "$dir"/voxtype-gguf-worker* "$dir"/voxtype-aarch64-*; do
+            [ -e "$path" ] || [ -L "$path" ] || continue
+            rm -f "$path"
+        done
+        for subdir in cuda-12 cuda-13 migraphx package-variants; do
+            if [ -L "$dir/$subdir" ] || [ -f "$dir/$subdir" ]; then
+                rm -f "$dir/$subdir"
+            elif [ -d "$dir/$subdir" ]; then
+                rm -rf "$dir/$subdir"
+            fi
+        done
+    done
+    rm -f /run/voxtype-backend-upgrade
+}
+
+_link_unified_binary() {
+    # Atomically point /usr/bin/voxtype at the unified 2.0 binary, replacing
+    # any 1.x symlink or shell wrapper script cleanly without pacman conflicts.
+    if [ -e /usr/lib/voxtype/voxtype ]; then
+        rm -f /usr/bin/voxtype
+        ln -sf /usr/lib/voxtype/voxtype /usr/bin/voxtype
     fi
 }
 
+pre_upgrade() {
+    rm -f /run/voxtype-backend-upgrade
+}
+
 post_install() {
-    _link_active_binary
+    _link_unified_binary
+    _cleanup_legacy_1x_artifacts
     cat <<'EOF'
-Voxtype development build installed (tracks upstream dev).
-Run `voxtype configure` to choose a model and configure dictation.
+Voxtype 2.0 development build installed (tracks upstream dev).
+CPU SIMD and Vulkan GPU acceleration (via vulkan-icd-loader) are detected
+automatically at runtime inside the unified /usr/bin/voxtype binary.
+Run `voxtype configure` (or `voxtype setup first-run --download`) to choose
+a model and configure dictation, and `voxtype info accel` to check active
+hardware acceleration.
 See /usr/share/doc/voxtype-git/INSTALL.md for hotkeys and service setup.
-For ONNX engines, install onnxruntime>=1.24.0, then run:
-  sudo voxtype setup onnx --enable
-For Whisper GPU acceleration, install your GPU's Vulkan driver, then run:
-  sudo voxtype setup gpu --enable
 EOF
 }
 
 post_upgrade() {
-    _link_active_binary
+    _link_unified_binary
+    _cleanup_legacy_1x_artifacts
     echo 'Restart the daemon to use the new build: systemctl --user restart voxtype'
+    echo 'Upgrading from 1.x? Check models and leftover overrides with: voxtype setup migrate'
 }
 
 post_remove() {
-    rm -f /usr/bin/voxtype
+    if [ -L /usr/bin/voxtype ] && [ "$(readlink /usr/bin/voxtype 2>/dev/null)" = "/usr/lib/voxtype/voxtype" ]; then
+        rm -f /usr/bin/voxtype
+    fi
+    rm -f /run/voxtype-backend-upgrade
 }

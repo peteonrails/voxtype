@@ -38,25 +38,29 @@ fn main() -> anyhow::Result<()> {
 async fn async_main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
-    // Import, retranscribe, the sound check and the waveform print their
-    // own progress, meters or result, so only warnings show unless -v asks
-    // for more.
-    let is_import = matches!(
-        cli.command,
-        Some(Commands::Meeting {
-            action: voxtype::MeetingAction::Import { .. }
-                | voxtype::MeetingAction::Retranscribe { .. }
-                | voxtype::MeetingAction::Soundcheck { .. }
-                | voxtype::MeetingAction::Waveform { .. }
-        })
-    );
+    // Import, retranscribe, the sound check, the waveform, plain transcribe,
+    // and zero-daemon dictate print their own output, so only warnings show
+    // unless -v asks for more.
+    let quiet_default_logs = cli.oneshot
+        || matches!(
+            cli.command,
+            Some(
+                Commands::Meeting {
+                    action: voxtype::MeetingAction::Import { .. }
+                        | voxtype::MeetingAction::Retranscribe { .. }
+                        | voxtype::MeetingAction::Soundcheck { .. }
+                        | voxtype::MeetingAction::Waveform { .. }
+                } | Commands::Transcribe { plain: true, .. }
+                    | Commands::Dictate { .. }
+            )
+        );
 
     // Initialize logging
     let log_level = if cli.quiet {
         "error"
     } else {
         match cli.verbose {
-            0 if is_import => "warn",
+            0 if quiet_default_logs => "warn",
             0 => "info",
             1 => "debug",
             _ => "trace",
@@ -70,7 +74,7 @@ async fn async_main() -> anyhow::Result<()> {
             .add_directive("ureq=info".parse().expect("a valid directive"))
     };
 
-    if logs_to_stdout(cli.command.as_ref()) {
+    if logs_to_stdout(cli.command.as_ref(), cli.oneshot) {
         tracing_subscriber::fmt()
             .with_env_filter(log_filter(log_level))
             .with_target(false)
@@ -127,7 +131,10 @@ async fn async_main() -> anyhow::Result<()> {
 /// commands known to need stderr listed one by one, and each command left
 /// off that list leaked log lines into its output: a warning about an
 /// unreadable config section came out of `config get` ahead of the value.
-fn logs_to_stdout(command: Option<&Commands>) -> bool {
+fn logs_to_stdout(command: Option<&Commands>, oneshot: bool) -> bool {
+    if oneshot {
+        return false;
+    }
     match command {
         None | Some(Commands::Daemon) => true,
         #[cfg(target_os = "macos")]

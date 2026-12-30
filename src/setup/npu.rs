@@ -5,9 +5,398 @@
 //! and uses the same binary compiled with the `openvino-whisper` feature.
 
 use crate::config::Config;
-use std::path::Path;
+use std::fs::OpenOptions;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 const DEFAULT_OPENVINO_MODEL: &str = "base.en-int8";
+
+/// Access state for a kernel device node (`/dev/fastrpc-cdsp`, `/dev/dma_heap/system`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceNodeState {
+    Present,
+    Missing,
+    PermissionDenied,
+    Error(String),
+}
+
+impl DeviceNodeState {
+    pub fn tag(&self) -> &'static str {
+        match self {
+            DeviceNodeState::Present => "present",
+            DeviceNodeState::Missing => "missing",
+            DeviceNodeState::PermissionDenied => "not permitted",
+            DeviceNodeState::Error(_) => "error",
+        }
+    }
+}
+
+/// State of the Qualcomm Hexagon CDSP remote processor in `/sys/class/remoteproc`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteprocState {
+    Running(String),
+    Stopped { name: String, state: String },
+    Missing,
+    PermissionDenied(String),
+}
+
+/// Probed Qualcomm Hexagon NPU (cDSP) status on Snapdragon Linux devices (#1278).
+///
+/// Separate from Intel NPU (`/dev/accel` + `intel_vpu` + OpenVINO): a detected
+/// Qualcomm Hexagon NPU is never assumed to work with the Intel NPU path, and is
+/// reported as detected rather than proven usable until real inference has run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HexagonNpuStatus {
+    pub detected: bool,
+    pub soc: Option<String>,
+    pub fastrpc_node: Option<PathBuf>,
+    pub fastrpc_state: DeviceNodeState,
+    pub dma_heap_state: DeviceNodeState,
+    pub remoteproc: RemoteprocState,
+    pub libcdsprpc_loaded: bool,
+    pub proven_usable: bool,
+}
+
+impl HexagonNpuStatus {
+    /// Display label for the detected NPU.
+    pub fn label(&self) -> String {
+        match &self.soc {
+            Some(soc) => format!("Qualcomm Hexagon NPU ({soc})"),
+            None => "Qualcomm Hexagon NPU (cDSP)".to_string(),
+        }
+    }
+
+    /// Plain reasons and remediation hints for every check that blocks use.
+    pub fn issues(&self) -> Vec<(String, Option<String>)> {
+        let mut out = Vec::new();
+        match &self.fastrpc_state {
+            DeviceNodeState::Present => {}
+            DeviceNodeState::Missing => out.push((
+                "NPU device node (/dev/fastrpc-cdsp) is missing".to_string(),
+                Some("Ensure the qcom_fastrpc kernel driver is enabled and loaded".to_string()),
+            )),
+            DeviceNodeState::PermissionDenied => out.push((
+                format!(
+                    "NPU device node ({}) is not permitted for this user",
+                    self.fastrpc_node
+                        .as_deref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "/dev/fastrpc-cdsp".to_string())
+                ),
+                Some(
+                    "Add your user to the fastrpc/video/render group or install a udev rule granting read/write access"
+                        .to_string(),
+                ),
+            )),
+            DeviceNodeState::Error(e) => out.push((
+                format!("NPU device node could not be opened: {e}"),
+                None,
+            )),
+        }
+
+        match &self.dma_heap_state {
+            DeviceNodeState::Present => {}
+            DeviceNodeState::Missing => out.push((
+                "Shared DMA heap (/dev/dma_heap/system) is missing".to_string(),
+                Some("Enable CONFIG_DMABUF_HEAPS_SYSTEM in the kernel".to_string()),
+            )),
+            DeviceNodeState::PermissionDenied => out.push((
+                "Shared DMA heap (/dev/dma_heap/system) is not permitted for this user".to_string(),
+                Some(
+                    "Add your user to the video/render group or install a udev rule for /dev/dma_heap/system"
+                        .to_string(),
+                ),
+            )),
+            DeviceNodeState::Error(e) => out.push((
+                format!("Shared DMA heap (/dev/dma_heap/system) could not be opened: {e}"),
+                None,
+            )),
+        }
+
+        match &self.remoteproc {
+            RemoteprocState::Running(_) => {}
+            RemoteprocState::Stopped { name, state } => out.push((
+                format!("Hexagon remote processor ({name}) is stopped (state: {state})"),
+                Some(
+                    "Check that the Qualcomm cDSP firmware is installed and start the remoteproc device"
+                        .to_string(),
+                ),
+            )),
+            RemoteprocState::Missing => out.push((
+                "Hexagon remote processor (remoteproc cDSP) is missing".to_string(),
+                Some("Verify Qualcomm remoteproc drivers and firmware are installed".to_string()),
+            )),
+            RemoteprocState::PermissionDenied(path) => out.push((
+                format!("Hexagon remote processor state ({path}) is not permitted"),
+                Some("Check sysfs permissions on /sys/class/remoteproc".to_string()),
+            )),
+        }
+
+        if !self.libcdsprpc_loaded {
+            out.push((
+                "Qualcomm FastRPC userspace library (libcdsprpc.so) is missing".to_string(),
+                Some("Install the Qualcomm FastRPC userspace runtime (fastrpc)".to_string()),
+            ));
+        }
+
+        out
+    }
+
+    /// Concise single-line summary for `voxtype info` and setup.
+    pub fn summary_line(&self) -> String {
+        if !self.detected {
+            return "not detected".to_string();
+        }
+        let issues = self.issues();
+        if !issues.is_empty() {
+            return format!("{}: detected, not usable ({})", self.label(), issues[0].0);
+        }
+        if self.proven_usable {
+            format!("{}: usable", self.label())
+        } else {
+            format!(
+                "{}: detected (not yet proven usable until a real inference has run on it)",
+                self.label()
+            )
+        }
+    }
+}
+
+fn check_rw_node(path: &Path) -> DeviceNodeState {
+    if !path.exists() {
+        return DeviceNodeState::Missing;
+    }
+    match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(_) => DeviceNodeState::Present,
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => DeviceNodeState::PermissionDenied,
+        Err(e) => DeviceNodeState::Error(e.to_string()),
+    }
+}
+
+fn read_trimmed(path: &Path) -> Result<Option<String>, ErrorKind> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.kind()),
+    }
+}
+
+fn is_cdsp_token(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    lower.contains("cdsp") || lower.contains("hexagon")
+}
+
+fn probe_cdsp_remoteproc(remoteproc_dir: &Path) -> RemoteprocState {
+    let entries = match std::fs::read_dir(remoteproc_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+            return RemoteprocState::PermissionDenied(remoteproc_dir.display().to_string());
+        }
+        Err(_) => return RemoteprocState::Missing,
+    };
+
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("remoteproc"))
+        })
+        .collect();
+    dirs.sort();
+
+    for dir in dirs {
+        let name = read_trimmed(&dir.join("name")).ok().flatten();
+        let firmware = read_trimmed(&dir.join("firmware")).ok().flatten();
+        let matched = name.as_deref().is_some_and(is_cdsp_token)
+            || firmware.as_deref().is_some_and(is_cdsp_token);
+        if !matched {
+            continue;
+        }
+        let label = name.or(firmware).unwrap_or_else(|| "cdsp".to_string());
+        let state_path = dir.join("state");
+        match read_trimmed(&state_path) {
+            Ok(Some(state)) if state.eq_ignore_ascii_case("running") => {
+                return RemoteprocState::Running(label);
+            }
+            Ok(Some(state)) => {
+                return RemoteprocState::Stopped { name: label, state };
+            }
+            Ok(None) => {
+                return RemoteprocState::Stopped {
+                    name: label,
+                    state: "unknown".to_string(),
+                };
+            }
+            Err(ErrorKind::PermissionDenied) => {
+                return RemoteprocState::PermissionDenied(state_path.display().to_string());
+            }
+            Err(_) => {
+                return RemoteprocState::Stopped {
+                    name: label,
+                    state: "unreadable".to_string(),
+                };
+            }
+        }
+    }
+
+    RemoteprocState::Missing
+}
+
+/// Probe Qualcomm Hexagon NPU status using custom filesystem roots (for fixture tests).
+pub fn probe_hexagon_npu_at(
+    dev_dir: &Path,
+    remoteproc_dir: &Path,
+    soc0_dir: &Path,
+    libcdsprpc_loaded: bool,
+) -> HexagonNpuStatus {
+    let soc_family = read_trimmed(&soc0_dir.join("family")).ok().flatten();
+    let soc_machine = read_trimmed(&soc0_dir.join("machine")).ok().flatten();
+    let soc =
+        voxasr::hexagon::classify_snapdragon_soc(soc_family.as_deref(), soc_machine.as_deref());
+
+    let (fastrpc_node, fastrpc_state) = {
+        let primary = dev_dir.join("fastrpc-cdsp");
+        let secure = dev_dir.join("fastrpc-cdsp-secure");
+        if primary.exists() {
+            let st = check_rw_node(&primary);
+            (Some(primary), st)
+        } else if secure.exists() {
+            let st = check_rw_node(&secure);
+            (Some(secure), st)
+        } else {
+            (None, DeviceNodeState::Missing)
+        }
+    };
+
+    let dma_heap_state = check_rw_node(&dev_dir.join("dma_heap/system"));
+    let remoteproc = probe_cdsp_remoteproc(remoteproc_dir);
+
+    let detected =
+        fastrpc_node.is_some() || !matches!(remoteproc, RemoteprocState::Missing) || soc.is_some();
+
+    HexagonNpuStatus {
+        detected,
+        soc,
+        fastrpc_node,
+        fastrpc_state,
+        dma_heap_state,
+        remoteproc,
+        libcdsprpc_loaded,
+        proven_usable: false,
+    }
+}
+
+/// Detect a Qualcomm Hexagon NPU on the running Linux host.
+pub fn probe_hexagon_npu() -> HexagonNpuStatus {
+    #[cfg(target_os = "linux")]
+    {
+        let lib_loaded = voxasr::hexagon::fastrpc::probe_libcdsprpc().loaded;
+        probe_hexagon_npu_at(
+            Path::new("/dev"),
+            Path::new("/sys/class/remoteproc"),
+            Path::new("/sys/devices/soc0"),
+            lib_loaded,
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        HexagonNpuStatus {
+            detected: false,
+            soc: None,
+            fastrpc_node: None,
+            fastrpc_state: DeviceNodeState::Missing,
+            dma_heap_state: DeviceNodeState::Missing,
+            remoteproc: RemoteprocState::Missing,
+            libcdsprpc_loaded: false,
+            proven_usable: false,
+        }
+    }
+}
+
+/// Print detailed Qualcomm Hexagon NPU status lines (used by `voxtype setup npu --status`).
+pub fn print_hexagon_status(hex: &HexagonNpuStatus) {
+    println!("\nQualcomm Hexagon NPU:");
+    if !hex.detected {
+        super::print_info("No Qualcomm Hexagon NPU detected");
+        return;
+    }
+
+    super::print_info(&hex.summary_line());
+
+    let fastrpc_label = hex
+        .fastrpc_node
+        .as_deref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "/dev/fastrpc-cdsp".to_string());
+    match &hex.fastrpc_state {
+        DeviceNodeState::Present => {
+            super::print_success(&format!("FastRPC device ({fastrpc_label}): present"))
+        }
+        DeviceNodeState::Missing => {
+            super::print_failure(&format!("FastRPC device ({fastrpc_label}): missing"))
+        }
+        DeviceNodeState::PermissionDenied => {
+            super::print_failure(&format!("FastRPC device ({fastrpc_label}): not permitted"))
+        }
+        DeviceNodeState::Error(e) => {
+            super::print_failure(&format!("FastRPC device ({fastrpc_label}): {e}"))
+        }
+    }
+
+    match &hex.dma_heap_state {
+        DeviceNodeState::Present => {
+            super::print_success("Shared DMA heap (/dev/dma_heap/system): present")
+        }
+        DeviceNodeState::Missing => {
+            super::print_failure("Shared DMA heap (/dev/dma_heap/system): missing")
+        }
+        DeviceNodeState::PermissionDenied => {
+            super::print_failure("Shared DMA heap (/dev/dma_heap/system): not permitted")
+        }
+        DeviceNodeState::Error(e) => {
+            super::print_failure(&format!("Shared DMA heap (/dev/dma_heap/system): {e}"))
+        }
+    }
+
+    match &hex.remoteproc {
+        RemoteprocState::Running(name) => {
+            super::print_success(&format!("Remote processor ({name}): running"))
+        }
+        RemoteprocState::Stopped { name, state } => {
+            super::print_failure(&format!("Remote processor ({name}): stopped ({state})"))
+        }
+        RemoteprocState::Missing => super::print_failure("Remote processor (cDSP): missing"),
+        RemoteprocState::PermissionDenied(path) => {
+            super::print_failure(&format!("Remote processor ({path}): not permitted"))
+        }
+    }
+
+    if hex.libcdsprpc_loaded {
+        super::print_success("FastRPC runtime (libcdsprpc.so): loaded");
+    } else {
+        super::print_failure("FastRPC runtime (libcdsprpc.so): missing");
+    }
+
+    for (reason, fix) in hex.issues() {
+        super::print_warning(&reason);
+        if let Some(fix) = fix {
+            super::print_info(&format!("Fix: {fix}"));
+        }
+    }
+
+    super::print_info(
+        "Note: Qualcomm Hexagon NPUs are separate from Intel NPUs (OpenVINO) and do not use the Intel NPU path.",
+    );
+}
 
 /// Check if NPU hardware is present (/dev/accel/accel* devices)
 fn detect_npu_hardware() -> bool {
@@ -131,6 +520,11 @@ pub fn show_status() {
             "Default OpenVINO model ({}) not installed",
             DEFAULT_OPENVINO_MODEL
         ));
+    }
+
+    let hex = probe_hexagon_npu();
+    if hex.detected {
+        print_hexagon_status(&hex);
     }
 }
 
@@ -298,5 +692,118 @@ model = "base.en"
     fn test_check_npu_driver_returns_false_without_module() {
         // In test/CI environments, intel_vpu module typically isn't loaded
         let _result = check_npu_driver();
+    }
+
+    fn make_hexagon_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let dev = root.path().join("dev");
+        let rproc = root.path().join("remoteproc");
+        let soc0 = root.path().join("soc0");
+        std::fs::create_dir_all(dev.join("dma_heap")).unwrap();
+        std::fs::create_dir_all(&rproc).unwrap();
+        std::fs::create_dir_all(&soc0).unwrap();
+        (root, dev, rproc, soc0)
+    }
+
+    #[test]
+    fn hexagon_all_present_is_detected_not_yet_proven_usable() {
+        let (_root, dev, rproc, soc0) = make_hexagon_fixture();
+        std::fs::write(soc0.join("family"), "Snapdragon\n").unwrap();
+        std::fs::write(soc0.join("machine"), "X1E80100\n").unwrap();
+        std::fs::write(dev.join("fastrpc-cdsp"), b"").unwrap();
+        std::fs::write(dev.join("dma_heap/system"), b"").unwrap();
+        let rp = rproc.join("remoteproc1");
+        std::fs::create_dir_all(&rp).unwrap();
+        std::fs::write(rp.join("name"), "qcom,x1e80100-cdsp-pas\n").unwrap();
+        std::fs::write(rp.join("state"), "running\n").unwrap();
+
+        let status = probe_hexagon_npu_at(&dev, &rproc, &soc0, true);
+        assert!(status.detected);
+        assert_eq!(status.fastrpc_state, DeviceNodeState::Present);
+        assert_eq!(status.dma_heap_state, DeviceNodeState::Present);
+        assert!(matches!(status.remoteproc, RemoteprocState::Running(_)));
+        assert!(status.issues().is_empty());
+        assert!(!status.proven_usable);
+        assert!(status.summary_line().contains("not yet proven usable"));
+    }
+
+    #[test]
+    fn hexagon_missing_nodes_and_stopped_remoteproc_report_fixes() {
+        let (_root, dev, rproc, soc0) = make_hexagon_fixture();
+        std::fs::write(soc0.join("family"), "Snapdragon\n").unwrap();
+        std::fs::write(soc0.join("machine"), "X1P42100\n").unwrap();
+        let rp = rproc.join("remoteproc0");
+        std::fs::create_dir_all(&rp).unwrap();
+        std::fs::write(rp.join("name"), "hexagon-cdsp\n").unwrap();
+        std::fs::write(rp.join("state"), "offline\n").unwrap();
+
+        let status = probe_hexagon_npu_at(&dev, &rproc, &soc0, false);
+        assert!(status.detected);
+        assert_eq!(status.fastrpc_state, DeviceNodeState::Missing);
+        assert_eq!(status.dma_heap_state, DeviceNodeState::Missing);
+        assert!(matches!(
+            status.remoteproc,
+            RemoteprocState::Stopped { ref state, .. } if state == "offline"
+        ));
+        let issues = status.issues();
+        assert_eq!(issues.len(), 4);
+        assert!(issues
+            .iter()
+            .any(|(r, f)| r.contains("/dev/fastrpc-cdsp") && f.is_some()));
+        assert!(issues
+            .iter()
+            .any(|(r, f)| r.contains("/dev/dma_heap/system") && f.is_some()));
+        assert!(issues
+            .iter()
+            .any(|(r, f)| r.contains("stopped") && f.is_some()));
+        assert!(issues
+            .iter()
+            .any(|(r, f)| r.contains("libcdsprpc.so") && f.is_some()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hexagon_permission_denied_devices_report_group_fix() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_root, dev, rproc, soc0) = make_hexagon_fixture();
+        std::fs::write(soc0.join("family"), "Snapdragon\n").unwrap();
+        std::fs::write(soc0.join("machine"), "X1E80100\n").unwrap();
+        let fastrpc = dev.join("fastrpc-cdsp");
+        let dma = dev.join("dma_heap/system");
+        std::fs::write(&fastrpc, b"").unwrap();
+        std::fs::write(&dma, b"").unwrap();
+        std::fs::set_permissions(&fastrpc, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&dma, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let denied = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&fastrpc)
+            .is_err();
+        let status = probe_hexagon_npu_at(&dev, &rproc, &soc0, true);
+
+        std::fs::set_permissions(&fastrpc, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&dma, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        if denied {
+            assert_eq!(status.fastrpc_state, DeviceNodeState::PermissionDenied);
+            assert_eq!(status.dma_heap_state, DeviceNodeState::PermissionDenied);
+            let issues = status.issues();
+            assert!(issues.iter().any(|(r, f)| {
+                r.contains("not permitted")
+                    && f.as_deref().is_some_and(|hint| hint.contains("group"))
+            }));
+        }
+    }
+
+    #[test]
+    fn non_snapdragon_fixture_is_not_detected_as_hexagon() {
+        let (_root, dev, rproc, soc0) = make_hexagon_fixture();
+        std::fs::write(soc0.join("family"), "Intel\n").unwrap();
+        std::fs::write(soc0.join("machine"), "MeteorLake\n").unwrap();
+        let status = probe_hexagon_npu_at(&dev, &rproc, &soc0, false);
+        assert!(!status.detected);
+        assert_eq!(status.summary_line(), "not detected");
     }
 }

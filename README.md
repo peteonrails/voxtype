@@ -6,35 +6,37 @@
 
 **[voxtype.io](https://voxtype.io)**
 
-Voice-to-text for Linux. 9-11× realtime on your CPU. Local by default.
+Voice-to-text for Linux and macOS. One unified binary backed by `voxasr`. Local by default.
 
-Hold a hotkey (default: ScrollLock) while speaking, release to transcribe and output the text at your cursor position. Voxtype runs Cohere Transcribe (#1 on the Open ASR Leaderboard) faster than realtime on a plain Zen 4 CPU. Parakeet, Whisper, and six more engines if you want them. No cloud by default, no subscription, no telemetry; Deepgram and Soniox are optional cloud engines.
+Hold a hotkey (default: ScrollLock) while speaking, release to transcribe and output the text at your cursor position. Voxtype 2.0 runs every local speech model in-process as native GGUF via `voxasr` with runtime-dispatched CPU SIMD, `dlopen` Vulkan GPU acceleration on `x86_64` and `aarch64`, and Hexagon NPU detection on Snapdragon X. No ONNX Runtime, CUDA, or ROCm companion libraries. No cloud by default, no subscription, no telemetry. Optional Voxtype Cloud (Free / Early Tester today, Pro and Enterprise coming soon), Deepgram, Soniox, ElevenLabs, AssemblyAI, and xAI are built in when you want them.
 
 ## Features
 
 ### Speed and engines
 
-- **Cohere Transcribe at 9-11× realtime — on your CPU.** Quantized to 1.5 GB (q4f16). Punctuation, capitalization, and inverse text normalization out of the box. Sits at #1 on the Open ASR Leaderboard. *(New in 0.7.0)*
-- **Parakeet on AMD and NVIDIA GPUs.** MIGraphX 7.2 for Radeon, separate CUDA 12 and CUDA 13 binaries for every NVIDIA driver generation, Vulkan for Whisper across vendors. *(MIGraphX new in 0.7.0)*
-- **OpenVINO Whisper on Intel NPU, CPU, or GPU.** Run Whisper models through OpenVINO IR with Intel NPU acceleration on Lunar Lake machines, plus CPU/GPU fallback on other Intel systems.
-- **Text processing built in.** Spoken punctuation (`"comma"` → `,`), per-user replacement tables for common mistranscriptions, and an optional post-processing pipe through any LLM or shell script. Fix domain terms, drop filler words, polish grammar — all without leaving voxtype.
-- **Dynamic per-engine model loading.** Configure all 9 engines, pay memory only for the active one. Models load on first use and unload when idle.
-- **Local and cloud transcription engines.** Whisper, Parakeet, Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual, Cohere, and OpenVINO Whisper run locally; Deepgram and Soniox are built-in cloud options with live streaming. Switch with `voxtype configure` or one config line. CJK and 1600+ languages covered by the multilingual engines.
-- **Meeting mode.** Continuous transcription with chunked processing, speaker attribution, and export to Markdown, JSON, SRT, or VTT.
+- **One unified binary per architecture.** `voxtype-2.0.0-linux-x86_64` and `voxtype-2.0.0-linux-aarch64` auto-detect AVX-512, AVX2, ARM64 NEON/DotProd/I8MM, `dlopen` Vulkan GPUs across AMD, NVIDIA, and Intel, and Hexagon NPU on Snapdragon X. Zero ONNX Runtime, CUDA, or ROCm companion libraries, and no separate GGUF worker process.
+- **Cohere Transcribe at 9-11× realtime on CPU.** Native GGUF quantization with punctuation, capitalization, and inverse text normalization out of the box. Runs faster than realtime on Zen 4 and Snapdragon X.
+- **Full native GGUF engine lineup.** Whisper, Parakeet (TDT, Ultra, and Nemotron streaming), Cohere v1/v2 (with `[cohere] transcript_mode = "clean" | "verbatim"`), NVIDIA Canary-1B-v2 (with speech translation), Qwen3-ASR, Voxtral Mini, Kyutai STT, Paraformer, Moonshine, SenseVoice, GigaAM v3/v4, Omnilingual (1600+ languages), and Dolphin. Plus native Sortformer + ECAPA diarization, GTCRN denoising, XLM-R punctuation, and Silero VAD.
+- **Configuration Advisor & Guided Voice Calibration.** `voxtype advise` checks your effective config, hardware, and session to suggest safe, undoable improvements; `voxtype info recommend --language <lang>` ranks models by language and hardware; and `voxtype setup calibrate` benchmarks installed models on your own microphone and voice.
+- **1.x-to-2.0 Migration.** `voxtype doctor` and `voxtype setup migrate` detect leftover 1.x multi-binary/shim/systemd artifacts (`--cleanup-binaries`) and retired ONNX or deprecated Whisper quantization models, mapping each to its 2.0 GGUF successor without ever auto-deleting existing model files.
+- **Optional cloud engines and Voxtype Cloud.** Voxtype Cloud offers a Free / Early Tester tier today via `voxtype cloud trial` (160 min/mo, no account), with Voxtype Cloud Pro and Voxtype Enterprise coming soon (`voxtype cloud plans`). Deepgram, Soniox, ElevenLabs, AssemblyAI, and xAI are also built in.
+- **Text processing and unified `[vocabulary]` built in.** Spoken punctuation (`"comma"` → `,`), unified `[vocabulary]` (`terms` / `terms_file`) across engines and profiles, per-user replacement tables (`voxtype learn`), and an optional post-processing pipe through any LLM or shell script.
+- **Dynamic per-engine model loading.** Configure any engine and pay memory only for the active one. Models load on first use and unload when idle.
+- **Meeting mode.** Continuous transcription with chunked processing, Sortformer + ECAPA speaker diarization, GTCRN denoising, and export to Markdown, JSON, SRT, or VTT.
 
 ### Native Linux integration
 
-- **Hyprland, Niri, Sway, River, GNOME, KDE.** Compositor keybindings everywhere, evdev fallback for X11, Wayland-first typing via wtype with full CJK support. Falls back through dotool → ydotool → clipboard if any layer is unavailable.
+- **Hyprland, Niri, Sway, River, GNOME, KDE.** Compositor keybindings everywhere, evdev fallback for X11, Wayland-first typing via `wtype` with full CJK support, `kwin-type` / `kwtype` / XDG Portal support on KDE Plasma Wayland, and fallback through `dotool` → `ydotool` → `clipboard`.
 - **Pauses your music.** Auto-pauses Spotify, Plasma media players, anything that speaks MPRIS the moment you start dictating. Resumes on release.
-- **Floating waveform OSD.** Matches your swayosd band by default — same vertical position as volume and brightness — so the level meter sits where you already look for system feedback.
-- **Interactive TUI configure.** `voxtype configure` (also surfaces in Walker / fuzzel / rofi) edits every option in `~/.config/voxtype/config.toml` for you — no hand-editing TOML. Auto-downloads missing models, swaps GPU binaries via pkexec, restarts the daemon when needed.
+- **Floating waveform OSD.** Matches your swayosd band by default - same vertical position as volume and brightness - so the level meter sits where you already look for system feedback.
+- **Interactive TUI configure.** `voxtype configure` (also surfaces in Walker / fuzzel / rofi) edits every option in `~/.config/voxtype/config.toml` for you without hand-editing TOML. Auto-downloads missing models, configures Local and Cloud setups, and restarts the daemon when needed.
 - **Push-to-talk or toggle.** Hold to record, or press once to start/stop. Optional audio cues when recording starts/stops.
 - **Dictation lands where you started.** Optional `return_to_start_window` hands focus back to the window you pressed record in before the text is typed, so you can wander off to other windows or desktops mid-sentence without losing your place. Hyprland, sway, i3, X11 and macOS. Elsewhere it stays inactive.
 
 ### Trust
 
-- **Local by default. No cloud. No subscription. No telemetry.** Optional remote Whisper servers when you want them. Your audio stays on your machine until you choose otherwise.
-- **MIT licensed.** AUR (`voxtype`, `voxtype-bin`, plus `voxtype-bin-rc` for testers who want pre-release builds — see [docs/INSTALL.md](docs/INSTALL.md#arch-linux)), `.deb`, `.rpm`, Homebrew on macOS. Signed release binaries from a reproducible Docker pipeline.
+- **Local by default. No cloud. No subscription. No telemetry.** Optional Voxtype Cloud or remote Whisper servers when you want them. Your audio stays on your machine until you choose otherwise.
+- **MIT licensed.** AUR (`voxtype`, `voxtype-bin`, plus `voxtype-bin-rc` for testers who want pre-release builds - see [docs/INSTALL.md](docs/INSTALL.md#arch-linux)), `.deb` (`amd64`, `arm64`), `.rpm` (`x86_64`, `aarch64`), Homebrew on macOS. Signed release binaries from a reproducible Docker pipeline.
 
 ## Quick Start
 
@@ -284,19 +286,31 @@ Commands:
   daemon      Run as background daemon (default)
   transcribe  Transcribe an audio file
   setup       Setup and installation utilities
-  config      Show current configuration
+  doctor      Run full system health and 1.x-to-2.0 migration checks
+  advise      Inspect config and suggest safe, undoable improvements
+  config      Show or update configuration
+  configure   Interactive TUI configuration
+  cloud       Manage Voxtype Cloud (trial, status, plans)
+  info        Inspect runtime hardware, devices, models, and recommendations
   status      Show daemon status (for Waybar/polybar integration)
   record      Control recording from external sources (compositor keybindings, scripts)
   meeting     Meeting transcription (start, stop, export, summarize)
 
 Setup subcommands:
-  voxtype setup              Run basic dependency checks (default)
-  voxtype setup --download   Download the configured Whisper model
-  voxtype setup systemd      Install/manage systemd user service
-  voxtype setup waybar       Generate Waybar module configuration
-  voxtype setup model        Interactive model selection and download
-  voxtype setup gpu          Manage GPU acceleration (switch CPU/Vulkan)
-  voxtype setup onnx         Switch between Whisper and ONNX engines
+  voxtype setup                             Run basic dependency checks (default)
+  voxtype setup --download                  Download the configured model
+  voxtype setup first-run [--language LANG] Language-first recommendation and download
+  voxtype setup calibrate                   Benchmark local models on your voice
+  voxtype setup migrate                     Migrate 1.x models/profiles/binaries to 2.0
+  voxtype setup migrate --cleanup-binaries  Remove user-writable 1.x shims/overrides
+  voxtype setup systemd                     Install/manage systemd user service
+  voxtype setup waybar                      Generate Waybar module configuration
+  voxtype setup model                       Interactive model selection and download
+
+Cloud subcommands:
+  voxtype cloud trial        Start the free tier (160 min/mo, no account)
+  voxtype cloud status       Show cloud key status (`--online` for usage)
+  voxtype cloud plans        Show Voxtype Cloud plan lineup (Free / Early Tester, Pro, Enterprise)
 
 Status options:
   voxtype status --format json       Output as JSON (for Waybar)
@@ -317,7 +331,7 @@ Options:
   --clipboard            Force clipboard mode
   --paste                Force paste mode (clipboard + Ctrl+V)
   --model <MODEL>        Override transcription model
-  --engine <ENGINE>      Override transcription engine (whisper, parakeet, moonshine, sensevoice, paraformer, dolphin, omnilingual)
+  --engine <ENGINE>      Override transcription engine (whisper, parakeet, cohere, gguf, voxtype-cloud, deepgram, soniox, elevenlabs, assemblyai, xai)
   --hotkey <KEY>         Override hotkey
   --toggle               Use toggle mode (press to start/stop)
   -h, --help             Print help
@@ -369,123 +383,56 @@ With GPU acceleration, `large-v3` achieves sub-second inference while supporting
 
 ## Supported Engines
 
-Voxtype ships separate binaries for Whisper and ONNX engines. Use `voxtype setup onnx --enable` to switch to the ONNX binary, or `--disable` to switch back.
-
-**macOS:** the macOS build includes Whisper, Parakeet, and the cloud engines. The other local engines (ONNX, GGUF worker, OpenVINO) are Linux-only for now, and `voxtype setup onnx` does not apply there. See [INSTALL_MACOS.md](docs/INSTALL_MACOS.md#available-engines).
+Voxtype 2.0 ships one unified binary per architecture backed by `voxasr`. Every local engine runs in-process on native GGUF weights with zero ONNX Runtime, CUDA, or ROCm companion libraries.
 
 | Engine | Languages | Architecture | Best For |
 |--------|-----------|-------------|----------|
-| **Whisper** (default) | 99 languages | Encoder-decoder (whisper.cpp) | General use, multilingual |
-| **Parakeet** | English | FastConformer TDT (ONNX) | Fast English transcription |
-| **Moonshine** | English | Encoder-decoder (ONNX) | Edge devices, low memory |
-| **SenseVoice** | zh, en, ja, ko, yue | CTC encoder (ONNX) | Chinese, Japanese, Korean |
-| **Paraformer** | zh+en, zh+yue+en | Non-autoregressive (ONNX) | Chinese-English bilingual |
-| **Dolphin** | 40 languages + 22 Chinese dialects | CTC E-Branchformer (ONNX) | Eastern languages (no English) |
-| **Omnilingual** | 1600+ languages | wav2vec2 CTC (ONNX) | Low-resource and rare languages |
-| **Cohere Transcribe** | 14 languages | Encoder-decoder (ONNX) | Fast CPU dictation with punctuation |
-| **OpenVINO Whisper** | 99 languages | Encoder-decoder (OpenVINO) | Intel NPU (Lunar Lake), CPU/GPU fallback |
-| **Deepgram** (cloud) | Multilingual | Streaming WebSocket / batch HTTPS API | Low-power computers, formatted dictation |
-| **Soniox** (cloud) | 60+ languages | Streaming/REST API | Live cloud partials |
+| **Whisper** (default) | 99 languages | Encoder-decoder (native GGUF) | General use, multilingual |
+| **Parakeet** | English / 25 EU languages | FastConformer TDT / Ultra / Nemotron streaming (GGUF) | Fast dictation and live streaming |
+| **Cohere Transcribe** | 14 languages (v1/v2) | Encoder-decoder (native GGUF) | 9-11× realtime CPU dictation with punctuation |
+| **NVIDIA Canary-1B-v2** | 25 European languages | Encoder-decoder (native GGUF) | Multilingual ASR and speech translation |
+| **Qwen3-ASR** | Multilingual | LLM-backed ASR (native GGUF) | High-accuracy multilingual dictation |
+| **Voxtral Mini** | Multilingual | Mistral speech model (native GGUF) | Multilingual and long-form speech |
+| **Kyutai STT** | English, French | Streaming speech model (native GGUF) | Low-latency dictation |
+| **Moonshine** | English, Japanese | Encoder-decoder (native GGUF under `gguf`) | Edge devices, low memory |
+| **SenseVoice** | zh, en, ja, ko, yue | CTC encoder (native GGUF under `gguf`) | Chinese, Japanese, Korean |
+| **Paraformer** | zh+en, zh+yue+en | Non-autoregressive (native GGUF under `gguf`) | Chinese-English bilingual |
+| **GigaAM v3 / v4** | Russian, English | Conformer CTC/RNNT (native GGUF under `gguf`) | Compact short-form dictation |
+| **Dolphin** | 40 languages + 22 Chinese dialects | CTC E-Branchformer (native GGUF under `gguf`) | Eastern languages |
+| **Omnilingual** | 1600+ languages | wav2vec2 CTC (native GGUF under `gguf`) | Low-resource and rare languages |
+| **Voxtype Cloud** | ~100 languages | Hosted HTTPS API | Free / Early Tester tier now, Pro and Enterprise coming soon |
+| **Deepgram / Soniox / ElevenLabs / AssemblyAI / xAI** | Multilingual | Cloud streaming / batch APIs | Optional bring-your-own-key cloud providers |
+
+Supporting audio pipelines also run natively via `voxasr`: Sortformer + ECAPA speaker diarization, GTCRN speech denoising, XLM-R punctuation restoration, and Silero VAD.
 
 To set the engine in your config:
 
 ```toml
-engine = "sensevoice"  # or: whisper, parakeet, moonshine, paraformer, dolphin, omnilingual, cohere, openvino, deepgram, soniox
+engine = "cohere"  # or: whisper, parakeet, gguf, voxtype-cloud, deepgram, soniox, elevenlabs, assemblyai, xai
 ```
 
-Deepgram ships in every binary. See [Deepgram setup and privacy notes](docs/DEEPGRAM.md).
+Curated GGUF models like Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai STT, Moonshine, SenseVoice, Paraformer, GigaAM v3/v4, Dolphin, and Omnilingual run under `engine = "gguf"` or directly via `voxtype setup model`. See [Voxtype Cloud](docs/VOXTYPE_CLOUD.md) (`voxtype cloud plans`) and [Deepgram setup](docs/DEEPGRAM.md) for hosted options.
 
 Or override on the command line:
 
 ```bash
-voxtype --engine sensevoice
+voxtype --engine cohere
 ```
 
-## GPU Acceleration
+## Hardware Acceleration
 
-Voxtype supports optional GPU acceleration for significantly faster inference. With GPU acceleration, even the `large-v3` model can achieve sub-second inference times.
+Voxtype 2.0 auto-detects hardware acceleration at runtime inside the single unified binary. No wrapper switching and no separate GPU binary variants.
 
-### Vulkan (AMD, NVIDIA, Intel)
+- **Vulkan GPU (AMD, NVIDIA, Intel):** `voxasr` loads `libvulkan` at runtime via `dlopen` on both `x86_64` and `aarch64`. Install your distro's Vulkan loader if it is not already present (`vulkan-icd-loader` on Arch, `libvulkan1` on Ubuntu/Debian, `vulkan-loader` on Fedora).
+- **CPU SIMD:** Runtime dispatch selects AVX-512, AVX2, or ARM64 NEON / `FEAT_DotProd` / `FEAT_I8MM` automatically.
+- **Snapdragon X Hexagon NPU:** Detected automatically on `aarch64` Snapdragon X laptops.
 
-Packages include a Vulkan binary. To enable GPU acceleration:
+Check what your machine selected or get a language/hardware-matched model recommendation:
 
 ```bash
-# Install Vulkan runtime (if not already installed)
-# Arch:
-sudo pacman -S vulkan-icd-loader
-
-# Ubuntu/Debian:
-sudo apt install libvulkan1
-
-# Fedora:
-sudo dnf install vulkan-loader
-
-# Enable GPU acceleration
-sudo voxtype setup gpu --enable
-
-# Check status
-voxtype setup gpu
+voxtype info accel
+voxtype info recommend --language en
 ```
-
-To switch back to CPU: `sudo voxtype setup gpu --disable`
-
-### Building from Source (CUDA, Metal, ROCm)
-
-For other GPU backends, build from source with the appropriate feature flag:
-
-**CUDA (NVIDIA)**
-```bash
-# Install CUDA toolkit first, then:
-cargo build --release --features gpu-cuda
-```
-
-**Metal (macOS/Apple Silicon)**
-```bash
-cargo build --release --features gpu-metal
-```
-
-**HIP/ROCm (AMD alternative)**
-```bash
-cargo build --release --features gpu-hipblas
-```
-
-### Intel NPU (Lunar Lake, Arrow Lake, Meteor Lake)
-
-Intel NPU acceleration uses OpenVINO GenAI with Whisper models exported in OpenVINO IR format:
-
-```bash
-# Build with OpenVINO support
-cargo build --release --features openvino-whisper
-
-# Arch Linux: install the core runtime plus the plugin/driver for your device
-sudo pacman -S openvino openvino-intel-npu-plugin intel-npu-driver        # NPU
-# sudo pacman -S openvino openvino-intel-gpu-plugin level-zero-loader intel-compute-runtime  # GPU
-# sudo pacman -S openvino                                                  # CPU
-
-# Download a model
-voxtype setup model  # Select an OpenVINO model
-
-# Configure
-cat >> ~/.config/voxtype/config.toml << 'EOF'
-engine = "openvino"
-
-[openvino]
-model = "base.en-int8"
-device = "NPU"
-EOF
-```
-
-Every device also requires `libopenvino_genai_c.so` from Intel's
-[version-matched OpenVINO GenAI C/C++ SDK archive](https://storage.openvinotoolkit.org/repositories/openvino_genai/packages/).
-The `openvino-genai` pip wheel and `openvino-genai-bin` package do not ship this
-C API library. Extract the SDK and set `openvino_dir` to its root (or add
-`runtime/lib/intel64` to `LD_LIBRARY_PATH`). The OpenVINO-enabled release binary
-loads this runtime only when `engine = "openvino"`, so other engines do not
-require any OpenVINO packages.
-
-The NPU driver requires a reboot; verify it with `ls /dev/accel/accel*`. For an
-Intel GPU, verify a render node with `ls /dev/dri/renderD*`. Set `device = "CPU"`
-for CPU-only inference, which needs no device-specific driver.
 
 ### Performance Comparison
 
@@ -546,21 +493,13 @@ sudo dnf install alsa-lib-devel
 # Ubuntu:
 sudo apt install libasound2-dev
 
-# Build (Whisper engine only)
+# Build (includes all native voxasr GGUF engines, CPU SIMD, and runtime Vulkan)
 cargo build --release
-
-# Build with ONNX engines (Parakeet, Moonshine, SenseVoice, etc.)
-cargo build --release --features parakeet,moonshine,sensevoice,paraformer,dolphin
-
-# Or just the engine you need
-cargo build --release --features parakeet
 
 # Binary is at: target/release/voxtype
 ```
 
-ONNX engines require the corresponding Cargo feature at build time. Without it, setting
-`engine = "parakeet"` in your config will fail with an error. The prebuilt release binaries
-(`-onnx-avx2`, `-onnx-cuda`, etc.) include all ONNX engines.
+A standard `cargo build --release` builds the unified 2.0 binary with all native `voxasr` GGUF engines, runtime CPU SIMD dispatch, and `dlopen` Vulkan support. No ONNX Runtime or separate worker build is needed.
 
 ## AppImage
 
@@ -683,17 +622,12 @@ flowchart LR
     end
     subgraph Transcription
         Audio --> Engine{Engine?}
-        Engine -->|whisper| WhisperBackend{Backend?}
-        Engine -->|onnx| ONNX["ONNX Engine<br/>(Parakeet, Moonshine,<br/>SenseVoice, Paraformer,<br/>Dolphin, Omnilingual)"]
-        WhisperBackend -->|local| Whisper["Whisper<br/>(whisper-rs)"]
-        WhisperBackend -->|cli| CLI["whisper-cli<br/>(subprocess)"]
-        WhisperBackend -->|remote| Remote["Remote Server<br/>(HTTP API)"]
+        Engine -->|local| VoxASR["voxasr Native GGUF<br/>(Whisper, Parakeet, Cohere,<br/>Canary-1B-v2, Qwen3-ASR,<br/>Voxtral Mini, Kyutai, ...)"]
+        Engine -->|cloud| Cloud["Cloud / Remote<br/>(Voxtype Cloud, Deepgram,<br/>Soniox, ElevenLabs, xAI,<br/>Remote Whisper)"]
     end
     subgraph Output
-        Whisper --> PostProcess["Post-Process<br/>(optional)"]
-        CLI --> PostProcess
-        Remote --> PostProcess
-        ONNX --> PostProcess
+        VoxASR --> PostProcess["Post-Process<br/>(optional)"]
+        Cloud --> PostProcess
         PostProcess --> PreHook["Pre-Output Hook"]
         PreHook --> TextOutput["Output<br/>(wtype/dotool/ydotool)"]
         TextOutput --> PostHook["Post-Output Hook"]
@@ -702,9 +636,7 @@ flowchart LR
     end
 ```
 
-**Multiple transcription engines.** Voxtype supports 7 transcription engines across two runtime backends:
-- **Whisper** (default): OpenAI's Whisper model via whisper.cpp. Supports local in-process, CLI subprocess, and remote HTTP backends. 99 languages.
-- **ONNX engines** (via ONNX Runtime): Parakeet (English), Moonshine (English), SenseVoice (zh/en/ja/ko/yue), Paraformer (zh+en bilingual), Dolphin (40 languages + Chinese dialects, no English), Omnilingual (1600+ languages). Switch engines with `voxtype setup onnx`.
+**Unified `voxasr` runtime.** Voxtype 2.0 runs every local speech engine in-process through `voxasr` on native GGUF weights: Whisper, Parakeet (TDT, Ultra, Nemotron streaming), Cohere v1/v2, Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai STT, Paraformer, Moonshine, SenseVoice, GigaAM v3/v4, Omnilingual, and Dolphin, plus Sortformer + ECAPA diarization, GTCRN denoising, XLM-R punctuation, and Silero VAD. CPU SIMD, `dlopen` Vulkan GPU, and Snapdragon X Hexagon NPU are detected automatically at startup.
 
 **Why compositor keybindings?** Wayland compositors like Hyprland, Sway, and River support key-release events, enabling push-to-talk without special permissions. Voxtype's `record start/stop` commands integrate directly with your compositor's keybinding system.
 
@@ -726,27 +658,149 @@ We want to hear from you! Voxtype is a young project and your feedback helps mak
 ## Contributors
 
 - [Peter Jackson](https://github.com/peteonrails) - Creator and maintainer
-- [jvantillo](https://github.com/jvantillo) - GPU acceleration patch, whisper-rs 0.15.1 compatibility
-- [materemias](https://github.com/materemias) - Paste output mode, on-demand model loading, single-instance safeguard, meeting mode post-processing, PKGBUILD fix
-- [Dan Heuckeroth](https://github.com/danheuck) - NixOS Home Manager module design
-- [Kevin Miller](https://github.com/digunix) - NixOS module enhancements, ROCm support
-- [reisset](https://github.com/reisset) - Testing and feedback on post-processing feature
-- [Goodroot](https://github.com/goodroot) - Testing, feedback, and documentation updates
-- [robzolkos](https://github.com/robzolkos) - Auto-submit feature for AI agent workflows
-- [konnsim](https://github.com/konnsim) - Modifier key interference bug report
-- [IgorWarzocha](https://github.com/IgorWarzocha) - Hyprland submap solution for modifier key fix
-- [Zubair](https://github.com/mzubair481) - dotool output driver with keyboard layout support
-- [ayoahha](https://github.com/ayoahha) - CLI backend for whisper-cli subprocess transcription
-- [Loki Coyote](https://github.com/lokkju) - eitype output driver for KDE/GNOME support, media keys and numeric keycode hotkey support
-- [Christopher Albert](https://github.com/krystophny) - macOS port foundation, CoreAudio capture, CGEvent output, Homebrew packaging
+- [Carmine Paolino](https://github.com/crmne) - Health diagnostics (`voxtype doctor`), D-Bus and failure notifications, GTK4 and native OSD rendering fixes, auto terminal paste keys, `voxtype-git` packaging, MPRIS timing, and CI lints
+- [Máté Rémiás](https://github.com/materemias) - Soniox cloud streaming STT backend, paste output mode, on-demand model loading, single-instance safeguard, meeting mode post-processing and diarization, dotoolc routing, hotkey profile modifiers, and PKGBUILD fixes
+- [Sami Jawhar](https://github.com/sjawhar) - Deepgram realtime WebSocket streaming, eager input processing wiring, streaming commit and silence recovery fixes, vocabulary correction, and Omarchy panel fixes
+- [Jacob Mink](https://github.com/jacob-vincent-mink) - OpenVINO Whisper support for Intel NPU/GPU/CPU, resident Vulkan Cohere GGUF transcription, quiet-boundary audio splitting, and curated GGUF model downloads
+- [Christopher Albert](https://github.com/krystophny) - macOS port foundation, CoreAudio capture, CGEvent output, app bundle setup with Login Items autostart, kqueue menubar watching, Fn/Globe hotkey support, XDG path handling, and Homebrew packaging
+- [OldJobobo](https://github.com/OldJobobo) - Quickshell OSD theming and style system, Omarchy theme state path support, configurable media ducking, degenerate Whisper transcript retry; co-owns `quickshell/`
+- [Jonathan Davies](https://github.com/jpds) - Cohere fbank CMVN and remote path fixes, `CACHEDIR.TAG` support for models directory, CI clippy enforcement, and compiler warning cleanup
+- [Hugo Sales](https://github.com/someonewithpc) - Whisper decoder loop retry and state reuse optimizations, double-tap hotkey latch, queued push-to-talk dictation, chord cancellation, and evdev `poll()` wait
+- [Manash Pratim Bhuyan](https://github.com/KitsuneKode) - Buffered and final-pass streaming output, live streaming preview file, Parakeet pause trimming and thread idle fix, media ducking stream recovery, and `notify-send` timeout
+- [André Silva](https://github.com/andresilva) - Nix flake ONNX Runtime, MIGraphX, and OSD packaging, Parakeet non-on-demand loading fix, and GTK4 OSD startup visibility fix
+- [tslove923](https://github.com/tslove923) - Sliding-window streaming architecture and experimental revision mode, OpenVINO streaming integration, and OpenVINO device fallback
+- [jvantillo](https://github.com/jvantillo) - GPU acceleration patch, whisper-rs 0.15.1 compatibility, and Arch PKGBUILD build dependency fixes
+- [graysky](https://github.com/graysky2) - Flash attention config wiring, quiet-mode systemd service, and xfce4-terminal TUI support
+- [benj9000](https://github.com/benj9000) - Parakeet model documentation, v3 model references, and dead link fixes
+- [mturilin](https://github.com/protobobr) - Daemon idle CPU and wake-up optimizations across evdev, file triggers, PipeWire meeting detection, and tray history
+- [Loki Coyote](https://github.com/lokkju) - eitype output driver for KDE/GNOME libei support, media keys, and numeric keycode hotkey support
+- [Zeus-Deus](https://github.com/Zeus-Deus) - Evdev stale file descriptor CPU spin fix, dropped event recovery, and hotkey regression tests
+- [Sebastian Jug](https://github.com/sjug) - Meeting audio capture, mic device honoring, buffer flushing on stop, configurable VAD threshold, and simple diarizer segment boundaries
+- [Matthias Breddin](https://github.com/lunetics) - IBus non-ASCII reordering troubleshooting, Rust 1.98 clippy fix, media ducking fade, and cubic-scale ducking volume correction
+- [Casey Link](https://github.com/Ramblurr) - ElevenLabs Scribe batch and realtime streaming engine with provisional text revision and documentation
+- [iacore](https://github.com/iacore) - xdotool output driver, on-demand model release on unused cycles, and paste-mode clipboard fallback
+- [M0tionl3ss](https://github.com/M0tionl3ss) - Per-user macOS runtime directory, menubar lock ordering, and background-session hotkey suppression
+- [Yusuke Hayashi](https://github.com/yhay81) - KDE Wayland `kwtype` output driver and eager processing engine-selection fix
+- [Goodroot](https://github.com/goodroot) - Testing, feedback, and hyprwhspr comparison documentation updates
+- [Andrew Denta](https://github.com/adenta) - Deepgram batch transcription, realtime WebSocket streaming, and Wayland paste clipboard preservation
+- [deaiafdeling](https://github.com/deaiafdeling) - Return focus to start window (`return_to_start_window`) feature and empty-transcription focus restore fix
+- [Adam Buchweitz](https://github.com/adambuchweitz) - Dictation WPM stats (`voxtype stats`), Quickshell OSD `card_scale` setting, and `shift_enter_newlines` in ydotool
+- [Alexander Bosu-Kellett](https://github.com/lypanov) - Context window optimization for short recordings and v0.5.0 multi-model/Parakeet contributions
+- [Florian R. Hölzlwimmer](https://github.com/Hoeze) - KDE notification stacking fix and persistent recording banner
+- [Erik](https://github.com/erik-balfe) - xAI Grok STT engine, API key handling, and documentation
+- [Paladin-Tier-2](https://github.com/Paladin-Tier-2) - Silent chunk filtering and silence threshold tuning for long Cohere recordings
+- [robzolkos](https://github.com/robzolkos) - Auto-submit feature (`auto_submit`) for AI agent workflows and documentation
+- [musingfox](https://github.com/musingfox) - Remote transcription path override, `remote_send_auto_language`, and remote CLI/env option exposure
+- [Phuoc Thinh Vu](https://github.com/kakapt) - Declarative Parakeet model management in Nix/Home Manager module and Nix flake CUDA consumer build fix
+- [Reverb](https://github.com/reverb256) - Fix one-shot command exit abort with CUDA static destructors
+- [Matteo Nizard](https://github.com/matleniz) - French subtitle-credit hallucination filter, streaming audio drop fix, and silence auto-stop timing fix
+- [jared](https://github.com/dayofdoom) - macOS F13-F20, PrintScreen, ScrollLock, and Pause hotkey support and CGEvent Fn modifier flag fix
+- [Jonathan Gotti](https://github.com/malko) - Installation documentation updates and `~/.local/bin` creation step
+- [Nutchanon Ninyawee](https://github.com/ninyawee) - wtype paste `logo` key mapping, opt-in Hyprland paste driver, and Soniox variant mismatch fix
+- [Kevin Miller](https://github.com/digunix) - NixOS module enhancements, ROCm support, and Cargo.toml package derivation in `flake.nix`
+- [Ulises Britos](https://github.com/repparw) - Enable Cohere in Nix ONNX packages and GPU driver wait before ggml backend selection
+- [Jan Lemata](https://github.com/DuskyElf) - Multi-GPU `gpu_device` selection and `LIBCLANG_PATH` for Nix devshell
+- [Charlie Lockyer](https://github.com/charlielockyer-rice) - Quickshell OSD frame-clock ticking and bounded off-loop paste clipboard restore
+- [Jiří Němec](https://github.com/jiri-one) - Ignore overlapping `record start` during output and bounded paste clipboard restore
+- [TechLuddite](https://github.com/TechLuddite) - Luddite OSD style package and GGUF worker stdin EOF shutdown fix
+- [Spencer Bull](https://github.com/spencerbull) - OpenVINO model discovery on Hugging Face and runtime directory library loading
+- [Franklinyung](https://github.com/Franklinyung) - Simplified Chinese README and troubleshooting docs for conda-linked binaries failing to start audio
 - [Umesh](https://github.com/radiorambo) - Documentation website
-- [Sami Jawhar](https://github.com/sjawhar) - Eager input processing wiring
-- [KaiStarkk](https://github.com/KaiStarkk) - Post-process trim and fallback_on_empty options
-- [graysky](https://github.com/graysky2) - Flash attention config fix
+- [phdd](https://github.com/phdd) - GTK4 meetings window copy transcript, audio drag-and-drop, rename, and delete actions
+- [reisset](https://github.com/reisset) - Testing and feedback on post-processing feature
+- [Alex Czar](https://github.com/AlexCzar) - Per-language XKB keyboard layout variants for dotool
+- [Michael Siebert](https://github.com/siebertm) - Smart auto-submit feature
+- [Giuseppe Rota](https://github.com/grota) - Clipboard restoration after paste output
+- [Zubair](https://github.com/mzubair481) - dotool output driver with keyboard layout support
+- [murdawkmedia](https://github.com/murdawkmedia) - Preserve spoken punctuation words in number formatting and ordinary-speech phrases in text processing
+- [Antonio Zugaldia](https://github.com/zugaldia) - Speed of Sound comparison page entry
+- [Ryan Ronnander](https://github.com/ryan-ronnander) - PRINTSCREEN/SYSRQ hotkey names and hotkey release handling when modifiers release first
+- [LucasFrendorf](https://github.com/LucasFrendorf) - Audio feedback cue draining and per-sound output stream lifecycle
+- [Jacopo Luca Maria Latrofa](https://github.com/fralapo) - Hook/post-processing shell exit handling and OpenVINO auto language detection
+- [Jay Popat](https://github.com/jaypopat) - Website and INSTALL.md download version updates with CI guard
+- [Julian Kaiser](https://github.com/Julian194) - Compositor submap first-character drop fix and configurable `wtype_delay_ms`
+- [Ángel Cervera Claudio](https://github.com/angelcervera) - Preserve config symlinks when saving configuration changes
+- [Rinor Maloku](https://github.com/rinormaloku) - Parakeet v2 English-only TDT model definitions
+- [Kaibuchi Soma](https://github.com/Raptor-zip) - keyd modifier merging and Ctrl workaround documentation
+- [Semen Kamoza](https://github.com/hulakdar) - OpenVINO on-demand pipeline build during recording and auto language detection
+- [Joakim Repomaa](https://github.com/repomaa) - Home Manager module default settings merge
+- [Barrett Ruth](https://github.com/barrettruth) - Record subcommand spacing in CLI help text
+- [Ramon Dantas](https://github.com/ekisu) - Add dotool to Nix runtime dependencies
+- [erodriguezh](https://github.com/erodriguezh) - Fix deprecated Homebrew macOS dependency syntax
+- [Hamir](https://github.com/hirehamir) - Fix NodeJS 20 deprecation warning in Nix CI workflow
+- [Jordan Brough](https://github.com/jtbrough) - Fix installation command in documentation
+- [IgorWarzocha](https://github.com/IgorWarzocha) - Hyprland submap solution for modifier key interference fix
+- [konnsim](https://github.com/konnsim) - Modifier key interference bug report
+- [Daniel Ince](https://github.com/dan-ince-aai) - AssemblyAI Dictation engine
+- [Michal Przadka](https://github.com/przadka) - AssemblyAI Dictation engine
+- [Chmouel Boudjnah](https://github.com/chmouel) - File output mode with configuration support
+- [Jorge Mora Giménez](https://github.com/llyorshch) - Guard against enabling Vulkan GPU builds on unsupported hardware
+- [Dan Heuckeroth](https://github.com/danheuck) - NixOS Home Manager module design
+- [qubiqx](https://github.com/qubiqx) - Local model fallback when remote transcription server is unreachable
+- [Vilem Jelen](https://github.com/jelenv) - Keep local and cloud transcription setups ready in the daemon
+- [Simon Sun](https://github.com/simonsysun) - Buffered streaming output (`streaming_buffer_output`)
+- [agata](https://github.com/agata) - Opt-in Hyprland paste driver bypassing wtype's keymap
+- [ayoahha](https://github.com/ayoahha) - CLI backend for whisper-cli subprocess transcription
+- [rdbell](https://github.com/rdbell) - Optional pure-Rust Ogg Opus uploads for remote transcription
+- [Emanuel André Medina Araujo](https://github.com/EmanuelMedinaAraujo) - Route `--language` and `VOXTYPE_LANGUAGE` to the active engine
+- [nick-tgcs](https://github.com/nick-tgcs) - Native system tray implementation
+- [rneilson](https://github.com/rneilson) - Window long audio for Parakeet instead of dropping transcription
+- [Kohányi Róbert](https://github.com/kohanyirobert) - Soniox WebSocket handshake auth and `[soniox] region` support
+- [Mark R](https://github.com/picombinator) - Soniox WebSocket handshake auth and `[soniox] region` support
+- [Mark](https://github.com/mdsilvers) - Preserve recording profile across every stage of dictation
+- [software-atelier](https://github.com/software-atelier) - Reuse trailing `/v1` in remote Whisper base URLs
+- [ironbract](https://github.com/ironbract) - Constrain C++ baseline build target to x86-64-v2
+- [tleish](https://github.com/tleish) - Route macOS menu bar settings through validating config writer
+- [W4HO](https://github.com/W4HO-ham) - Stop idle wake-ups in hidden GTK4 OSD
+- [strafedog](https://github.com/strafedog) - Hidden GTK4 OSD idle wake-up fix
+- [Jan van Winsen](https://github.com/janarendvw) - Fix TUI freeze when opening the Audio section
+- [maherr](https://github.com/maherr) - Bound Cohere audio to the model's declared clip window
+- [LuxoreLLC](https://github.com/LuxoreLLC) - Stop theme follower when supervised Quickshell exits
+- [thiscris](https://github.com/thiscris) - Allow mouse buttons as hotkeys
+- [robertvbs](https://github.com/robertvbs) - Prevent filler filtering from removing non-English words
+- [amanmprojects](https://github.com/amanmprojects) - Route `setup model --set` by active engine
+- [kaizenagentdev](https://github.com/kaizenagentdev) - Release hotkey when input devices change mid-press
+- [sarankumar1325](https://github.com/sarankumar1325) - Prefer CUDA over MIGraphX for Parakeet on NVIDIA + AMD iGPU hosts
+- [Rafael Mejia](https://github.com/R-A-M) - Add `reasoning_effort` option for OpenAI post-processing backend
+- [juddey](https://github.com/juddey) - Report the active output driver chain in `voxtype setup`
+- [poommmes-del](https://github.com/poommmes-del) - Preserve configured remote Whisper model
+- [Haltarys](https://github.com/Haltarys) - Type multiline transcriptions through dotool
+- [KaiStarkk](https://github.com/KaiStarkk) - Post-process `trim` and `fallback_on_empty` options
+- [Ben Ashby](https://github.com/benashby) - Allow sliding-window streaming anchor to skip a reworded word
+- [Paolo Antinori](https://github.com/paoloantinori) - Feedback cue serialization and stream draining
+- [vonwerderc](https://github.com/vonwerderc) - Feedback cue serialization and stream draining
+- [Felipe Neves Ricardo](https://github.com/felipe-NR) - Whisper state-sharing performance analysis
+- [Osman Büyükçerçi](https://github.com/buyukcerci) - Parse comma-separated `whisper.language` values in `config.toml`
+- [godigi](https://github.com/godigi) - Pace ydotool output on KDE to prevent stuck modifiers
+- [Vaspyyy](https://github.com/Vaspyyy) - Pace zero-delay eitype output on KDE
+- [Liam Woodleigh-Hardinge](https://github.com/liamwh) - Paste-mode clipboard fallback diagnosis and fix
+- [Gericault](https://github.com/Gericault) - Wait for encoder close before measuring recovered meeting audio
+- [Stephan Schuster](https://github.com/stephanschuster) - Stop stacking status notifications
+- [grigio](https://github.com/grigio) - OpenVINO auto language detection
+- [Derek Zeng](https://github.com/derekszen) - Skip modifier guard for clipboard-only output
+- [Ivo Kosir](https://github.com/ivokosir) - Skip modifier guard for clipboard-only output
+- [Peder Bergan](https://github.com/pederbe) - Per-sound audio feedback output stream
+- [Thomas Kim Pham](https://github.com/thpham) - Per-sound audio feedback output stream
+- [Masaki Komagata](https://github.com/komagata) - Soniox engine variant mismatch fix
+- [Vladyslav](https://github.com/Vladkarok) - Move RC package upgrade hand-off file out of `/tmp`
+- [Syed Fazil Basheer](https://github.com/fazzledev) - Fix status command model and backend reporting for ONNX engines
+- [KuljeetSinghXDA](https://github.com/KuljeetSinghXDA) - Handle key repeat on wake from wireless RF sleep in evdev listener
+- [Per](https://github.com/worldsayshi) - Add build dependencies to README Quick Start
+- [Maddison Cohodas](https://github.com/b0o) - Use cached CUDA package set for ONNX Runtime in `flake.nix`
+- [sndsh404](https://github.com/sndsh404) - Preserve `$` characters in word replacement values
+- [Eric Fadeyev](https://github.com/arqitect) - Refactor empty-result handling in eager recordings
+- [Adam Hassan](https://github.com/Adamkadaban) - Pass `--` end-of-options separator to eitype
+- [newblacc](https://github.com/newblacc) - Stop macOS audio input stream before dropping it
+- [Matt Van Horn](https://github.com/mvanhorn) - Disable Quickshell hot reload to prevent breakage on package upgrades
+- [Toizi](https://github.com/Toizi) - Default `state_file` to `auto` and link default config in README
+- [tredondo](https://github.com/tredondo) - Document `--features parakeet` for building from source
+- [Ivan Čiš](https://github.com/ivancis1) - Keep macOS menu bar app out of the Dock
+- [Mees-Molenaar](https://github.com/Mees-Molenaar) - Consume stale cancel triggers at recording start
+- [perfektnacht](https://github.com/perfektnacht) - Consume stale cancel triggers at recording start
+- [Tim Richardson](https://github.com/timrichardson) - Declare GTK4 OSD runtime libraries in `.deb` and `.rpm` packages
+- [Kirill Zaborsky](https://github.com/qrilka) - Remove obsolete CLI flag
+- [SmallV](https://github.com/smallv-aaron) - Use `stdenv.hostPlatform.isDarwin` in `flake.nix`
 - [deaiafdeling](https://github.com/deaiafdeling) - `voxtype learn` to teach text replacements from an edited dictation
-- [OldJobobo](https://github.com/OldJobobo) - Quickshell OSD theming, Omarchy theme state path support, configurable media ducking, degenerate Whisper transcript retry; co-owns `quickshell/`
-- [Matthias Breddin](https://github.com/lunetics) - IBus non-ASCII reordering troubleshooting, Rust 1.98 clippy fix, media ducking fade, cubic-scale ducking volume correction
-- [Franklinyung](https://github.com/Franklinyung) - Simplified Chinese README, troubleshooting docs for conda-linked binaries that fail to start audio
 
 ## License
 

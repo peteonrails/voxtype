@@ -226,8 +226,8 @@ pub fn authorize_url(
     )
 }
 
-fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
+fn agent_for(url: &str) -> ureq::Agent {
+    crate::http::agent_builder_for_url(url)
         .timeout(Duration::from_secs(30))
         .build()
 }
@@ -257,8 +257,9 @@ fn register(endpoints: &Endpoints, ports: &[u16]) -> Result<String, ConnectError
         client_id: String,
     }
     let uris: Vec<String> = ports.iter().map(|&p| redirect_uri(p)).collect();
-    let reply = agent()
-        .post(&format!("{}/oauth/register", endpoints.api))
+    let register_url = format!("{}/oauth/register", endpoints.api);
+    let reply = agent_for(&register_url)
+        .post(&register_url)
         .send_json(serde_json::json!({
             "client_name": "Voxtype",
             "client_uri": "https://voxtype.io",
@@ -391,8 +392,9 @@ fn exchange(
         expires_in: Option<i64>,
         scope: Option<String>,
     }
-    let reply: Reply = agent()
-        .post(&format!("{}/oauth/access_token", endpoints.api))
+    let token_url = format!("{}/oauth/access_token", endpoints.api);
+    let reply: Reply = agent_for(&token_url)
+        .post(&token_url)
         .send_form(&[
             ("grant_type", "authorization_code"),
             ("client_id", client_id),

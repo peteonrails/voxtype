@@ -76,7 +76,8 @@ fn every_page_loads_from_an_old_config() {
     let (_dir, _path) = config_file(&format!("{OLD_CONFIG}{USER_ADDITIONS}"));
     let app = app_with_every_page_open(false);
     for section in Section::ALL {
-        if *section == Section::Build {
+        if *section == Section::Health {
+            assert!(app.health.is_some(), "Health didn't load");
             continue;
         }
         let rows = app.section_rows(*section);
@@ -109,27 +110,26 @@ fn every_keyed_row_is_a_schema_key_under_its_schema_label() {
     for section in Section::ALL {
         check(&app, *section);
     }
-    // The Engine page shows one engine's rows at a time.
+    // The Engine page shows one active 2.0 engine's rows at a time.
     for engine in [
         "whisper",
         "parakeet",
-        "moonshine",
-        "sensevoice",
-        "paraformer",
-        "dolphin",
-        "omnilingual",
         "cohere",
         "gguf",
-        "openvino",
+        "deepgram",
+        "xai",
+        "assemblyai",
+        "elevenlabs",
     ] {
         app.engine.as_mut().unwrap().engine = engine.to_string();
         check(&app, Section::Engine);
     }
-    assert!(seen > 150, "only {seen} keyed rows");
+    assert!(seen > 140, "only {seen} keyed rows");
 }
 
 /// Hand-built pages key every setting row, so Basics and the schema can
-/// find them. Only problem rows, replacements and headings go without.
+/// find them. Only problem rows, interactive actions, UI-only info/filter
+/// rows, replacements and headings go without.
 #[test]
 fn hand_built_pages_key_every_setting_row() {
     let (_dir, _path) = config_file(USER_ADDITIONS);
@@ -147,7 +147,7 @@ fn hand_built_pages_key_every_setting_row() {
     ] {
         for row in app.section_rows(section).unwrap() {
             assert!(
-                row.key.is_some() || row.heading,
+                row.key.is_some() || row.heading || row.is_action || row.ui_only,
                 "{} on {} has no config key",
                 row.label,
                 section.label()
@@ -413,8 +413,7 @@ architecture = "parakeet"
 gguf_backend = "vulkan"
 "#;
 
-/// The app as a voxtype built with the GGUF client sees `GGUF_CONFIG`, or
-/// one without it when `gguf` is false.
+/// The app as a voxtype 2.0 single binary sees `GGUF_CONFIG`.
 fn gguf_app(gguf: bool) -> App {
     let mut app = App::new(true);
     let mut inventory = app.inventory.clone();
@@ -422,8 +421,6 @@ fn gguf_app(gguf: bool) -> App {
     if gguf {
         inventory.compiled_features.push("gguf");
     }
-    let config: Config = toml::from_str(GGUF_CONFIG).unwrap();
-    app.variant_mismatch = crate::setup::variant_check::detect_mismatch(&config, &inventory);
     app.engine
         .as_mut()
         .unwrap()
@@ -440,19 +437,15 @@ fn basics_rows(app: &App) -> Vec<(String, String, bool)> {
         .collect()
 }
 
-/// Basics names the GGUF engine and its model, and a build that runs GGUF
-/// shows no problem row at all.
+/// Basics names the VoxASR local backend and active GGUF model, and a
+/// healthy 2.0 setup shows no problem row at all.
 #[test]
 fn basics_shows_a_gguf_setup_as_it_is() {
     let (_dir, _path) = config_file(GGUF_CONFIG);
     let app = gguf_app(true);
     let rows = basics_rows(&app);
     assert_eq!(rows[0].0, "Dictation");
-    assert!(
-        rows[0].1.contains("Local (Gguf)") || rows[0].1.contains("Local (GGUF)"),
-        "{}",
-        rows[0].1
-    );
+    assert!(rows[0].1.contains("Local (VoxASR)"), "{}", rows[0].1);
     assert_eq!(rows[1].0, "Model");
     assert_eq!(rows[1].1, "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf");
     assert_eq!(
@@ -467,19 +460,120 @@ fn basics_shows_a_gguf_setup_as_it_is() {
     assert!(!text.contains('!'), "{text}");
 }
 
-/// Only a voxtype that really lacks the GGUF client gets the Build row,
-/// and it names GGUF, not another engine.
+/// Basics surfaces R2 leftover 1.x artifacts and R3 1.x model migrations cleanly
+/// without any 1.x FixBuild / variant-switch rows.
 #[test]
-fn basics_flags_gguf_only_on_a_build_without_it() {
-    let (_dir, _path) = config_file(GGUF_CONFIG);
-    let app = gguf_app(false);
+fn basics_surfaces_legacy_1x_artifacts_and_model_migration() {
+    let legacy_cfg = "engine = \"moonshine\"\n[moonshine]\nmodel = \"base\"\n";
+    let (_dir, _path) = config_file(legacy_cfg);
+    let mut app = App::new(false);
+    app.legacy_report = crate::setup::legacy_cleanup::LegacyReport {
+        artifacts: vec![crate::setup::legacy_cleanup::LegacyArtifact {
+            kind: crate::setup::legacy_cleanup::ArtifactKind::LegacyBinary,
+            path: std::path::PathBuf::from("/usr/lib/voxtype/voxtype-avx2"),
+            detail: "Stale 1.x binary/script: /usr/lib/voxtype/voxtype-avx2".into(),
+            writable_by_user: false,
+            safe_auto_fix: false,
+            remediation_command: "sudo rm -f /usr/lib/voxtype/voxtype-avx2".into(),
+            owned_by_package: None,
+        }],
+    };
     let rows = basics_rows(&app);
-    let build = rows.iter().find(|(label, _, _)| label == "Build");
-    assert_eq!(
-        build.map(|(_, value, attention)| (value.as_str(), *attention)),
-        Some(("Can't run GGUF", true)),
+    assert!(
+        rows.iter()
+            .any(|(label, _, attention)| label == "1.x cleanup" && *attention),
         "{rows:?}"
     );
+    assert!(
+        rows.iter()
+            .any(|(label, _, attention)| label == "Model migration" && *attention),
+        "{rows:?}"
+    );
+    assert!(!rows.iter().any(|(label, _, _)| label == "Build"));
+}
+
+/// Guided Voice Calibration and Health Advisor are reachable from Audio, Health,
+/// and Build pages.
+#[test]
+fn calibration_and_health_navigation_work() {
+    let (_dir, _path) = config_file(GGUF_CONFIG);
+    let mut app = app_with_every_page_open(false);
+
+    // Audio page exposes Voice calibration action row and 'c' shortcut
+    app.jump_to_section(Section::Audio);
+    let audio_rows = app.section_rows(Section::Audio).unwrap();
+    let cal_idx = audio_rows
+        .iter()
+        .position(|r| r.label == "Voice calibration" && r.is_action)
+        .expect("Voice calibration row missing on Audio");
+    while !app.audio.as_ref().unwrap().on_calibrate {
+        super::handle_key(&mut app, key(KeyCode::Down));
+    }
+    assert_eq!(cal_idx, audio_rows.len() - 1);
+    assert_eq!(
+        super::handle_key(&mut app, key(KeyCode::Enter)),
+        super::app::Action::RunCalibrate
+    );
+    assert_eq!(
+        super::handle_key(&mut app, key(KeyCode::Char('c'))),
+        super::app::Action::RunCalibrate
+    );
+
+    // Health page supports 'c' for Guided Voice Calibration
+    app.jump_to_section(Section::Health);
+    assert_eq!(
+        super::handle_key(&mut app, key(KeyCode::Char('c'))),
+        super::app::Action::RunCalibrate
+    );
+
+    // Build page Config advisor row jumps to Health
+    app.jump_to_section(Section::Build);
+    let advisor_idx = super::build::Row::ALL
+        .iter()
+        .position(|r| *r == super::build::Row::HealthAdvisor)
+        .unwrap();
+    app.build_cursor = advisor_idx;
+    assert_eq!(
+        super::handle_key(&mut app, key(KeyCode::Enter)),
+        super::app::Action::None
+    );
+    assert_eq!(app.current_section, Section::Health);
+}
+
+/// Regression guard: TUI source modules contain no stale 1.x worker, OpenVINO,
+/// ONNX flake, or variant-switching copy.
+#[test]
+fn tui_sources_have_no_stale_1x_copy() {
+    let tui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tui");
+    let forbidden = [
+        "voxtype-gguf-worker",
+        "programs.voxtype.package",
+        "See the Build page",
+        "--features parakeet",
+        "setup variant",
+        "openvino-intel-npu-plugin",
+        "SwitchToVariant",
+        "FixBuild",
+    ];
+    for entry in std::fs::read_dir(&tui_dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+            continue;
+        }
+        // screen_tests.rs itself names the forbidden literals in this test.
+        if path.file_name().and_then(|s| s.to_str()) == Some("screen_tests.rs") {
+            continue;
+        }
+        let content = std::fs::read_to_string(&path).unwrap();
+        for needle in forbidden {
+            assert!(
+                !content.contains(needle),
+                "{} still contains stale 1.x reference {:?}",
+                path.display(),
+                needle
+            );
+        }
+    }
 }
 
 /// Writes an 80x24 capture of Basics on `GGUF_CONFIG` to

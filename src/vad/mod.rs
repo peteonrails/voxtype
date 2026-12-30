@@ -14,6 +14,7 @@ use crate::config::{Config, TranscriptionEngine, VadBackend};
 use crate::error::VadError;
 use std::path::{Path, PathBuf};
 
+pub(crate) use energy::last_speech_end_with_tail_guard;
 pub use energy::EnergyVad;
 pub use whisper_vad::WhisperVad;
 

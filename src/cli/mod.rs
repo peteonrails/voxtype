@@ -5,9 +5,11 @@
 // under `src/cli/`; this module re-exports them so external code can
 // continue to import `crate::cli::Cli` etc. unchanged.
 
+mod advise;
 mod cloud;
 mod commands;
 mod config;
+mod dictate;
 mod history;
 mod info;
 mod keys;
@@ -17,9 +19,11 @@ mod record;
 mod root;
 mod setup;
 
+pub use advise::AdviseAction;
 pub use cloud::{CloudAction, CLOUD_AFTER_HELP};
 pub use commands::Commands;
 pub use config::ConfigAction;
+pub use dictate::{DictateAction, DictateOutputMode, DictateStartArgs, DICTATE_AFTER_HELP};
 pub use history::{HistoryAction, HISTORY_AFTER_HELP};
 pub use info::InfoAction;
 pub use keys::KeysAction;

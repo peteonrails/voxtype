@@ -1,8 +1,8 @@
 cask "voxtype" do
-  version "0.6.0-rc1"
-  sha256 "791963b523e84c3569cae2e64fae02bb782e9ce1bf0f244b8f45a8149ad80dd8"
+  version "2.0.0"
+  sha256 "22cd4f067b90e1a8e88fc41c04d28a6bf4501fc8e2dbbe0eefa658a0f6685a22"
 
-  url "file:///Users/pete/workspace/voxtype/releases/0.6.0-rc1/Voxtype-0.6.0-rc1-macos-arm64.dmg"
+  url "https://github.com/peteonrails/voxtype/releases/download/v#{version}/voxtype-#{version}-macos-universal.dmg"
   name "Voxtype"
   desc "Push-to-talk voice-to-text for macOS"
   homepage "https://voxtype.io"
@@ -19,10 +19,11 @@ cask "voxtype" do
   binary "#{appdir}/Voxtype.app/Contents/MacOS/voxtype-bin", target: "voxtype"
 
   uninstall launchctl: "io.voxtype.daemon",
-            quit:      "io.voxtype.app",
+            quit:      "io.voxtype.daemon",
             delete:    "~/Library/LaunchAgents/io.voxtype.daemon.plist"
 
   zap trash: [
+    "~/.config/voxtype",
     "~/Library/Application Support/voxtype",
     "~/Library/LaunchAgents/io.voxtype.daemon.plist",
     "~/Library/Logs/voxtype",
@@ -45,7 +46,9 @@ cask "voxtype" do
     Once permissions are granted and a model or cloud engine is set up,
     hold Right Option to record.
 
-    If prompted "Voxtype was blocked", go to:
-      System Settings > Privacy & Security > click "Open Anyway"
+    Because the DMG is ad-hoc signed and not yet notarized, if macOS reports
+    that Voxtype is blocked or damaged, clear the quarantine attribute:
+      xattr -dr com.apple.quarantine /Applications/Voxtype.app
+    or open System Settings > Privacy & Security > "Open Anyway".
   EOS
 end

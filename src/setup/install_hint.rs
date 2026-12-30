@@ -46,12 +46,6 @@ pub fn running_from_nix() -> bool {
     is_nix_store_path(&exe.canonicalize().unwrap_or(exe))
 }
 
-/// What voxtype's macOS release can transcribe with. The macOS workflow
-/// builds with `gpu-metal,native-engine`, so Whisper, Parakeet and the cloud
-/// engines are in it, and there is no variant to switch to (#632).
-pub const MACOS_ENGINES: &str = "The macOS build includes Whisper, Parakeet, and the cloud \
-     engines; the other local engines are Linux-only for now";
-
 /// What the fix has to provide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Need {
@@ -83,10 +77,6 @@ pub enum Hint {
         package: Option<&'static str>,
         feature: Option<&'static str>,
     },
-
-    /// voxtype's macOS release, which has neither the engine nor a variant
-    /// that does.
-    MacosLinuxOnly,
 }
 
 impl fmt::Display for Hint {
@@ -143,8 +133,6 @@ impl fmt::Display for Hint {
                 package: None,
                 feature: None,
             } => write!(f, "build voxtype from source"),
-
-            Hint::MacosLinuxOnly => write!(f, "run voxtype on Linux. {MACOS_ENGINES}"),
         }
     }
 }
@@ -281,21 +269,9 @@ pub fn nix_package_for_feature(feature: &'static str) -> Option<&'static str> {
     nix_package(Need::Feature(feature))
 }
 
-/// The flake package this binary was built as, read from its features.
+/// The flake package this binary was built as.
 pub fn running_nix_package() -> &'static str {
-    if cfg!(feature = "parakeet-cuda") {
-        "onnx-cuda"
-    } else if cfg!(feature = "parakeet-migraphx") {
-        "onnx-migraphx"
-    } else if cfg!(feature = "parakeet") {
-        "onnx"
-    } else if cfg!(feature = "gpu-vulkan") {
-        "vulkan"
-    } else if cfg!(feature = "gpu-hipblas") {
-        "rocm"
-    } else {
-        "default"
-    }
+    "vulkan"
 }
 
 /// The flake packages, with what each one runs, for status output.
@@ -375,13 +351,7 @@ fn nix_gpu_target_for(enable: bool, onnx_build: bool, onnx_pick: Variant) -> Var
 
 /// [`nix_gpu_target_for`] on this machine.
 pub fn nix_gpu_target(enable: bool) -> Variant {
-    let onnx_build = cfg!(feature = "parakeet");
-    let pick = if enable && onnx_build {
-        system_onnx_pick()
-    } else {
-        Variant::OnnxAvx2
-    };
-    nix_gpu_target_for(enable, onnx_build, pick)
+    nix_gpu_target_for(enable, false, Variant::OnnxAvx2)
 }
 
 /// The ONNX build for this machine's hardware, as `setup onnx --enable`
@@ -405,8 +375,6 @@ pub struct Host<'a> {
     onnx_pick: fn() -> Variant,
     method: OnceCell<InstallMethod>,
     onnx: OnceCell<Variant>,
-    /// The macOS release, where only [`Hint::MacosLinuxOnly`] applies.
-    macos: bool,
 }
 
 impl<'a> Host<'a> {
@@ -435,14 +403,10 @@ impl<'a> Host<'a> {
             onnx_pick,
             method: OnceCell::new(),
             onnx: OnceCell::new(),
-            macos: false,
         }
     }
 
     pub fn hint(&self, need: Need) -> Hint {
-        if self.macos {
-            return Hint::MacosLinuxOnly;
-        }
         if self.nix {
             return Hint::Nix {
                 package: nix_package(need),
@@ -523,14 +487,12 @@ fn system_onnx_pick() -> Variant {
 impl Host<'static> {
     /// This machine: the running executable and the package directory.
     pub fn system() -> Self {
-        let mut host = Host::new(
+        Host::new(
             binary::current_binary_path(),
             PathBuf::from(binary::LIB_DIR),
             &SystemRunner,
             system_onnx_pick,
-        );
-        host.macos = cfg!(target_os = "macos");
-        host
+        )
     }
 }
 
@@ -665,63 +627,6 @@ explicit=
         );
         assert_eq!(hint.to_string(), "run `sudo voxtype setup onnx --enable`");
         assert!(runner.calls.borrow().is_empty());
-    }
-
-    /// #632: the macOS release has no variants and no supported rebuild for
-    /// the other engines, so every hint names the engines it does have.
-    #[test]
-    fn macos_hint_names_the_macos_engines() {
-        let fx = Fixture::new(None, &[], None);
-        let runner = runner(&[]);
-        let mut host = fx.host(&runner);
-        host.macos = true;
-        for need in [
-            Need::Feature("parakeet"),
-            Need::Feature("openvino"),
-            Need::Variant(Variant::OnnxAvx2),
-        ] {
-            assert_eq!(host.hint(need), Hint::MacosLinuxOnly, "{need:?}");
-        }
-        let text = Hint::MacosLinuxOnly.to_string();
-        assert!(text.starts_with("run voxtype on Linux. "), "{text}");
-        assert!(
-            text.contains("Whisper, Parakeet, and the cloud engines"),
-            "{text}"
-        );
-        assert!(text.contains("Linux-only for now"), "{text}");
-        assert!(!text.contains("--features"), "{text}");
-        assert!(runner.calls.borrow().is_empty());
-    }
-
-    /// A Nix build on macOS (nix-darwin) still lacks the engines and the
-    /// Linux flake packages do not apply, so the macOS hint comes first.
-    #[test]
-    fn macos_hint_takes_precedence_over_nix() {
-        let runner = runner(&[]);
-        let mut host = nix_host(&runner, PathBuf::from("/nonexistent/usr/lib/voxtype"));
-        assert!(matches!(
-            host.hint(Need::Feature("parakeet")),
-            Hint::Nix { .. }
-        ));
-        host.macos = true;
-        assert_eq!(host.hint(Need::Feature("parakeet")), Hint::MacosLinuxOnly);
-        assert_eq!(
-            host.hint(Need::Variant(Variant::WhisperVulkan)),
-            Hint::MacosLinuxOnly
-        );
-    }
-
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn this_macos_host_gives_the_macos_hint() {
-        assert_eq!(hint(Need::Feature("parakeet")), Hint::MacosLinuxOnly);
-        assert_eq!(onnx_variant_hint(), Hint::MacosLinuxOnly);
-    }
-
-    #[test]
-    #[cfg(not(target_os = "macos"))]
-    fn linux_hosts_never_give_the_macos_hint() {
-        assert_ne!(hint(Need::Feature("parakeet")), Hint::MacosLinuxOnly);
     }
 
     #[test]

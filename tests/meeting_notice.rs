@@ -117,7 +117,7 @@ fn startable(s: &Scratch) {
     .unwrap();
     let models = s.path("data/voxtype/models");
     std::fs::create_dir_all(&models).unwrap();
-    for f in ["ggml-base.en.bin", "gtcrn_simple.onnx"] {
+    for f in ["ggml-base.en.bin", "gtcrn_simple.gguf"] {
         std::fs::write(models.join(f), b"").unwrap();
     }
     std::fs::write(

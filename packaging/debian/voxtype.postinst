@@ -1,42 +1,53 @@
 #!/bin/sh
 set -e
 
+# Remove obsolete 1.x multi-binary/worker/ONNX artifacts on upgrade while
+# preserving all 2.0 companion binaries (voxtype-osd*, voxtype-audio-bridge,
+# voxtype-meetings-gtk4, meeting-speaker-host, voxtype-configure-launcher).
+cleanup_legacy_1x_artifacts() {
+    for dir in /usr/lib/voxtype /usr/lib64/voxtype; do
+        [ -d "$dir" ] || continue
+        for name in voxtype-avx2 voxtype-avx512 voxtype-vulkan voxtype-rocm voxtype-baseline \
+            voxtype-native voxtype-cpu voxtype-wrapper.sh; do
+            rm -f "$dir/$name"
+        done
+        for path in "$dir"/voxtype-cuda* "$dir"/voxtype-rocm* "$dir"/voxtype-onnx* \
+            "$dir"/voxtype-parakeet* "$dir"/voxtype-gguf-worker* "$dir"/voxtype-aarch64-*; do
+            [ -e "$path" ] || [ -L "$path" ] || continue
+            rm -f "$path"
+        done
+        for subdir in cuda-12 cuda-13 migraphx package-variants; do
+            if [ -L "$dir/$subdir" ] || [ -f "$dir/$subdir" ]; then
+                rm -f "$dir/$subdir"
+            elif [ -d "$dir/$subdir" ]; then
+                rm -rf "$dir/$subdir"
+            fi
+        done
+    done
+    rm -f /run/voxtype-backend-upgrade
+}
+
 case "$1" in
     configure)
-        # Detect CPU capabilities and symlink the appropriate voxtype binary
-        #
-        # Binary variants:
-        #   voxtype-avx2:   CPU - Works on most CPUs from 2013+ (Intel Haswell, AMD Zen)
-        #   voxtype-vulkan: GPU - Vulkan acceleration (NVIDIA, AMD, Intel)
+        cleanup_legacy_1x_artifacts
 
-        # /usr/bin/voxtype is a symlink to the variant in use. An existing
-        # link that still resolves is kept: `voxtype setup gpu --enable`
-        # points it at voxtype-vulkan, and an upgrade must not undo that. A
-        # missing or dangling one is recreated, including one left pointing at
-        # the voxtype-avx512 variant that 1.2.2-rc3 shipped and this package
-        # no longer has.
+        # The package installs the unified 2.0 binary directly at /usr/bin/voxtype.
         if [ ! -e /usr/bin/voxtype ]; then
-            rm -f /usr/bin/voxtype
-            ln -s /usr/lib/voxtype/voxtype-avx2 /usr/bin/voxtype
+            echo "WARNING: /usr/bin/voxtype is missing after package configuration." >&2
         fi
-        VARIANT=$(basename "$(readlink -f /usr/bin/voxtype)")
 
-        # Both builds in this package are compiled for Haswell (AVX2). The
-        # x86-64-v2 baseline build that runs without AVX2 ships only in the
-        # prebuilt release packages.
+        # Prebuilt x86_64 binaries require x86-64-v2 (SSE4.2 + POPCNT).
         if [ "$(uname -m)" = "x86_64" ] && [ -r /proc/cpuinfo ] \
-            && ! grep -qw avx2 /proc/cpuinfo; then
+            && { ! grep -qw sse4_2 /proc/cpuinfo || ! grep -qw popcnt /proc/cpuinfo; }; then
             echo ""
-            echo "WARNING: This CPU has no AVX2, and the voxtype builds in this"
-            echo "package need it: they stop with an illegal instruction error."
-            echo "Install the prebuilt .deb from"
-            echo "https://github.com/peteonrails/voxtype/releases instead; it"
-            echo "includes voxtype-baseline, which runs on this CPU."
+            echo "WARNING: This CPU lacks SSE4.2 or POPCNT (x86-64-v2), which"
+            echo "prebuilt voxtype 2.0 x86_64 binaries require. Build from source"
+            echo "with RUSTFLAGS=\"-C target-cpu=native\" if needed."
         fi
 
         # The setup instructions are for a fresh install only
         if [ -z "$2" ]; then
-            # Detect GPU for Vulkan acceleration recommendation
+            # Detect GPU for Vulkan acceleration note
             GPU_DETECTED=""
             if [ -d /dev/dri ]; then
                 if ls /dev/dri/renderD* >/dev/null 2>&1; then
@@ -55,16 +66,14 @@ case "$1" in
             echo ""
             echo "=== Voxtype Post-Installation ==="
             echo ""
-            echo "Active build: $VARIANT"
+            echo "Installed unified binary: /usr/bin/voxtype"
+            echo "CPU SIMD and Vulkan GPU acceleration are detected automatically at runtime."
 
             if [ -n "$GPU_DETECTED" ]; then
                 echo ""
                 echo "GPU detected: $GPU_DETECTED"
-                echo ""
-                echo "  For GPU acceleration (faster inference), run:"
-                echo "    sudo voxtype setup gpu --enable"
-                echo ""
-                echo "  Requires: libvulkan1 package"
+                echo "  Ensure libvulkan1 and your GPU's Vulkan ICD are installed."
+                echo "  Verify active acceleration with: voxtype info accel"
             fi
 
             echo ""
@@ -75,6 +84,7 @@ case "$1" in
             echo ""
             echo "     With no model yet, voxtype offers to download one for this machine or to use the cloud."
             echo "     To download the recommended model now: voxtype setup first-run --download"
+            echo "     Upgrading from 1.x? Check migration offers with: voxtype setup migrate"
             echo ""
             echo "=== Hotkey Configuration ==="
             echo ""

@@ -4,8 +4,8 @@ use clap::builder::PossibleValuesParser;
 use clap::Subcommand;
 
 use super::{
-    CloudAction, ConfigAction, HistoryAction, InfoAction, MeetingAction, OsdAction, RecordAction,
-    SetupAction,
+    AdviseAction, CloudAction, ConfigAction, DictateAction, HistoryAction, InfoAction,
+    MeetingAction, OsdAction, RecordAction, SetupAction,
 };
 
 #[derive(Subcommand)]
@@ -22,9 +22,19 @@ pub enum Commands {
     #[command(hide = true)]
     AppLaunch,
 
-    /// Transcribe an audio file (WAV, 16kHz, mono)
+    /// Transcribe an audio file or stdin (`-`)
+    ///
+    /// Reads a WAV file (or WAV stream on `-`) by default, or raw 16 kHz mono
+    /// signed 16-bit little-endian PCM when `--raw` is passed. When reading
+    /// from stdin, the transcription model loads in parallel with incoming audio.
+    #[command(after_help = "\
+EXAMPLES:
+  voxtype transcribe recording.wav
+  voxtype transcribe --plain recording.wav
+  pw-record --raw --rate=16000 --channels=1 --format=s16 - | voxtype transcribe --raw --plain -
+  voxtype transcribe --raw --output recording.pcm")]
     Transcribe {
-        /// Path to audio file
+        /// Path to audio file, or `-` to read from stdin
         file: std::path::PathBuf,
 
         /// Override transcription engine
@@ -34,6 +44,34 @@ pub enum Commands {
             long_help = format!("Override transcription engine: {}", super::engine_names_csv()),
         )]
         engine: Option<String>,
+
+        /// Treat input as raw 16 kHz mono s16le PCM instead of WAV
+        #[arg(long)]
+        raw: bool,
+
+        /// Print only the processed transcript to stdout (diagnostics go to stderr)
+        #[arg(long)]
+        plain: bool,
+
+        /// Deliver the finished transcript through the configured [output] driver instead of stdout
+        #[arg(long)]
+        output: bool,
+    },
+
+    /// Zero-daemon one-shot dictation (0 MB idle RAM)
+    ///
+    /// Records immediately on `start` or `toggle` while loading VoxASR and
+    /// TextProcessor on a background thread. On `stop`, finishes transcription,
+    /// runs VAD and text cleanup, delivers via your configured output driver
+    /// (or `--stdout` / `--exec`), and exits to 0 MB resident memory.
+    ///
+    /// Uses crash-safe flock() locking (`dictate.lock`) and turn-ordering
+    /// (`dictate.turn`) so a new recording can start while the previous one is
+    /// still transcribing, with text still landing in spoken order.
+    #[command(after_help = super::DICTATE_AFTER_HELP)]
+    Dictate {
+        #[command(subcommand)]
+        action: DictateAction,
     },
 
     /// Internal: Worker process for GPU-isolated transcription
@@ -56,7 +94,7 @@ pub enum Commands {
         #[arg(long)]
         threads: Option<usize>,
 
-        /// Initial prompt merged with profile vocabulary by the parent
+        /// Initial prompt merged with the recording's vocabulary by the parent
         #[arg(long, hide = true)]
         initial_prompt: Option<String>,
     },
@@ -72,9 +110,7 @@ pub enum Commands {
 
         /// Specify which model to download (use with --download).
         /// Whisper: tiny, base, small, medium, large-v3, large-v3-turbo (and .en variants).
-        /// Parakeet: parakeet-tdt-0.6b-v3, parakeet-tdt-0.6b-v3-int8.
-        /// Other engines take the names shown by `voxtype info models`:
-        /// directory names for ONNX models, or a .gguf filename for Cohere and Parakeet.
+        /// Parakeet/Cohere/GGUF: .gguf filenames shown by `voxtype info models`.
         #[arg(long, value_name = "NAME")]
         model: Option<String>,
 
@@ -119,16 +155,16 @@ pub enum Commands {
     /// your config, so features you have not enabled are not checked.
     ///
     /// Covered: CPU compatibility, config and models directories, the config
-    /// file, the installed binary variant against the configured engine, a
-    /// GGUF model's gguf_backend against the build's GGUF worker, GPU
-    /// runtime libraries (Vulkan, CUDA, MIGraphX), the configured engine's
-    /// model (and the Whisper secondary model), the VAD model when VAD is on,
-    /// the audio input device, WAYLAND_DISPLAY/DISPLAY in the systemd user
-    /// environment, the text output method, /dev/input access for the
-    /// built-in hotkey, desktop notifications, the OSD frontend (and
-    /// Quickshell's `qs`) when the OSD is on, pactl/parec when meeting mode is
-    /// on, the systemd user service, and the voxtype-setup skill for coding
-    /// agents it finds.
+    /// file, leftover 1.x multi-binary/shim/systemd artifacts, legacy 1.x ONNX
+    /// or deprecated-quantization models, GPU runtime libraries (Vulkan), the
+    /// configured engine's model (and the Whisper secondary model), the VAD
+    /// model when VAD is on, the audio input device, WAYLAND_DISPLAY/DISPLAY
+    /// in the systemd user environment, the text output method (including KDE
+    /// Wayland kwin-type readiness), /dev/input access for the built-in hotkey,
+    /// desktop notifications, the OSD frontend (and Quickshell's `qs`) when the
+    /// OSD is on, pactl/parec when meeting mode is on, the systemd user
+    /// service (and drop-ins), and the voxtype-setup skill for coding agents
+    /// it finds.
     ///
     /// Nothing is downloaded and nothing is changed. The daemon runs the
     /// quick subset of these checks at startup and sends one notification
@@ -149,6 +185,38 @@ EXAMPLES:
         /// ids such as "transcription.model" are stable for scripts.
         #[arg(long)]
         json: bool,
+    },
+
+    /// Inspect effective settings and suggest configuration improvements
+    ///
+    /// Checks your effective settings (with provenance from config file,
+    /// environment, CLI flags, or defaults), detected hardware/session, and
+    /// verified runtime acceleration, then recommends concrete improvements
+    /// for output drivers, models, acceleration, and model residency.
+    ///
+    /// Opening or running `voxtype advise` never modifies config.toml,
+    /// downloads models, or records audio.
+    #[command(after_help = "\
+EXAMPLES:
+  voxtype advise                             Inspect configuration and show suggestions
+  voxtype advise --json                      Machine-readable advisor report
+  voxtype advise review <ID>                 Preview exact config diff before applying
+  voxtype advise apply <ID>                  Apply a suggestion (preserves comments)
+  voxtype advise dismiss <ID>                Dismiss until evidence changes
+  voxtype advise dismiss <ID> --snooze-days 7  Snooze for 7 days
+  voxtype advise undo                        Restore previous config from last apply
+  voxtype advise benchmark --consent         Run local synthetic-audio benchmark")]
+    Advise {
+        #[command(subcommand)]
+        action: Option<AdviseAction>,
+
+        /// Machine-readable JSON output (accepted by every subcommand)
+        #[arg(long, global = true)]
+        json: bool,
+
+        /// Include dismissed and snoozed suggestions in the report
+        #[arg(long)]
+        show_dismissed: bool,
     },
 
     /// Show or modify configuration

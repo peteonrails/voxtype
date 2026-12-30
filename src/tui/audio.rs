@@ -37,6 +37,8 @@ pub struct AudioState {
     pub feedback_volume: f32,
 
     pub field: Field,
+    /// True when the cursor is on the Voice calibration action row.
+    pub on_calibrate: bool,
     pub feedback: Option<Feedback>,
     pub dirty_since_load: bool,
     /// Device list: "default" (and the configured device) immediately, plus
@@ -184,6 +186,7 @@ impl AudioState {
                 .unwrap_or_else(|| "default".to_string()),
             feedback_volume: ed.get_f32_or("audio.feedback", "volume", 0.7),
             field: Field::Device,
+            on_calibrate: false,
             feedback: None,
             dirty_since_load: false,
             device_choices: initial_device_choices(&ed),
@@ -224,7 +227,7 @@ impl AudioState {
     }
 
     fn start_edit_if_text_field(&mut self) -> bool {
-        if !Self::is_text_field(self.field) {
+        if self.on_calibrate || !Self::is_text_field(self.field) {
             return false;
         }
         self.editing = Some(TextEdit {
@@ -316,11 +319,13 @@ impl AudioState {
         match Self::load() {
             Ok(fresh) => {
                 let field = self.field;
+                let on_calibrate = self.on_calibrate;
                 let cached = self.device_choices.clone();
                 let scan_status = self.scan_status;
                 let scan_rx = self.scan_rx.take();
                 *self = fresh;
                 self.field = field;
+                self.on_calibrate = on_calibrate;
                 // Keep the original probe and its result; reverting field
                 // edits doesn't change what devices exist.
                 self.device_choices = cached;
@@ -341,16 +346,28 @@ impl AudioState {
     }
 
     fn move_field(&mut self, delta: i32) {
-        let len = Field::ALL.len() as i32;
-        let cur = Field::ALL
-            .iter()
-            .position(|f| *f == self.field)
-            .unwrap_or(0) as i32;
-        let new = (cur + delta).rem_euclid(len);
-        self.field = Field::ALL[new as usize];
+        let total = (Field::ALL.len() + 1) as i32;
+        let cur = if self.on_calibrate {
+            Field::ALL.len() as i32
+        } else {
+            Field::ALL
+                .iter()
+                .position(|f| *f == self.field)
+                .unwrap_or(0) as i32
+        };
+        let new = (cur + delta).rem_euclid(total) as usize;
+        if new == Field::ALL.len() {
+            self.on_calibrate = true;
+        } else {
+            self.on_calibrate = false;
+            self.field = Field::ALL[new];
+        }
     }
 
     fn cycle(&mut self, delta: i32) {
+        if self.on_calibrate {
+            return;
+        }
         match self.field {
             Field::Device => {
                 if !self.device_choices.is_empty() {
@@ -505,7 +522,7 @@ pub fn rows(state: &AudioState) -> Vec<FormRowSpec> {
     let themes: Vec<String> = THEME_CHOICES.iter().map(|t| theme_name(t)).collect();
     vec![
         FormRowSpec::setting(
-            state.field == Field::Device,
+            !state.on_calibrate && state.field == Field::Device,
             "audio.device",
             match state.editing.as_ref() {
                 Some(e) if e.field == Field::Device => e.input.caret_string(),
@@ -514,17 +531,17 @@ pub fn rows(state: &AudioState) -> Vec<FormRowSpec> {
             },
         ),
         FormRowSpec::setting(
-            state.field == Field::MaxDuration,
+            !state.on_calibrate && state.field == Field::MaxDuration,
             "audio.max_duration_secs",
             duration_name(state.max_duration_secs),
         ),
         FormRowSpec::setting(
-            state.field == Field::KeepFailedRecordings,
+            !state.on_calibrate && state.field == Field::KeepFailedRecordings,
             "audio.keep_failed_recordings",
             yesno(state.keep_failed_recordings),
         ),
         FormRowSpec::setting(
-            state.field == Field::StopTail,
+            !state.on_calibrate && state.field == Field::StopTail,
             "audio.stop_tail_ms",
             if state.stop_tail_ms == 0 {
                 "off".to_string()
@@ -533,23 +550,23 @@ pub fn rows(state: &AudioState) -> Vec<FormRowSpec> {
             },
         ),
         FormRowSpec::setting(
-            state.field == Field::PauseMedia,
+            !state.on_calibrate && state.field == Field::PauseMedia,
             "audio.pause_media",
             yesno(state.pause_media),
         ),
         FormRowSpec::setting(
-            state.field == Field::DuckMedia,
+            !state.on_calibrate && state.field == Field::DuckMedia,
             "audio.duck_media",
             yesno(state.duck_media),
         ),
         FormRowSpec::setting(
-            state.field == Field::DuckMediaVolume,
+            !state.on_calibrate && state.field == Field::DuckMediaVolume,
             "audio.duck_media_volume_percent",
             format!("{}%", state.duck_media_volume_percent),
         )
         .dimmed(!state.duck_media),
         FormRowSpec::setting(
-            state.field == Field::DuckMediaFade,
+            !state.on_calibrate && state.field == Field::DuckMediaFade,
             "audio.duck_media_fade_ms",
             if state.duck_media_fade_ms == 0 {
                 "Instant".to_string()
@@ -559,45 +576,50 @@ pub fn rows(state: &AudioState) -> Vec<FormRowSpec> {
         )
         .dimmed(!state.duck_media),
         FormRowSpec::setting(
-            state.field == Field::WaitForDevice,
+            !state.on_calibrate && state.field == Field::WaitForDevice,
             "audio.wait_for_device",
             yesno(state.wait_for_device),
         ),
         FormRowSpec::setting(
-            state.field == Field::DeadInputEnabled,
+            !state.on_calibrate && state.field == Field::DeadInputEnabled,
             "audio.dead_input.enabled",
             yesno(state.dead_input_enabled),
         ),
         FormRowSpec::setting(
-            state.field == Field::DeadInputWindow,
+            !state.on_calibrate && state.field == Field::DeadInputWindow,
             "audio.dead_input.window_ms",
             format!("{} ms", state.dead_input_window_ms),
         )
         .dimmed(!state.dead_input_enabled),
         FormRowSpec::setting(
-            state.field == Field::DeadInputThreshold,
+            !state.on_calibrate && state.field == Field::DeadInputThreshold,
             "audio.dead_input.threshold_dbfs",
             format!("{:.0} dBFS", state.dead_input_threshold_dbfs),
         )
         .dimmed(!state.dead_input_enabled),
         FormRowSpec::setting(
-            state.field == Field::FeedbackEnabled,
+            !state.on_calibrate && state.field == Field::FeedbackEnabled,
             "audio.feedback.enabled",
             yesno(state.feedback_enabled),
         ),
         FormRowSpec::setting(
-            state.field == Field::FeedbackTheme,
+            !state.on_calibrate && state.field == Field::FeedbackTheme,
             "audio.feedback.theme",
             theme_name(&state.feedback_theme),
         )
         .choices(&themes)
         .dimmed(!state.feedback_enabled),
         FormRowSpec::setting(
-            state.field == Field::FeedbackVolume,
+            !state.on_calibrate && state.field == Field::FeedbackVolume,
             "audio.feedback.volume",
             format!("{:.0}%", state.feedback_volume * 100.0),
         )
         .dimmed(!state.feedback_enabled),
+        FormRowSpec::action(
+            state.on_calibrate,
+            "Voice calibration",
+            "Run guided calibration",
+        ),
     ]
 }
 
@@ -636,6 +658,16 @@ fn yesno(b: bool) -> &'static str {
 fn guidance_for_field(state: &AudioState) -> Vec<Line<'_>> {
     let text = |s: &'static str| Line::from(s);
     let dim = |s: &'static str| Line::from(Span::styled(s, theme::muted()));
+    if state.on_calibrate {
+        return vec![
+            text(
+                "Run Guided Voice Calibration (`voxtype setup calibrate`): reads a \
+                 few short phrases with live microphone level feedback and compares \
+                 shortlisted local models on your voice.",
+            ),
+            dim("Temporary recordings are deleted automatically when calibration ends; config.toml changes only if you accept."),
+        ];
+    }
     match state.field {
         Field::Device => {
             let count = state.device_choices.len().saturating_sub(1);
@@ -771,9 +803,13 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             Action::None
         }
         KeyCode::Enter | KeyCode::Char('i') => {
+            if state.on_calibrate {
+                return Action::RunCalibrate;
+            }
             state.start_edit_if_text_field();
             Action::None
         }
+        KeyCode::Char('c') => Action::RunCalibrate,
         KeyCode::Char('s') => state.save(),
         KeyCode::Char('r') => {
             state.reset();

@@ -13,9 +13,12 @@ use voxtype::setup::progress;
 pub(crate) struct MigrateArgs {
     pub json: bool,
     pub accept: Option<String>,
+    pub profile: Option<String>,
     /// `Some("")` declines every offer.
     pub decline: Option<String>,
     pub cleanup: bool,
+    pub cleanup_binaries: bool,
+    pub elevate: bool,
     pub yes: bool,
     /// stdout carries NDJSON download events only.
     pub json_progress: bool,
@@ -34,17 +37,28 @@ fn format_label(format: &str) -> &str {
         "onnx" => "ONNX",
         "gguf" => "GGUF",
         "ggml" => "Whisper",
+        "ggml-deprecated" => "Whisper (deprecated quantization)",
         "openvino" => "OpenVINO",
         _ => "remote",
     }
 }
 
-fn print_status_json(status: &UpgradeStatus) -> anyhow::Result<()> {
-    println!("{}", serde_json::to_string_pretty(status)?);
+fn print_status_json(
+    status: &UpgradeStatus,
+    legacy: &voxtype::setup::legacy_cleanup::LegacyReport,
+) -> anyhow::Result<()> {
+    let mut doc = serde_json::to_value(status)?;
+    if let Some(obj) = doc.as_object_mut() {
+        obj.insert(
+            "legacy_artifacts".to_string(),
+            serde_json::to_value(&legacy.artifacts)?,
+        );
+    }
+    println!("{}", serde_json::to_string_pretty(&doc)?);
     Ok(())
 }
 
-fn print_summary(status: &UpgradeStatus) {
+fn print_summary(status: &UpgradeStatus, legacy: &voxtype::setup::legacy_cleanup::LegacyReport) {
     println!(
         "Current model: {} / {} ({})",
         status.current.engine,
@@ -86,6 +100,24 @@ fn print_summary(status: &UpgradeStatus) {
         println!("\nAccept an offer:     voxtype setup migrate --accept <OFFER>");
         println!("Keep current model:  voxtype setup migrate --decline");
     }
+    if !status.profile_offers.is_empty() {
+        println!("\nProfile migrations:");
+        for prof in &status.profile_offers {
+            println!(
+                "  [profiles.{}]: {} / {} ({})",
+                prof.profile,
+                prof.current.engine,
+                prof.current.model,
+                format_label(&prof.current.format)
+            );
+            for offer in &prof.offers {
+                println!(
+                    "    {} -> {} / {} (voxtype setup migrate --profile {} --accept {})",
+                    offer.id, offer.engine, offer.model, prof.profile, offer.id
+                );
+            }
+        }
+    }
     if let Some(notice) = &status.removal_notice {
         println!("\n{}", notice.message);
     }
@@ -96,6 +128,35 @@ fn print_summary(status: &UpgradeStatus) {
             size(cleanup.bytes),
             cleanup_names(cleanup)
         );
+    }
+    if !status.models_dir_artifacts.is_empty() && status.cleanup.is_none() {
+        println!(
+            "\nFound {} 1.x model artifact(s) in models directory (kept intact until you configure a 2.0 model and run `voxtype setup migrate --cleanup`).",
+            status.models_dir_artifacts.len()
+        );
+    }
+    if !legacy.is_empty() {
+        println!(
+            "\nLegacy 1.x binary/systemd artifacts ({}):",
+            legacy.artifacts.len()
+        );
+        for item in &legacy.artifacts {
+            let scope = if item.is_user_auto_fixable() {
+                "user-fixable".to_string()
+            } else if let Some(ref pkg) = item.owned_by_package {
+                format!("package: {pkg}")
+            } else if item.is_elevated_auto_fixable() {
+                "root-unowned".to_string()
+            } else {
+                "manual".to_string()
+            };
+            println!("  [{scope}] {}", item.detail);
+        }
+        if legacy.elevated_fixable_count() > 0 {
+            println!("Clean up with: voxtype setup migrate --cleanup-binaries --elevate");
+        } else {
+            println!("Clean up with: voxtype setup migrate --cleanup-binaries");
+        }
     }
 }
 
@@ -125,6 +186,8 @@ pub(crate) fn run(
     args: MigrateArgs,
 ) -> anyhow::Result<()> {
     let status = model_upgrade::status_for_config(config);
+    let legacy_paths = voxtype::setup::legacy_cleanup::SystemPaths::live();
+    let legacy = voxtype::setup::legacy_cleanup::inspect(&legacy_paths);
     let paths = MigratePaths {
         config: super::config_set::resolve_config_path_for_write(cli_config.clone())?,
         models_dir: Config::models_dir(),
@@ -132,8 +195,137 @@ pub(crate) fn run(
     };
     let human = !args.json_progress;
 
+    if args.cleanup_binaries {
+        if legacy.is_empty() {
+            if args.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "removed_paths": [],
+                        "updated_paths": [],
+                        "skipped_manual": [],
+                        "errors": [],
+                        "systemd_reload_needed": false,
+                    }))?
+                );
+            } else {
+                println!("No legacy 1.x binaries, shims, or systemd overrides found.");
+            }
+            return Ok(());
+        }
+        let user_count = legacy.user_fixable_count();
+        let elevated_count = if args.elevate {
+            legacy.elevated_fixable_count()
+        } else {
+            0
+        };
+        if (user_count > 0 || elevated_count > 0) && !args.yes {
+            if !std::io::stdin().is_terminal() {
+                fail(
+                    MigrateError {
+                        message: "Confirmation required. Pass --yes to remove 1.x artifacts without a prompt.".into(),
+                        code: 2,
+                    },
+                    "cleanup-binaries",
+                );
+            }
+            for item in legacy.artifacts.iter().filter(|a| a.is_user_auto_fixable()) {
+                println!("  Remove/repair: {}", item.detail);
+            }
+            if args.elevate {
+                for item in legacy
+                    .artifacts
+                    .iter()
+                    .filter(|a| a.is_elevated_auto_fixable())
+                {
+                    println!("  Remove via pkexec: {}", item.detail);
+                }
+            }
+            let question = if elevated_count > 0 {
+                "Clean up these 1.x artifacts (administrator password will be requested for unowned system shims)?"
+            } else {
+                "Clean up these user-writable 1.x artifacts?"
+            };
+            if !confirm(question) {
+                fail(
+                    MigrateError {
+                        message: "Cancelled. Legacy artifacts unchanged.".into(),
+                        code: 1,
+                    },
+                    "cleanup-binaries",
+                );
+            }
+        }
+        let outcome = voxtype::setup::legacy_cleanup::cleanup_with_options(
+            &legacy_paths,
+            false,
+            args.elevate,
+        );
+        if outcome.systemd_reload_needed {
+            let _ = std::process::Command::new("systemctl")
+                .args(["--user", "daemon-reload"])
+                .status();
+        }
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&outcome)?);
+            return Ok(());
+        }
+        for path in &outcome.removed_paths {
+            println!("Removed: {}", path.display());
+        }
+        for path in &outcome.updated_paths {
+            println!("Updated: {}", path.display());
+        }
+        if outcome.systemd_reload_needed {
+            println!("Reloaded systemd user daemon.");
+        }
+        if !outcome.skipped_manual.is_empty() {
+            println!(
+                "\nManual remediation required for system/package-owned/externally managed paths:"
+            );
+            let mut cmds = std::collections::BTreeSet::new();
+            for item in &outcome.skipped_manual {
+                if let Some(ref pkg) = item.owned_by_package {
+                    println!("  - [package: {pkg}] {}", item.detail);
+                } else {
+                    println!("  - {}", item.detail);
+                }
+                cmds.insert(&item.remediation_command);
+            }
+            println!("\nRun as needed:");
+            for cmd in cmds {
+                println!("  {cmd}");
+            }
+        }
+        for err in &outcome.errors {
+            eprintln!("error: {err}");
+        }
+        return Ok(());
+    }
+
     if let Some(id) = args.accept.as_deref() {
-        let offer = match migrate::find_offer(&status, id) {
+        let (current_model, target_profile) = if let Some(ref prof_name) = args.profile {
+            let Some(prof) = status
+                .profile_offers
+                .iter()
+                .find(|p| p.profile == *prof_name)
+            else {
+                fail(
+                    MigrateError {
+                        message: format!(
+                            "Profile '{}' has no pending migration offers.",
+                            prof_name
+                        ),
+                        code: 2,
+                    },
+                    prof_name,
+                );
+            };
+            (prof.current.model.clone(), Some(prof_name.as_str()))
+        } else {
+            (status.current.model.clone(), None)
+        };
+        let offer = match migrate::find_offer_for_profile(&status, id, target_profile) {
             Ok(offer) => offer.clone(),
             Err(error) => fail(error, id),
         };
@@ -156,7 +348,7 @@ pub(crate) fn run(
                     &offer.model,
                 );
             }
-            let question = format!("Switch from {} to {}?", status.current.model, offer.model);
+            let question = format!("Switch from {} to {}?", current_model, offer.model);
             if !confirm(&question) {
                 fail(
                     MigrateError {
@@ -169,10 +361,11 @@ pub(crate) fn run(
         }
 
         let mut env = SystemEnv::new(config.clone());
-        let outcome = match migrate::accept(&mut env, &paths, &status, id) {
-            Ok(outcome) => outcome,
-            Err(error) => fail(error, &offer.model),
-        };
+        let outcome =
+            match migrate::accept_for_profile(&mut env, &paths, &status, id, target_profile) {
+                Ok(outcome) => outcome,
+                Err(error) => fail(error, &offer.model),
+            };
         progress::done(&outcome.model);
         if human {
             println!(
@@ -191,7 +384,9 @@ pub(crate) fn run(
             );
         }
         if args.json && human {
-            print_status_json(&reload_status(&paths.config, config))?;
+            let reloaded = reload_status(&paths.config, config);
+            let legacy_after = voxtype::setup::legacy_cleanup::inspect(&legacy_paths);
+            print_status_json(&reloaded, &legacy_after)?;
         }
         return Ok(());
     }
@@ -203,7 +398,7 @@ pub(crate) fn run(
             Err(error) => fail(error, id.unwrap_or_default()),
         };
         if args.json {
-            print_status_json(&model_upgrade::status_for_config(config))?;
+            print_status_json(&model_upgrade::status_for_config(config), &legacy)?;
             return Ok(());
         }
         if declined.is_empty() {
@@ -222,12 +417,42 @@ pub(crate) fn run(
     }
 
     if args.cleanup {
+        let Some(ref cleanup_info) = status.cleanup else {
+            let err = migrate::cleanup(&paths, &status).unwrap_err();
+            fail(err, "");
+        };
+        if !args.yes {
+            if !std::io::stdin().is_terminal() {
+                fail(
+                    MigrateError {
+                        message: "Confirmation required. Pass --yes to delete old model files without a prompt.".into(),
+                        code: 2,
+                    },
+                    &cleanup_info.model,
+                );
+            }
+            let question = format!(
+                "Delete {} ({}): {}?",
+                old_models_label(cleanup_info).to_lowercase(),
+                size(cleanup_info.bytes),
+                cleanup_names(cleanup_info)
+            );
+            if !confirm(&question) {
+                fail(
+                    MigrateError {
+                        message: "Cancelled. Old model files kept.".into(),
+                        code: 1,
+                    },
+                    &cleanup_info.model,
+                );
+            }
+        }
         let (model, bytes) = match migrate::cleanup(&paths, &status) {
             Ok(done) => done,
             Err(error) => fail(error, ""),
         };
         if args.json {
-            print_status_json(&model_upgrade::status_for_config(config))?;
+            print_status_json(&model_upgrade::status_for_config(config), &legacy)?;
         } else {
             println!("Removed {model} ({}).", size(bytes));
         }
@@ -235,10 +460,10 @@ pub(crate) fn run(
     }
 
     if args.json {
-        print_status_json(&status)?;
+        print_status_json(&status, &legacy)?;
         return Ok(());
     }
-    print_summary(&status);
+    print_summary(&status, &legacy);
     // In a terminal, offer the choices right away: the tray and TUI open one
     // for this. Scripts and pipes get the summary only.
     if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
@@ -281,8 +506,11 @@ fn choose(status: &UpgradeStatus) -> Option<MigrateArgs> {
     let base = MigrateArgs {
         json: false,
         accept: None,
+        profile: None,
         decline: None,
         cleanup: false,
+        cleanup_binaries: false,
+        elevate: false,
         // Choosing an offer from this menu is the confirmation.
         yes: true,
         json_progress: false,

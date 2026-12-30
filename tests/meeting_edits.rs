@@ -438,8 +438,8 @@ fn meeting_start_refuses_engines_and_models_it_cannot_use() {
     let err = s.start_error(&["--language", "de"]);
     assert!(err.contains("Language 'de' is not available"), "{err}");
 
-    // A default build has no Omnilingual engine; the hint says how to get it.
-    if !cfg!(feature = "omnilingual") {
+    // Omnilingual is not yet ported to voxasr in 2.0 alpha; the hint says so.
+    {
         let err = s.start_error(&["--engine", "omnilingual"]);
         assert!(
             err.contains(

@@ -1,47 +1,33 @@
-//! Whisper VAD implementation using whisper-rs built-in VAD
+//! Native Silero VAD implementation backed by `voxasr::silero_vad`.
 //!
-//! Uses the WhisperVadContext from whisper-rs which wraps Silero VAD
-//! in GGML format, optimized for use with whisper.cpp.
+//! Loads whisper.cpp's `ggml-silero-vad.bin` directly in pure Rust (CPU,
+//! zero external C++ or ONNX dependencies) and computes speech duration,
+//! speech ratio, and RMS energy for pre-transcription silence filtering.
 
 use super::{VadResult, VoiceActivityDetector};
 use crate::config::VadConfig;
 use crate::error::VadError;
 use std::path::Path;
-use std::sync::Mutex;
-use whisper_rs::{WhisperVadContext, WhisperVadContextParams, WhisperVadParams};
+use voxasr::silero_vad::{SegmentParams, SileroVad};
 
-/// Whisper VAD implementation using whisper-rs
+/// Native Silero VAD backed by `voxasr`.
 pub struct WhisperVad {
-    /// VAD context (wrapped in Mutex because WhisperVadContext is not Send/Sync)
-    ctx: Mutex<WhisperVadContext>,
-    /// Speech detection threshold (0.0 - 1.0)
+    model: SileroVad,
     threshold: f32,
-    /// Minimum speech duration in milliseconds
     min_speech_duration_ms: u32,
 }
 
 impl WhisperVad {
-    /// Create a new Whisper VAD instance
-    ///
-    /// # Arguments
-    /// * `model_path` - Path to the GGML VAD model file (ggml-silero-vad.bin)
-    /// * `config` - VAD configuration
+    /// Load a `ggml-silero-vad.bin` model file.
     pub fn new(model_path: &Path, config: &VadConfig) -> Result<Self, VadError> {
-        let model_str = model_path
-            .to_str()
-            .ok_or_else(|| VadError::InitFailed("Invalid model path".to_string()))?;
-
-        tracing::debug!("Loading Whisper VAD model from {:?}", model_path);
-
-        let params = WhisperVadContextParams::default();
-
-        let ctx = WhisperVadContext::new(model_str, params)
-            .map_err(|e| VadError::InitFailed(format!("Failed to load VAD model: {}", e)))?;
-
-        tracing::info!("Whisper VAD model loaded successfully");
-
+        tracing::debug!("Loading native Silero VAD model from {:?}", model_path);
+        let bytes = std::fs::read(model_path)
+            .map_err(|e| VadError::InitFailed(format!("Failed to read VAD model: {e}")))?;
+        let model = SileroVad::from_bytes(&bytes)
+            .map_err(|e| VadError::InitFailed(format!("Failed to load VAD model: {e}")))?;
+        tracing::info!("Native Silero VAD model loaded successfully");
         Ok(Self {
-            ctx: Mutex::new(ctx),
+            model,
             threshold: config.threshold.clamp(0.0, 1.0),
             min_speech_duration_ms: config.min_speech_duration_ms,
         })
@@ -50,158 +36,83 @@ impl WhisperVad {
 
 impl VoiceActivityDetector for WhisperVad {
     fn detect(&self, samples: &[f32]) -> Result<VadResult, VadError> {
-        let mut ctx = self
-            .ctx
-            .lock()
-            .map_err(|e| VadError::DetectionFailed(format!("Failed to acquire VAD lock: {}", e)))?;
-
-        // Configure VAD parameters
-        let mut params = WhisperVadParams::new();
-        params.set_threshold(self.threshold);
-        params.set_min_speech_duration(self.min_speech_duration_ms as i32);
-        // Use defaults for silence duration (100ms) and padding (30ms)
-
-        // whisper.cpp logs `vad time = ...` as a running total over every call
-        // on this context, so it climbs with each check even though per-check
-        // cost is flat (#578). Time the call ourselves for the real number.
-        let started = std::time::Instant::now();
-        let segments = ctx
-            .segments_from_samples(params, samples)
-            .map_err(|e| VadError::DetectionFailed(format!("VAD detection failed: {}", e)))?;
-
-        let mut total_speech_centiseconds = 0.0f32;
-        let mut last_speech_end_centiseconds: Option<f32> = None;
-        let num_segments = segments.num_segments();
-
-        for i in 0..num_segments {
-            if let (Some(start), Some(end)) = (
-                segments.get_segment_start_timestamp(i),
-                segments.get_segment_end_timestamp(i),
-            ) {
-                total_speech_centiseconds += end - start;
-                last_speech_end_centiseconds =
-                    Some(last_speech_end_centiseconds.map_or(end, |prev| prev.max(end)));
-            }
+        if samples.is_empty() {
+            return Ok(VadResult {
+                has_speech: false,
+                speech_duration_secs: 0.0,
+                speech_ratio: 0.0,
+                rms_energy: 0.0,
+                last_speech_end_secs: None,
+            });
         }
-
-        let speech_duration_secs = total_speech_centiseconds / 100.0;
-        let last_speech_end_secs = last_speech_end_centiseconds.map(|cs| cs / 100.0);
-
+        let started = std::time::Instant::now();
+        let params = SegmentParams {
+            threshold: self.threshold,
+            min_speech_ms: self.min_speech_duration_ms,
+            ..Default::default()
+        };
+        let segments = self.model.segments(samples, params);
+        let speech_duration_secs: f32 = segments
+            .iter()
+            .map(|s| (s.end_secs - s.start_secs).max(0.0))
+            .sum();
+        let last_speech_end_secs = segments.iter().map(|s| s.end_secs).reduce(f32::max);
         let total_duration_secs = samples.len() as f32 / 16000.0;
-
         let speech_ratio = if total_duration_secs > 0.0 {
             (speech_duration_secs / total_duration_secs).clamp(0.0, 1.0)
         } else {
             0.0
         };
-
+        let rms_energy = if samples.is_empty() {
+            0.0
+        } else {
+            let sum_sq: f32 = samples.iter().map(|&s| s * s).sum();
+            (sum_sq / samples.len() as f32).sqrt()
+        };
         let min_speech_secs = self.min_speech_duration_ms as f32 / 1000.0;
-        let has_speech = num_segments > 0 && speech_duration_secs >= min_speech_secs;
+        let has_speech = !segments.is_empty() && speech_duration_secs >= min_speech_secs;
 
         tracing::debug!(
-            "VAD result: {} segments, {:.2}s speech ({:.1}% of {:.2}s total), check took {:.1} ms",
-            num_segments,
+            "Silero VAD completed in {:.1}ms: has_speech={}, speech={:.2}s/{:.2}s ({:.0}%), segments={}, rms={:.4}",
+            started.elapsed().as_secs_f32() * 1000.0,
+            has_speech,
             speech_duration_secs,
-            speech_ratio * 100.0,
             total_duration_secs,
-            started.elapsed().as_secs_f64() * 1000.0
+            speech_ratio * 100.0,
+            segments.len(),
+            rms_energy
         );
 
         Ok(VadResult {
             has_speech,
             speech_duration_secs,
             speech_ratio,
-            rms_energy: 0.0,
+            rms_energy,
             last_speech_end_secs,
         })
     }
 }
 
-// WhisperVad is Send + Sync because the internal WhisperVadContext is wrapped in a Mutex
-unsafe impl Send for WhisperVad {}
-unsafe impl Sync for WhisperVad {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::VadBackend;
 
     #[test]
-    fn test_threshold_clamping() {
-        // Test that threshold is clamped to valid range
-        let config = VadConfig {
-            enabled: true,
-            backend: VadBackend::Whisper,
-            threshold: 1.5, // Above max
-            min_speech_duration_ms: 100,
-            model: None,
-        };
+    fn new_rejects_missing_and_corrupt_model_files() {
+        let cfg = VadConfig::default();
+        let missing = WhisperVad::new(Path::new("/nonexistent/ggml-silero-vad.bin"), &cfg)
+            .err()
+            .expect("missing model should fail");
+        assert!(matches!(missing, VadError::InitFailed(_)), "{missing}");
+        assert!(missing.to_string().contains("Failed to read VAD model"));
 
-        // Can't test actual VAD without a model, but we can verify the struct
-        // would clamp the threshold
-        let clamped = config.threshold.clamp(0.0, 1.0);
-        assert_eq!(clamped, 1.0);
-
-        let config2 = VadConfig {
-            enabled: true,
-            backend: VadBackend::Whisper,
-            threshold: -0.5, // Below min
-            min_speech_duration_ms: 100,
-            model: None,
-        };
-        let clamped2 = config2.threshold.clamp(0.0, 1.0);
-        assert_eq!(clamped2, 0.0);
-    }
-
-    /// #578: repeated checks on one context must not get slower. whisper.cpp's
-    /// own `vad time = ...` log line prints a running total across every call
-    /// on the context, which reads as per-check growth; this measures the real
-    /// per-call wall time instead.
-    ///
-    /// Needs the Silero model at ~/.local/share/voxtype/models/ggml-silero-vad.bin:
-    /// `cargo test --lib vad::whisper_vad -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn repeated_checks_stay_flat() {
-        let model = crate::config::Config::models_dir().join("ggml-silero-vad.bin");
-        if !model.exists() {
-            eprintln!("skipping: {} not found", model.display());
-            return;
-        }
-        let config = VadConfig {
-            enabled: true,
-            backend: VadBackend::Whisper,
-            threshold: 0.5,
-            min_speech_duration_ms: 100,
-            model: None,
-        };
-        let vad = WhisperVad::new(&model, &config).unwrap();
-
-        // 2 s of a 220 Hz tone with amplitude modulation, roughly speech-shaped.
-        let samples: Vec<f32> = (0..32_000)
-            .map(|i| {
-                let t = i as f32 / 16_000.0;
-                0.3 * (2.0 * std::f32::consts::PI * 220.0 * t).sin()
-                    * (0.5 + 0.5 * (2.0 * std::f32::consts::PI * 4.0 * t).sin())
-            })
-            .collect();
-
-        let mut times_ms = Vec::new();
-        for _ in 0..60 {
-            let start = std::time::Instant::now();
-            vad.detect(&samples).unwrap();
-            times_ms.push(start.elapsed().as_secs_f64() * 1000.0);
-        }
-
-        let avg = |s: &[f64]| s.iter().sum::<f64>() / s.len() as f64;
-        let first = avg(&times_ms[..10]);
-        let last = avg(&times_ms[times_ms.len() - 10..]);
-        eprintln!("per-check ms: first10 avg {first:.2}, last10 avg {last:.2}");
-        // 70-90 ms of growth per check (as reported) would put the last ten
-        // checks seconds above the first ten.
-        assert!(
-            last < first * 3.0 + 20.0,
-            "VAD checks slowed down: first10 {first:.2} ms, last10 {last:.2} ms"
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let corrupt = dir.path().join("corrupt-vad.bin");
+        std::fs::write(&corrupt, b"not a silero vad model").unwrap();
+        let err = WhisperVad::new(&corrupt, &cfg)
+            .err()
+            .expect("corrupt model should fail");
+        assert!(matches!(err, VadError::InitFailed(_)), "{err}");
+        assert!(err.to_string().contains("Failed to load VAD model"));
     }
 }

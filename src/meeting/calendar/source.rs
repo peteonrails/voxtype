@@ -248,7 +248,9 @@ impl Store {
     ) -> Result<usize, IcsError> {
         let host = host(&settings.url);
         let cached_feed = std::fs::read_to_string(self.path(FEED_FILE)).ok();
-        let agent = ureq::AgentBuilder::new().timeout(timeout).build();
+        let agent = crate::http::agent_builder_for_url(&settings.url)
+            .timeout(timeout)
+            .build();
         let mut request = agent.get(&settings.url);
         if cached_feed.is_some() {
             if let Some(etag) = &settings.etag {

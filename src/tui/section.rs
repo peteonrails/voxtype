@@ -3,6 +3,7 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     Basics,
+    Health,
     Engine,
     Cloud,
     Hotkey,
@@ -24,6 +25,7 @@ impl Section {
     /// status around it, then everything else.
     pub const ALL: &'static [Section] = &[
         Section::Basics,
+        Section::Health,
         Section::Engine,
         Section::Cloud,
         Section::Hotkey,
@@ -44,6 +46,7 @@ impl Section {
     pub const fn label(self) -> &'static str {
         match self {
             Section::Basics => "Basics",
+            Section::Health => "Health",
             Section::Engine => "Local",
             Section::Cloud => "Cloud",
             Section::Hotkey => "Hotkey",
@@ -65,7 +68,7 @@ impl Section {
     /// separates groups.
     pub const fn group(self) -> u8 {
         match self {
-            Section::Basics => 0,
+            Section::Basics | Section::Health => 0,
             Section::Engine
             | Section::Cloud
             | Section::Hotkey
@@ -82,7 +85,8 @@ impl Section {
     pub const fn summary(self) -> &'static str {
         match self {
             Section::Basics => "The settings most people change",
-            Section::Engine => "Local engine, model, language and tuning",
+            Section::Health => "Configuration advisor and health suggestions",
+            Section::Engine => "VoxASR local models, language and tuning",
             Section::Cloud => "Cloud providers and API keys",
             Section::Hotkey => "Listener, hotkey, mode, cancel key",
             Section::Audio => "Microphone, recording limit, media, sounds",
@@ -95,7 +99,7 @@ impl Section {
             Section::Meeting => "Meeting transcription",
             Section::History => "Dictation history and its privacy",
             Section::Advanced => "Eager processing, GPU device, streaming",
-            Section::Build => "Which voxtype build is installed",
+            Section::Build => "Single-binary runtime, GPU/SIMD, and 1.x cleanup",
         }
     }
 }
@@ -125,7 +129,7 @@ mod tests {
                 assert_ne!(a, b);
             }
         }
-        assert_eq!(Section::ALL.len(), 15);
+        assert_eq!(Section::ALL.len(), 16);
     }
 
     #[test]
@@ -144,7 +148,7 @@ mod tests {
     fn schema_sections_are_the_pages_in_list_order() {
         let pages: Vec<&str> = Section::ALL
             .iter()
-            .filter(|s| !matches!(s, Section::Basics | Section::Build))
+            .filter(|s| !matches!(s, Section::Basics | Section::Health | Section::Build))
             .map(|s| s.label())
             .collect();
         assert_eq!(pages, crate::config::schema::SECTIONS);

@@ -154,6 +154,12 @@ fn method_line(skip: &SkippedMethod, env: &FixEnv) -> Option<String> {
                 "kwtype" => "kwtype: not installed. Fix: install it from \
                      https://github.com/Sporif/KWtype (Arch: kwtype-git from the AUR)"
                     .to_string(),
+                "kwin-type" if !env.kde_wayland => {
+                    "kwin-type: needs a KDE Plasma Wayland session".to_string()
+                }
+                "kwin-type" => "kwin-type: not installed. Fix: install it from \
+                     https://git.zx2c4.com/kwin-type/"
+                    .to_string(),
                 "ydotool" if env.ydotool_installed => {
                     "ydotool: ydotoold is not running. Fix: systemctl --user enable --now ydotool"
                         .to_string()
@@ -648,6 +654,9 @@ mod tests {
         let line = method_line(&unavailable("kwtype"), &e).unwrap();
         assert!(line.starts_with("kwtype: not installed."), "{line}");
         assert!(line.contains("github.com/Sporif/KWtype"), "{line}");
+        let line = method_line(&unavailable("kwin-type"), &e).unwrap();
+        assert!(line.starts_with("kwin-type: not installed."), "{line}");
+        assert!(line.contains("git.zx2c4.com/kwin-type"), "{line}");
     }
 
     #[test]

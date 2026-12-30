@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use super::super::default_on_demand_loading;
 
+/// Supported `[cohere] transcript_mode` values for Cohere Transcribe 2.0 / 2.0 Nano (#1286).
+pub const COHERE_TRANSCRIPT_MODES: &[&str] = &["verbatim", "clean"];
+
 /// Cohere Transcribe speech-to-text configuration (ONNX or GGUF).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CohereConfig {
@@ -36,6 +39,12 @@ pub struct CohereConfig {
     #[serde(default = "default_cohere_language")]
     pub language: String,
 
+    /// Native transcription style for Cohere Transcribe 2.0 and 2.0 Nano:
+    /// `"verbatim"` (default) or `"clean"` (removes filler words and repetitions).
+    /// Ignored by Cohere Transcribe v1 checkpoints that do not carry style tokens.
+    #[serde(default = "default_cohere_transcript_mode")]
+    pub transcript_mode: String,
+
     /// Number of CPU threads for ONNX Runtime inference
     #[serde(default)]
     pub threads: Option<usize>,
@@ -59,6 +68,10 @@ fn default_cohere_language() -> String {
     "en".to_string()
 }
 
+fn default_cohere_transcript_mode() -> String {
+    "verbatim".to_string()
+}
+
 fn default_gguf_backend() -> String {
     "auto".to_string()
 }
@@ -79,6 +92,7 @@ impl Default for CohereConfig {
             max_chunk_secs: default_max_chunk_secs(),
             boundary_search_secs: default_boundary_search_secs(),
             language: default_cohere_language(),
+            transcript_mode: default_cohere_transcript_mode(),
             threads: None,
             on_demand_loading: false,
             runtime: None,

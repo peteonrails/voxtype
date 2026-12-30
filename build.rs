@@ -1,6 +1,7 @@
 //! Build script for voxtype
 //!
-//! Generates man pages from CLI definitions using clap_mangen.
+//! Generates man pages and shell completions from CLI definitions using
+//! clap_mangen and clap_complete.
 
 use clap::CommandFactory;
 use std::env;
@@ -26,8 +27,10 @@ use cli::Cli;
 mod variants;
 use variants::TranscriptionEngine;
 
-// Shared with `cargo xtask man`, which packaging uses to render the same
-// pages without compiling voxtype.
+// Shared with `cargo xtask man` and `cargo xtask completions`, which packaging
+// uses to render the same artifacts without compiling voxtype.
+#[path = "xtask/src/completions.rs"]
+mod completions;
 #[path = "xtask/src/man.rs"]
 mod man;
 
@@ -39,28 +42,42 @@ fn main() -> Result<(), Error> {
     expose_build_version();
     expose_cuda_build_major();
 
-    // Only generate man pages for release builds or when explicitly requested
+    // Only generate man pages and completions for release builds or when
+    // explicitly requested
     let profile = env::var("PROFILE").unwrap_or_default();
-    let generate = env::var("VOXTYPE_GEN_MANPAGES").is_ok() || profile == "release";
+    let generate_man = env::var("VOXTYPE_GEN_MANPAGES").is_ok() || profile == "release";
+    let generate_completions = env::var("VOXTYPE_GEN_COMPLETIONS").is_ok() || generate_man;
 
-    if !generate {
+    if !generate_man && !generate_completions {
         return Ok(());
     }
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap_or_else(|_| "target".to_string()));
-    let man_dir = out_dir.join("man");
-    man::write_man_pages(&Cli::command(), &man_dir)?;
+    let cmd = Cli::command();
 
     // Tell cargo to rerun if CLI definitions change
     println!("cargo:rerun-if-changed=src/cli");
     println!("cargo:rerun-if-changed=src/config/engines/variants.rs");
-    println!("cargo:rerun-if-changed=xtask/src/man.rs");
 
-    // Print location of generated man pages
-    println!(
-        "cargo:warning=Man pages generated in: {}",
-        man_dir.display()
-    );
+    if generate_man {
+        let man_dir = out_dir.join("man");
+        man::write_man_pages(&cmd, &man_dir)?;
+        println!("cargo:rerun-if-changed=xtask/src/man.rs");
+        println!(
+            "cargo:warning=Man pages generated in: {}",
+            man_dir.display()
+        );
+    }
+
+    if generate_completions {
+        let completion_dir = out_dir.join("completions");
+        completions::write_completions(&cmd, &completion_dir)?;
+        println!("cargo:rerun-if-changed=xtask/src/completions.rs");
+        println!(
+            "cargo:warning=Shell completions generated in: {}",
+            completion_dir.display()
+        );
+    }
 
     Ok(())
 }

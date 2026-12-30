@@ -15,6 +15,7 @@ use super::theme;
 #[derive(Debug, Clone)]
 pub struct OutputState {
     pub mode: String,
+    pub driver_order: Option<Vec<String>>,
     /// Where `file` mode appends; `None` when unset.
     pub file_path: Option<String>,
     pub fallback_to_clipboard: bool,
@@ -50,6 +51,7 @@ pub enum FeedbackLevel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     Mode,
+    DriverOrder,
     FilePath,
     Fallback,
     AutoSubmit,
@@ -63,6 +65,7 @@ pub enum Field {
 impl Field {
     const ALL: &'static [Field] = &[
         Field::Mode,
+        Field::DriverOrder,
         Field::FilePath,
         Field::Fallback,
         Field::AutoSubmit,
@@ -75,6 +78,16 @@ impl Field {
 }
 
 const MODE_CHOICES: &[&str] = &["type", "clipboard", "paste", "file"];
+const DRIVER_ORDER_PRESETS: &[Option<&[&str]>] = &[
+    None,
+    Some(&["kwin-type", "dotool", "ydotool", "clipboard"]),
+    Some(&["wtype", "dotool", "ydotool", "clipboard"]),
+    Some(&["eitype", "dotool", "ydotool", "clipboard"]),
+    Some(&["uinput", "clipboard"]),
+    Some(&["fcitx5", "wtype", "clipboard"]),
+    Some(&["dotool", "ydotool", "clipboard"]),
+    Some(&["ydotool", "wtype", "clipboard"]),
+];
 const APPEND_CHOICES: &[Option<&str>] = &[None, Some(" "), Some("\n"), Some(". ")];
 const POST_PROCESS_PRESETS: &[Option<&str>] = &[
     None,
@@ -87,10 +100,15 @@ const DELAY_STEP: i64 = 25;
 impl OutputState {
     pub fn load() -> Result<Self, EditorError> {
         let ed = ConfigEditor::load()?;
-        Ok(Self {
+        Ok(Self::from_editor(&ed))
+    }
+
+    fn from_editor(ed: &ConfigEditor) -> Self {
+        Self {
             mode: ed
                 .get_string("output", "mode")
                 .unwrap_or_else(|| "type".to_string()),
+            driver_order: ed.get_string_list("output", "driver_order"),
             file_path: ed.get_string("output", "file_path"),
             fallback_to_clipboard: ed
                 .get_bool("output", "fallback_to_clipboard")
@@ -109,13 +127,13 @@ impl OutputState {
             feedback: None,
             dirty_since_load: false,
             editing: None,
-        })
+        }
     }
 
     fn is_text_field(field: Field) -> bool {
         matches!(
             field,
-            Field::FilePath | Field::AppendText | Field::PostProcess
+            Field::DriverOrder | Field::FilePath | Field::AppendText | Field::PostProcess
         )
     }
 
@@ -124,6 +142,11 @@ impl OutputState {
             return false;
         }
         let initial = match self.field {
+            Field::DriverOrder => self
+                .driver_order
+                .as_ref()
+                .map(|list| list.join(", "))
+                .unwrap_or_default(),
             Field::FilePath => self.file_path.clone().unwrap_or_default(),
             Field::AppendText => self.append_text.clone().unwrap_or_default(),
             Field::PostProcess => self.post_process_command.clone().unwrap_or_default(),
@@ -138,6 +161,31 @@ impl OutputState {
 
     fn commit_text_edit(&mut self, field: Field, buffer: String) {
         match field {
+            Field::DriverOrder => {
+                let trimmed = buffer.trim();
+                if trimmed.is_empty() {
+                    self.driver_order = None;
+                } else {
+                    let mut parsed = Vec::new();
+                    for part in trimmed.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        match part.parse::<crate::config::OutputDriver>() {
+                            Ok(driver) => parsed.push(driver.to_string()),
+                            Err(err) => {
+                                self.feedback = Some(Feedback {
+                                    level: FeedbackLevel::Err,
+                                    message: err,
+                                });
+                                return;
+                            }
+                        }
+                    }
+                    if parsed.is_empty() {
+                        self.driver_order = None;
+                    } else {
+                        self.driver_order = Some(parsed);
+                    }
+                }
+            }
             Field::FilePath => {
                 let trimmed = buffer.trim();
                 self.file_path = (!trimmed.is_empty()).then(|| trimmed.to_string());
@@ -173,7 +221,17 @@ impl OutputState {
                 return Action::None;
             }
         };
+        self.save_with_editor(&mut ed)
+    }
+
+    fn save_with_editor(&mut self, ed: &mut ConfigEditor) -> Action {
         ed.set_string("output", "mode", &self.mode);
+        match &self.driver_order {
+            Some(order) if !order.is_empty() => {
+                ed.set_string_list("output", "driver_order", order);
+            }
+            _ => ed.unset("output", "driver_order"),
+        }
         match &self.file_path {
             Some(path) => ed.set_string("output", "file_path", path),
             None => ed.unset("output", "file_path"),
@@ -258,6 +316,24 @@ impl OutputState {
                 let n = (idx + delta).rem_euclid(MODE_CHOICES.len() as i32);
                 self.mode = MODE_CHOICES[n as usize].to_string();
             }
+            Field::DriverOrder => {
+                let current_refs: Option<Vec<&str>> = self
+                    .driver_order
+                    .as_ref()
+                    .map(|v| v.iter().map(String::as_str).collect());
+                let idx = DRIVER_ORDER_PRESETS
+                    .iter()
+                    .position(|preset| match (preset, &current_refs) {
+                        (None, None) => true,
+                        (Some(p), Some(c)) => p == &c.as_slice(),
+                        _ => false,
+                    })
+                    .map(|i| i as i32)
+                    .unwrap_or(-1);
+                let n = (idx + delta).rem_euclid(DRIVER_ORDER_PRESETS.len() as i32);
+                self.driver_order = DRIVER_ORDER_PRESETS[n as usize]
+                    .map(|slice| slice.iter().map(|s| (*s).to_string()).collect());
+            }
             // Typed only; Enter opens it.
             Field::FilePath => {
                 self.start_edit_if_text_field();
@@ -321,6 +397,14 @@ pub fn rows(state: &OutputState) -> Vec<FormRowSpec> {
             mode_name(&state.mode),
         )
         .choices(&modes),
+        FormRowSpec::setting(
+            state.field == Field::DriverOrder,
+            "output.driver_order",
+            typed(Field::DriverOrder).unwrap_or_else(|| match &state.driver_order {
+                Some(order) if !order.is_empty() => order.join(", "),
+                _ => "Default (auto)".to_string(),
+            }),
+        ),
         FormRowSpec::setting(
             state.field == Field::FilePath,
             "output.file_path",
@@ -455,7 +539,21 @@ fn guidance_for_field(state: &OutputState) -> Vec<Line<'_>> {
                  the text. Paste copies it and presses the paste keys, which is \
                  faster for long text. File appends it to a file.",
             ),
-            dim("Typing tries wtype, then dotool, then ydotool."),
+            dim(
+                "Typing tries kwin-type (KDE), wtype, dotool, eitype, uinput, \
+                 portal, fcitx5, ydotool, or clipboard per output.driver_order.",
+            ),
+        ],
+        Field::DriverOrder => vec![
+            text(
+                "Comma-separated typing drivers to try in order. On KDE Plasma Wayland \
+                 (KWin >= 6.8), put kwin-type first because KWin does not support wtype.",
+            ),
+            dim(
+                "Drivers: kwin-type, wtype, dotool, ydotool, eitype, uinput, portal, \
+                 fcitx5, kwtype, xdotool, clipboard, xclip. ←→ cycles presets; Enter edits \
+                 (empty restores default).",
+            ),
         ],
         Field::FilePath => vec![
             text("The file that File output appends to."),
@@ -573,5 +671,74 @@ fn handle_edit_key(state: &mut OutputState, key: KeyEvent) -> Action {
             state.editing = None;
             Action::None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn driver_order_exposes_kwin_type_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[output]\nmode = \"type\"\n").unwrap();
+        let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
+        let mut state = OutputState::from_editor(&ed);
+        assert_eq!(state.driver_order, None);
+
+        // Cycle once from Default -> KDE Plasma kwin-type preset.
+        state.field = Field::DriverOrder;
+        state.cycle(1);
+        assert_eq!(
+            state.driver_order.as_deref(),
+            Some(
+                &[
+                    "kwin-type".to_string(),
+                    "dotool".to_string(),
+                    "ydotool".to_string(),
+                    "clipboard".to_string(),
+                ][..]
+            )
+        );
+        state.save_with_editor(&mut ed);
+        let saved: toml::Value = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+        assert_eq!(
+            saved["output"]["driver_order"][0].as_str(),
+            Some("kwin-type")
+        );
+
+        // Invalid driver name is rejected without modifying driver_order.
+        state.commit_text_edit(Field::DriverOrder, "kwin-type, bogus-driver".into());
+        assert!(matches!(
+            state.feedback.as_ref().map(|f| f.level),
+            Some(FeedbackLevel::Err)
+        ));
+        assert_eq!(state.driver_order.as_ref().unwrap()[0], "kwin-type");
+
+        // Valid custom order including eitype, uinput, fcitx5, clipboard works.
+        state.feedback = None;
+        state.commit_text_edit(
+            Field::DriverOrder,
+            "kwin-type, eitype, uinput, clipboard".into(),
+        );
+        assert!(state.feedback.is_none());
+        state.save_with_editor(&mut ed);
+        let saved: toml::Value = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+        assert_eq!(
+            saved["output"]["driver_order"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>(),
+            vec!["kwin-type", "eitype", "uinput", "clipboard"]
+        );
+
+        // Empty edit restores Default (unsets output.driver_order).
+        state.commit_text_edit(Field::DriverOrder, "".into());
+        state.save_with_editor(&mut ed);
+        let saved: toml::Value = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+        assert!(saved["output"].get("driver_order").is_none());
     }
 }

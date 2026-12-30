@@ -52,6 +52,14 @@ pub struct TextState {
     pub replacements: Vec<(String, String)>,
     /// Set of original keys at load time, so save() can detect deletions.
     pub original_keys: Vec<String>,
+    /// Unified `[vocabulary].terms` inline list.
+    pub vocab_terms: Vec<String>,
+    original_vocab_terms: Vec<String>,
+    pub vocab_terms_edit: Option<TextInput>,
+    /// Unified `[vocabulary].terms_file` path.
+    pub vocab_terms_file: Option<String>,
+    original_vocab_terms_file: Option<String>,
+    pub vocab_file_edit: Option<TextInput>,
     pub cursor: usize,
     pub feedback: Option<(FeedbackLevel, String)>,
     pub dirty_since_load: bool,
@@ -130,8 +138,16 @@ fn add_row_index(apps: &[AppRule], replacements: &[(String, String)]) -> usize {
     replacement_row_index(apps, replacements.len())
 }
 
-fn total_rows(apps: &[AppRule], replacements: &[(String, String)]) -> usize {
+fn vocab_terms_row(apps: &[AppRule], replacements: &[(String, String)]) -> usize {
     add_row_index(apps, replacements) + 1
+}
+
+fn vocab_file_row(apps: &[AppRule], replacements: &[(String, String)]) -> usize {
+    add_row_index(apps, replacements) + 2
+}
+
+fn total_rows(apps: &[AppRule], replacements: &[(String, String)]) -> usize {
+    vocab_file_row(apps, replacements) + 1
 }
 
 /// Cursor positions in the order the page draws them: the deterministic
@@ -146,7 +162,11 @@ fn display_order(apps: &[AppRule], replacements: &[(String, String)]) -> Vec<usi
 impl TextState {
     /// True while any of the page's fields is being typed into.
     pub fn is_editing(&self) -> bool {
-        self.editing.is_some() || self.model_edit.is_some() || self.language_edit.is_some()
+        self.editing.is_some()
+            || self.model_edit.is_some()
+            || self.language_edit.is_some()
+            || self.vocab_terms_edit.is_some()
+            || self.vocab_file_edit.is_some()
     }
 
     pub fn load() -> Result<Self, EditorError> {
@@ -182,6 +202,10 @@ impl TextState {
             .get_string("text", "language")
             .map(|raw| crate::config::text::normalize_language(&raw))
             .unwrap_or_else(|| "auto".to_string());
+        let vocab_terms = ed
+            .get_string_list("vocabulary", "terms")
+            .unwrap_or_default();
+        let vocab_terms_file = ed.get_string("vocabulary", "terms_file");
         let mut state = Self {
             spoken_punctuation: config.spoken_punctuation,
             smart_auto_submit: config.smart_auto_submit,
@@ -204,6 +228,12 @@ impl TextState {
             original_app_keys,
             replacements,
             original_keys,
+            original_vocab_terms: vocab_terms.clone(),
+            vocab_terms,
+            vocab_terms_edit: None,
+            original_vocab_terms_file: vocab_terms_file.clone(),
+            vocab_terms_file,
+            vocab_file_edit: None,
             cursor: 0,
             feedback: None,
             dirty_since_load: false,
@@ -346,6 +376,22 @@ impl TextState {
             }
         }
 
+        if self.vocab_terms != self.original_vocab_terms {
+            if self.vocab_terms.is_empty() {
+                ed.unset("vocabulary", "terms");
+            } else {
+                ed.set_string_list("vocabulary", "terms", &self.vocab_terms);
+            }
+        }
+
+        if self.vocab_terms_file != self.original_vocab_terms_file {
+            if let Some(path) = &self.vocab_terms_file {
+                ed.set_string("vocabulary", "terms_file", path);
+            } else {
+                ed.unset("vocabulary", "terms_file");
+            }
+        }
+
         // Both maps: write every current entry that changed, then unset any
         // original keys that are no longer in the list (deletions).
         save_table(
@@ -379,6 +425,8 @@ impl TextState {
                 self.original_language = self.language.clone();
                 self.original_keys = self.replacements.iter().map(|(k, _)| k.clone()).collect();
                 self.original_app_keys = self.apps.iter().map(|(k, _)| k.clone()).collect();
+                self.original_vocab_terms = self.vocab_terms.clone();
+                self.original_vocab_terms_file = self.vocab_terms_file.clone();
                 self.feedback = Some((
                     FeedbackLevel::Ok,
                     format!("Saved to {}", ed.path().display()),
@@ -430,16 +478,7 @@ impl TextState {
             3 => self.repair_sentence_breaks = !self.repair_sentence_breaks,
             4 => self.format_numbers = !self.format_numbers,
             5 => self.lard_disfluency = !self.lard_disfluency,
-            6 if cfg!(feature = "punctuation-casing") => {
-                self.punctuation_casing = !self.punctuation_casing
-            }
-            6 => {
-                self.feedback = Some((
-                    FeedbackLevel::Err,
-                    "This build has no learned punctuation and casing".into(),
-                ));
-                return;
-            }
+            6 => self.punctuation_casing = !self.punctuation_casing,
             7 => self.smart_auto_submit = !self.smart_auto_submit,
             _ => return,
         }
@@ -459,6 +498,16 @@ impl TextState {
         }
         if self.cursor == language_row() {
             self.language_edit = Some(TextInput::new(self.language.clone()));
+            return;
+        }
+        if self.cursor == vocab_terms_row(&self.apps, &self.replacements) {
+            self.vocab_terms_edit = Some(TextInput::new(self.vocab_terms.join(", ")));
+            return;
+        }
+        if self.cursor == vocab_file_row(&self.apps, &self.replacements) {
+            self.vocab_file_edit = Some(TextInput::new(
+                self.vocab_terms_file.clone().unwrap_or_default(),
+            ));
             return;
         }
         let add_app = add_app_row(&self.apps);
@@ -502,6 +551,20 @@ impl TextState {
             self.replacements.remove(idx);
             self.dirty_since_load = true;
             self.feedback = None;
+        } else if self.cursor == vocab_terms_row(&self.apps, &self.replacements) {
+            if !self.vocab_terms.is_empty() {
+                self.vocab_terms.clear();
+                self.dirty_since_load = true;
+                self.feedback = None;
+            }
+            return;
+        } else if self.cursor == vocab_file_row(&self.apps, &self.replacements) {
+            if self.vocab_terms_file.is_some() {
+                self.vocab_terms_file = None;
+                self.dirty_since_load = true;
+                self.feedback = None;
+            }
+            return;
         } else {
             return;
         }
@@ -682,7 +745,7 @@ pub fn rows(state: &TextState) -> Vec<FormRowSpec> {
         (EditList::Apps, EditTarget::Existing(i)) => app_row_index(i),
         (EditList::Replacements, EditTarget::Existing(i)) => replacement_row_index(&state.apps, i),
     });
-    let casing_compiled = cfg!(feature = "punctuation-casing");
+    let casing_compiled = true;
 
     let switches = state.switches();
     let switch_row = |i: usize| {
@@ -776,6 +839,30 @@ pub fn rows(state: &TextState) -> Vec<FormRowSpec> {
         state.cursor == add_idx,
         add_label,
         add_value,
+    ));
+
+    rows.push(FormRowSpec::heading("Vocabulary"));
+    let vocab_terms_value = match &state.vocab_terms_edit {
+        Some(input) => input.caret_string(),
+        None if state.vocab_terms.is_empty() => common::NOT_SET.to_string(),
+        None => state.vocab_terms.join(", "),
+    };
+    rows.push(FormRowSpec::setting(
+        state.cursor == vocab_terms_row(&state.apps, &state.replacements),
+        "vocabulary.terms",
+        vocab_terms_value,
+    ));
+    let vocab_file_value = match &state.vocab_file_edit {
+        Some(input) => input.caret_string(),
+        None => state
+            .vocab_terms_file
+            .clone()
+            .unwrap_or_else(|| common::NOT_SET.to_string()),
+    };
+    rows.push(FormRowSpec::setting(
+        state.cursor == vocab_file_row(&state.apps, &state.replacements),
+        "vocabulary.terms_file",
+        vocab_file_value,
     ));
     rows
 }
@@ -876,11 +963,7 @@ fn guidance(state: &TextState) -> Vec<Line<'static>> {
                 "A separate model that adds punctuation and capitals to engines \
                  that write neither. Engines that already punctuate are left alone.",
             ),
-            dim(if cfg!(feature = "punctuation-casing") {
-                "Set its model up separately; this page doesn't check it."
-            } else {
-                "This build doesn't include it, so the switch can't change here."
-            }),
+            dim("Set its model up separately; this page doesn't check it."),
         ],
         7 => vec![
             text(
@@ -924,6 +1007,23 @@ fn guidance(state: &TextState) -> Vec<Line<'static>> {
         _ if on_add_row => vec![
             text("Fix words voxtype gets wrong, such as names. Enter adds one."),
             dim("For example: vox type → voxtype, github → GitHub."),
+        ],
+        c if c == vocab_terms_row(&state.apps, &state.replacements) => vec![
+            text(
+                "Unified [vocabulary] terms apply globally across all transcription \
+                 engines and profiles (profile vocabularies merge on top).",
+            ),
+            dim(
+                "Enter edits a comma-separated list (e.g. Voxtype, Hyprland, PipeWire) \
+                 or JSON array; d clears.",
+            ),
+        ],
+        c if c == vocab_file_row(&state.apps, &state.replacements) => vec![
+            text(
+                "Path to a JSON array of strings loaded at daemon startup. Unified \
+                 [vocabulary] applies across every engine and profile.",
+            ),
+            dim("Example: ~/.config/voxtype/vocabulary.json. Enter edits; d clears."),
         ],
         _ => Vec::new(),
     }
@@ -980,6 +1080,61 @@ fn handle_state_key(state: &mut TextState, key: KeyEvent) -> Action {
                 let typed = input.buffer().to_string();
                 state.language_edit = None;
                 state.commit_language(&typed);
+            }
+        }
+        return Action::None;
+    }
+    if let Some(input) = state.vocab_terms_edit.as_mut() {
+        match input.handle_key(key) {
+            TextInputResult::Continue => {}
+            TextInputResult::Cancel => state.vocab_terms_edit = None,
+            TextInputResult::Commit => {
+                let typed = input.buffer().trim().to_string();
+                state.vocab_terms_edit = None;
+                if typed.is_empty() {
+                    state.vocab_terms.clear();
+                    state.dirty_since_load = true;
+                    state.feedback = None;
+                } else if typed.starts_with('[') {
+                    match serde_json::from_str::<Vec<String>>(&typed) {
+                        Ok(list) => {
+                            state.vocab_terms = list
+                                .into_iter()
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            state.dirty_since_load = true;
+                            state.feedback = None;
+                        }
+                        Err(e) => {
+                            state.feedback =
+                                Some((FeedbackLevel::Err, format!("Invalid JSON term list: {e}")));
+                        }
+                    }
+                } else {
+                    state.vocab_terms = typed
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    state.dirty_since_load = true;
+                    state.feedback = None;
+                }
+            }
+        }
+        return Action::None;
+    }
+    if let Some(input) = state.vocab_file_edit.as_mut() {
+        match input.handle_key(key) {
+            TextInputResult::Continue => {}
+            TextInputResult::Cancel => state.vocab_file_edit = None,
+            TextInputResult::Commit => {
+                let typed = input.buffer().trim().to_string();
+                state.vocab_file_edit = None;
+                state.vocab_terms_file = (!typed.is_empty()).then_some(typed);
+                state.dirty_since_load = true;
+                state.feedback = None;
             }
         }
         return Action::None;
@@ -1087,8 +1242,7 @@ mod tests {
             let saved = std::fs::read_to_string(&path).unwrap();
             let doc: toml::Value = saved.parse().unwrap();
             for key in keys {
-                let expected =
-                    key == *changed && (row != 6 || cfg!(feature = "punctuation-casing"));
+                let expected = key == *changed;
                 assert_eq!(
                     doc["text"][key].as_bool(),
                     Some(expected),
@@ -1488,12 +1642,14 @@ mod tests {
         state.replacements = (0..30)
             .map(|i| (format!("word{i}"), format!("Value{i}")))
             .collect();
-        // Up from the first switch wraps to Add. Down wraps back.
+        // Up from the first switch wraps to the last row (Vocabulary file).
         handle_state_key(&mut state, KeyCode::Up.into());
         assert_eq!(
             state.cursor,
-            add_row_index(&state.apps, &state.replacements)
+            vocab_file_row(&state.apps, &state.replacements)
         );
+        // Move to Add a replacement and verify it scrolls into view.
+        state.cursor = add_row_index(&state.apps, &state.replacements);
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 18)).unwrap();
         terminal
@@ -1526,7 +1682,7 @@ mod tests {
         let before = state.replacements.len();
         handle_state_key(&mut state, KeyCode::Delete.into());
         assert_eq!(state.replacements.len(), before - 1);
-        state.cursor = add_row_index(&state.apps, &state.replacements);
+        state.cursor = vocab_file_row(&state.apps, &state.replacements);
         handle_state_key(&mut state, KeyCode::Down.into());
         assert_eq!(state.cursor, 0);
     }
@@ -1590,11 +1746,71 @@ mod tests {
             "model path and dictation language are editable rows, not toggles"
         );
         assert_eq!(add_row_index(&[], &[]), 11);
-        assert_eq!(total_rows(&[], &[("vox".into(), "Vox".into())]), 13);
+        // +2 for unified [vocabulary] (terms and terms_file)
+        assert_eq!(total_rows(&[], &[("vox".into(), "Vox".into())]), 15);
         assert_eq!(
             total_rows(&[("slack".into(), true)], &[("vox".into(), "Vox".into())]),
-            14
+            16
         );
+    }
+
+    #[test]
+    fn unified_vocabulary_terms_and_file_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[text]\nspoken_punctuation = false\n").unwrap();
+        let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
+        let mut state = TextState::from_editor(&ed).unwrap();
+
+        // Edit vocabulary.terms via keyboard
+        state.cursor = vocab_terms_row(&state.apps, &state.replacements);
+        assert!(line_text(&guidance(&state)).contains("all transcription engines and profiles"));
+        handle_state_key(&mut state, KeyCode::Enter.into());
+        for ch in "Voxtype, Hyprland, PipeWire".chars() {
+            handle_state_key(&mut state, KeyCode::Char(ch).into());
+        }
+        handle_state_key(&mut state, KeyCode::Enter.into());
+        assert_eq!(state.vocab_terms, vec!["Voxtype", "Hyprland", "PipeWire"]);
+
+        // Edit vocabulary.terms_file via keyboard
+        state.cursor = vocab_file_row(&state.apps, &state.replacements);
+        handle_state_key(&mut state, KeyCode::Enter.into());
+        for ch in "~/.config/voxtype/vocab.json".chars() {
+            handle_state_key(&mut state, KeyCode::Char(ch).into());
+        }
+        handle_state_key(&mut state, KeyCode::Enter.into());
+        assert_eq!(
+            state.vocab_terms_file.as_deref(),
+            Some("~/.config/voxtype/vocab.json")
+        );
+
+        state.save_with_editor(&mut ed);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let cfg: crate::config::Config = toml::from_str(&saved).unwrap();
+        assert_eq!(
+            cfg.vocabulary.terms,
+            vec!["Voxtype", "Hyprland", "PipeWire"]
+        );
+        assert_eq!(
+            cfg.vocabulary.terms_file.as_deref(),
+            Some(std::path::Path::new("~/.config/voxtype/vocab.json"))
+        );
+
+        // Delete terms_file with 'd' and save -> unsets key
+        state.cursor = vocab_file_row(&state.apps, &state.replacements);
+        handle_state_key(&mut state, KeyCode::Char('d').into());
+        state.save_with_editor(&mut ed);
+        let doc: toml::Value = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+        assert!(doc["vocabulary"].get("terms_file").is_none());
+    }
+
+    fn line_text(lines: &[Line<'_>]) -> String {
+        lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .map(|span| span.content.as_ref())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     #[test]

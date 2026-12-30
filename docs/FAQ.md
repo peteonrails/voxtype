@@ -207,21 +207,17 @@ Depends on model and hardware. On a modern CPU:
 
 ### Does it use GPU acceleration?
 
-Yes! Voxtype supports optional GPU acceleration:
+Yes! Voxtype 2.0 auto-detects hardware acceleration inside the single unified binary:
 
-- **Vulkan** - Works on AMD, NVIDIA, and Intel GPUs (included in packages)
-- **CUDA** - NVIDIA GPUs (build from source)
-- **Metal** - Apple Silicon (included in the macOS release)
-- **HIP/ROCm** - AMD GPUs (build from source)
+- **Vulkan** - Works on AMD, NVIDIA, and Intel GPUs via `dlopen` (`libvulkan.so.1`) on both `x86_64` and `aarch64`
+- **Metal** - Apple Silicon (macOS)
+- **Hexagon NPU** - Detected automatically on Snapdragon X (`aarch64`)
 
-**Vulkan (easiest):** Packages include a pre-built Vulkan binary. Install the runtime and enable:
+Install your distro's Vulkan runtime (`vulkan-icd-loader` on Arch, `libvulkan1` on Debian/Ubuntu, `vulkan-loader` on Fedora) and check active acceleration with:
 
 ```bash
-# Install Vulkan runtime (Arch: vulkan-icd-loader, Debian: libvulkan1, Fedora: vulkan-loader)
-sudo voxtype setup gpu --enable
+voxtype info accel
 ```
-
-**Other backends:** Build from source with `cargo build --release --features gpu-cuda` (or `gpu-metal`, `gpu-hipblas`).
 
 GPU acceleration dramatically improves inference speed, especially for larger models. The `large-v3` model can achieve sub-second inference with GPU acceleration.
 

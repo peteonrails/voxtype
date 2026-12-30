@@ -145,13 +145,10 @@ Build scripts:
 
 ### Building Rust Binary
 
-The release workflow (`.github/workflows/build-macos.yml`) builds with
-`--features gpu-metal,native-engine`, so the macOS binary includes Whisper (with
-Metal), Parakeet (native GGUF), and the cloud engines. The ONNX and GGUF worker
-engines are Linux-only for now (#632).
+A standard release build includes all native `voxasr` GGUF engines (Whisper, Parakeet, Cohere, and curated GGUF models):
 
 ```bash
-cargo build --release --features gpu-metal,native-engine
+cargo build --release
 cp target/release/voxtype /Applications/Voxtype.app/Contents/MacOS/
 ```
 

@@ -198,13 +198,15 @@ pub fn read_token_file(path: &Path) -> Result<String, TodoistError> {
 
 impl HttpTodoist {
     pub fn new(base: impl Into<String>, store: TokenStore) -> Self {
+        let base = base.into();
+        let agent = crate::http::agent_builder_for_url(&base)
+            .timeout(std::time::Duration::from_secs(20))
+            .build();
         Self {
-            base: base.into(),
+            base,
             store,
             token_file: None,
-            agent: ureq::AgentBuilder::new()
-                .timeout(std::time::Duration::from_secs(20))
-                .build(),
+            agent,
         }
     }
 

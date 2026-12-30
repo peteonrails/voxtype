@@ -117,6 +117,8 @@ pub enum Scope {
 #[derive(Debug, Clone, Serialize)]
 pub struct Report {
     pub checks: Vec<Check>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legacy_artifacts: Vec<super::legacy_cleanup::LegacyArtifact>,
 }
 
 impl Report {
@@ -148,7 +150,7 @@ pub fn cpu_check(warning: Option<String>, in_vm: bool) -> Check {
             if in_vm {
                 "Running in a virtual machine: pass the host CPU features through (e.g. host-passthrough)"
             } else {
-                "Install a voxtype variant built for this CPU: sudo voxtype setup gpu --disable"
+                "Build voxtype from source for this CPU (e.g. RUSTFLAGS='-C target-cpu=native') or install a matching baseline package"
             },
         ),
         None if in_vm => Check::ok(
@@ -515,6 +517,22 @@ fn model_presence_check(
     };
     if let Some(path) = explicit {
         return if path.exists() {
+            if engine == "whisper" {
+                if let Ok(mut f) = std::fs::File::open(&path) {
+                    use std::io::Read;
+                    let mut head = [0u8; 48];
+                    let n = f.read(&mut head).unwrap_or(0);
+                    if n >= 4 && &head[..4] == b"lmgg" && n < 48 {
+                        return fail(
+                            format!(
+                                "{engine} model '{}' has a truncated ggml header ({n} of 48 bytes)",
+                                path.display()
+                            ),
+                            "Re-download the model or run: voxtype setup model".to_string(),
+                        );
+                    }
+                }
+            }
             Check::ok(id, format!("{engine} model: {}", path.display()))
         } else {
             fail(
@@ -623,10 +641,26 @@ pub fn lard_check(config: &Config, problem: Option<&super::lard::Problem>) -> Op
 
 /// Can the configured output mode deliver text?
 pub fn output_check(status: &OutputChainStatus, config: &Config, distro: Option<Distro>) -> Check {
+    output_check_for_compositor(status, config, distro, true)
+}
+
+/// Can the configured output mode deliver text, taking compositor virtual
+/// keyboard support into account?
+pub fn output_check_for_compositor(
+    status: &OutputChainStatus,
+    config: &Config,
+    distro: Option<Distro>,
+    compositor_supports_wtype: bool,
+) -> Check {
     const ID: &str = "output.method";
     let primary = super::configured_primary_method(status, &config.output);
 
     let install_hint = match status.display_server {
+        DisplayServer::Wayland if !compositor_supports_wtype => {
+            "Enable the RemoteDesktop portal: set [output] driver_order = [\"portal\"] \
+             (run: voxtype config set output.driver_order \"portal\")"
+                .to_string()
+        }
         DisplayServer::Wayland => format!(
             "Install wtype: {} (or eitype: cargo install eitype)",
             install_command(distro, &Package::same("wtype"))
@@ -1251,6 +1285,38 @@ pub fn systemd_unit_check(unit: &UnitState, daemon_running: bool) -> Check {
     }
 }
 
+/// On SELinux-enforcing hosts (e.g., Fedora Silverblue/Atomic), `systemd --user`
+/// blocks executing AppImages outside `~/.local/bin` with `203/EXEC`.
+pub fn selinux_appimage_check(
+    exec_path: Option<&Path>,
+    is_appimage: bool,
+    home: Option<&Path>,
+    xdg_bin_home: Option<&Path>,
+    selinux_enforcing: bool,
+) -> Option<Check> {
+    const ID: &str = "service.selinux";
+    if !selinux_enforcing || !is_appimage {
+        return None;
+    }
+    let path = exec_path?;
+    if !super::systemd::appimage_outside_local_bin(path, is_appimage, home, xdg_bin_home) {
+        return None;
+    }
+    Some(Check::warn(
+        ID,
+        format!(
+            "SELinux is enforcing and AppImage '{}' is outside ~/.local/bin \
+             (systemd --user fails with 203/EXEC)",
+            path.display()
+        ),
+        format!(
+            "mkdir -p ~/.local/bin && mv {} ~/.local/bin/voxtype.AppImage && \
+             restorecon -v ~/.local/bin/voxtype.AppImage && voxtype setup systemd",
+            path.display()
+        ),
+    ))
+}
+
 /// The local API (`[api]`): off, listening, or enabled but not answering,
 /// and whether it requires a key. Never shows the key.
 ///
@@ -1396,6 +1462,145 @@ fn probe_api(api: &crate::config::ApiConfig) -> Result<bool, String> {
     }
 }
 
+/// Check for leftover 1.x multi-binary/shim/systemd artifacts.
+pub fn legacy_artifacts_check(report: &super::legacy_cleanup::LegacyReport) -> Check {
+    const ID: &str = "binary.legacy_artifacts";
+    if report.is_empty() {
+        return Check::ok(ID, "No leftover 1.x binaries, shims, or service overrides");
+    }
+    let count = report.artifacts.len();
+    let user_fixable = report.user_fixable_count();
+    let mut fixes = Vec::new();
+    if user_fixable > 0 {
+        fixes.push("Run: voxtype setup migrate --cleanup-binaries".to_string());
+    }
+    fixes.extend(report.manual_remediations());
+    let fix = if fixes.is_empty() {
+        "Run: voxtype setup migrate --cleanup-binaries".to_string()
+    } else {
+        fixes.join("; ")
+    };
+    let summary = format!(
+        "Found {count} leftover 1.x binary/shim/systemd artifact(s) ({})",
+        report
+            .artifacts
+            .iter()
+            .take(3)
+            .map(|a| a.path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    if report.has_active_unit_or_shim() {
+        Check::error(ID, summary, fix)
+    } else {
+        Check::warn(ID, summary, fix)
+    }
+}
+
+/// Check KDE Plasma Wayland `kwin-type` readiness when running on KDE Wayland.
+pub fn kwin_type_check(
+    config: &Config,
+    is_kde_wayland: bool,
+    kwin_type_installed: bool,
+) -> Option<Check> {
+    const ID: &str = "output.kwin_type";
+    if !is_kde_wayland || config.output.mode == OutputMode::File {
+        return None;
+    }
+    let configured = config
+        .output
+        .driver_order
+        .as_ref()
+        .is_some_and(|list| list.contains(&crate::config::OutputDriver::KwinType));
+    Some(match (configured, kwin_type_installed) {
+        (true, true) => Check::ok(
+            ID,
+            "KDE Wayland: kwin-type is configured and installed for typing",
+        ),
+        (true, false) => Check::error(
+            ID,
+            "KDE Wayland: driver_order configures kwin-type, but `kwin-type` was not found on PATH",
+            "Install kwin-type (KWin >= 6.8), or choose another driver: voxtype config set output.driver_order \"eitype, wtype, clipboard\"",
+        ),
+        (false, true) => Check::ok(
+            ID,
+            "KDE Wayland: `kwin-type` is installed (opt in via `voxtype config set output.driver_order \"kwin-type, eitype, clipboard\"`)",
+        ),
+        (false, false) => Check::warn(
+            ID,
+            "KDE Wayland detected without `kwin-type` installed",
+            "Install `kwin-type` (KWin >= 6.8) or ensure `eitype` / `ydotool` is available for typing on KDE Wayland",
+        ),
+    })
+}
+
+/// Check configured engines, profiles, and `models_dir` for retired 1.x ONNX
+/// models, deprecated Whisper quantizations, and utility ONNX artifacts.
+pub fn model_upgrade_checks(config: &Config, models_dir: &Path) -> Vec<Check> {
+    let state = crate::model_upgrade::UpgradeState::load(&crate::model_upgrade::state_path());
+    let status = crate::model_upgrade::status_for_config_in(
+        config,
+        models_dir,
+        &state,
+        crate::model_upgrade::system_pin_command,
+    );
+    let mut checks = Vec::new();
+    if let Some(notice) = &status.removal_notice {
+        let fix = if let Some(first) = status.offers.first() {
+            format!(
+                "Migrate to {} / {}: voxtype setup migrate --accept {}",
+                first.engine, first.model, first.id
+            )
+        } else {
+            "Run: voxtype setup migrate".to_string()
+        };
+        checks.push(Check::error(
+            "transcription.legacy_model",
+            notice.message.clone(),
+            fix,
+        ));
+    }
+    for prof in &status.profile_offers {
+        let target_hint = prof
+            .offers
+            .first()
+            .map(|o| {
+                format!(
+                    "Migrate [profiles.{}] to {} / {}: voxtype setup migrate --profile {} --accept {}",
+                    prof.profile, o.engine, o.model, prof.profile, o.id
+                )
+            })
+            .unwrap_or_else(|| "Run: voxtype setup migrate".to_string());
+        checks.push(Check::error(
+            "transcription.legacy_profile",
+            format!(
+                "Profile [profiles.{}] uses 1.x {} model '{}' ({}), which is not supported in 2.0",
+                prof.profile, prof.current.engine, prof.current.model, prof.current.format
+            ),
+            target_hint,
+        ));
+    }
+    if !status.models_dir_artifacts.is_empty() {
+        let sample: Vec<&str> = status
+            .models_dir_artifacts
+            .iter()
+            .take(4)
+            .map(|a| a.name.as_str())
+            .collect();
+        checks.push(Check::warn(
+            "transcription.legacy_disk_models",
+            format!(
+                "Found {} unused 1.x model artifact(s) in {}: {} (never auto-deleted)",
+                status.models_dir_artifacts.len(),
+                models_dir.display(),
+                sample.join(", ")
+            ),
+            "Once migrated to a 2.0 model, clean up explicitly with: voxtype setup migrate --cleanup",
+        ));
+    }
+    checks
+}
+
 /// Turn a configured engine the running binary can't serve into a check.
 pub fn variant_check(mismatch: Option<&super::variant_check::VariantMismatch>) -> Check {
     const ID: &str = "binary.variant";
@@ -1421,6 +1626,42 @@ pub fn variant_check(mismatch: Option<&super::variant_check::VariantMismatch>) -
             )
         }
     }
+}
+
+/// Surface open Configuration Advisor optimization recommendations without
+/// duplicating advisor rule logic.
+pub fn advisor_check(report: &crate::advisor::AdvisorReport) -> Check {
+    const ID: &str = "advisor.recommendations";
+    let open: Vec<&crate::advisor::Suggestion> = report
+        .suggestions
+        .iter()
+        .filter(|s| s.status == crate::advisor::SuggestionStatus::Open)
+        .collect();
+    if open.is_empty() {
+        return Check::ok(ID, "No open optimization suggestions");
+    }
+    let preview: Vec<&str> = open.iter().take(3).map(|s| s.title.as_str()).collect();
+    let more = if open.len() > 3 {
+        format!(" (+{} more)", open.len() - 3)
+    } else {
+        String::new()
+    };
+    let noun = if open.len() == 1 {
+        "optimization tip"
+    } else {
+        "optimization tips"
+    };
+    Check::warn(
+        ID,
+        format!(
+            "{} {} available: {}{}",
+            open.len(),
+            noun,
+            preview.join("; "),
+            more
+        ),
+        "Review and apply with `voxtype advise` or Settings → Health",
+    )
 }
 
 /// Turn a GGUF `gguf_backend` the running build's worker lacks into a check.
@@ -1518,43 +1759,39 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
             let exists = path.exists();
             checks.push(path_check("config.file", "Config file", &path, exists));
         }
-        let inventory = super::binary::inventory();
-        checks.push(variant_check(
-            super::variant_check::detect_mismatch(config, &inventory).as_ref(),
-        ));
-        if let Some(active) = config.active_gguf() {
-            checks.push(gguf_backend_check(
-                super::variant_check::gguf_backend_mismatch(config).as_ref(),
-                active.section,
-                || {
-                    super::install_hint::hint(super::install_hint::Need::Variant(
-                        super::binary::Variant::WhisperVulkan,
-                    ))
-                },
-            ));
-        }
+        let legacy_report =
+            super::legacy_cleanup::inspect(&super::legacy_cleanup::SystemPaths::live());
+        checks.push(legacy_artifacts_check(&legacy_report));
 
         if linux {
-            // What `/usr/bin/voxtype` dispatches to. Source builds have no
-            // dispatcher; only their Vulkan feature is detectable.
-            let variant = inventory
-                .active_variant
-                .map(|v| v.binary_name().to_string())
-                .or_else(|| cfg!(feature = "gpu-vulkan").then(|| "voxtype-vulkan".to_string()));
-            let provider_missing = variant
-                .as_deref()
-                .filter(|v| v.starts_with("voxtype-onnx-"))
-                .and_then(super::gpu::unresolved_provider_deps);
-            let vulkan_ok =
-                variant.as_deref() == Some("voxtype-vulkan") && super::gpu::check_vulkan_runtime();
-            checks.extend(gpu_check(
-                variant.as_deref(),
+            let needs_vulkan_hint = matches!(
                 config.engine,
-                provider_missing,
-                vulkan_ok,
-                distro,
-            ));
+                TranscriptionEngine::Whisper
+                    | TranscriptionEngine::Parakeet
+                    | TranscriptionEngine::Cohere
+                    | TranscriptionEngine::Gguf
+            );
+            if needs_vulkan_hint {
+                let vulkan_ok = super::gpu::check_vulkan_runtime();
+                checks.push(if vulkan_ok {
+                    Check::ok("gpu.runtime", "Vulkan runtime available")
+                } else {
+                    Check::warn(
+                        "gpu.runtime",
+                        "Vulkan runtime (libvulkan.so.1) not detected; GPU acceleration falls back to CPU",
+                        format!(
+                            "Install the Vulkan loader and your GPU driver ({}) for GPU acceleration",
+                            install_command(distro, &VULKAN_LOADER)
+                        ),
+                    )
+                });
+            }
         }
+    }
+
+    let legacy_report = super::legacy_cleanup::inspect(&super::legacy_cleanup::SystemPaths::live());
+    if scope == Scope::Startup && !legacy_report.is_empty() {
+        checks.push(legacy_artifacts_check(&legacy_report));
     }
 
     checks.push(engine_model_check(
@@ -1562,6 +1799,7 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
         &models_dir,
         env_set("SONIOX_API_KEY"),
     ));
+    checks.extend(model_upgrade_checks(config, &models_dir));
     checks.extend(cloud_key_file_check(config));
     checks.extend(secondary_model_check(config, &models_dir));
     checks.extend(voxtype_cloud_checks(config));
@@ -1623,11 +1861,38 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
     }
 
     if config.output.mode != OutputMode::File {
-        let status = match scope {
+        let mut status = match scope {
             Scope::Full => super::detect_output_chain().await,
             Scope::Startup => super::detect_output_chain_quick(),
         };
-        checks.push(output_check(&status, config, distro));
+        #[cfg(all(feature = "portal", not(target_os = "macos")))]
+        if scope == Scope::Startup
+            && status.display_server == DisplayServer::Wayland
+            && config
+                .output
+                .driver_order
+                .as_deref()
+                .is_some_and(|o| o.contains(&crate::config::OutputDriver::Portal))
+        {
+            // Startup skips D-Bus probes; assume the configured portal driver is available
+            // rather than emitting a false-positive error notification.
+            status.portal.available = true;
+        }
+        checks.push(output_check_for_compositor(
+            &status,
+            config,
+            distro,
+            super::compositor_supports_virtual_keyboard(),
+        ));
+        if linux {
+            if let Some(kwin_check) = kwin_type_check(
+                config,
+                crate::output::kwtype::is_kde_wayland(),
+                status.kwin_type.installed,
+            ) {
+                checks.push(kwin_check);
+            }
+        }
     }
 
     // At startup the evdev listener reports its own failure (and exits), so
@@ -1662,6 +1927,35 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
         ));
     }
 
+    if linux && scope == Scope::Full {
+        let service_exec = super::systemd::installed_service_exec_start();
+        let persistent_exe = super::persistent_exe_path().ok();
+        let (exec_path, is_appimage) = if let Some(svc) = service_exec.as_deref() {
+            let running_as_same =
+                persistent_exe.as_deref() == Some(svc) && super::is_running_in_own_appimage();
+            (
+                Some(svc),
+                super::systemd::has_appimage_extension(svc) || running_as_same,
+            )
+        } else {
+            let exe = persistent_exe.as_deref();
+            let appimage = super::is_running_in_own_appimage()
+                || exe.is_some_and(super::systemd::has_appimage_extension);
+            (exe, appimage)
+        };
+        let home = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf());
+        let xdg_bin_home = std::env::var_os("XDG_BIN_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        checks.extend(selinux_appimage_check(
+            exec_path,
+            is_appimage,
+            home.as_deref(),
+            xdg_bin_home.as_deref(),
+            super::systemd::is_selinux_enforcing(),
+        ));
+    }
+
     if scope == Scope::Full {
         let running = crate::daemon_status::is_daemon_running();
         let api = config.api.clone();
@@ -1690,9 +1984,30 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
 
     if scope == Scope::Full {
         checks.extend(skill_check(&super::skill::needs_attention()));
+
+        let config_owned = config.clone();
+        let config_path_owned = config_path.map(Path::to_path_buf);
+        let advisor_report = tokio::task::spawn_blocking(move || {
+            let state_path = crate::advisor::default_state_path();
+            let input = crate::advisor::gather_input(
+                &config_owned,
+                config_path_owned.as_deref(),
+                &crate::advisor::CliOverrides::default(),
+                &state_path,
+            );
+            crate::advisor::analyze(&input, false)
+        })
+        .await
+        .ok();
+        if let Some(advisor_report) = advisor_report {
+            checks.push(advisor_check(&advisor_report));
+        }
     }
 
-    Report { checks }
+    Report {
+        checks,
+        legacy_artifacts: legacy_report.artifacts,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1717,6 +2032,7 @@ fn heading(id: &str) -> &'static str {
         "service" => "Service",
         "api" => "Local API",
         "agents" => "Coding agents",
+        "advisor" => "Optimization tips",
         _ => "Other",
     }
 }
@@ -1774,6 +2090,7 @@ pub fn render_json(report: &Report) -> String {
         "errors": report.count(Severity::Error),
         "warnings": report.count(Severity::Warn),
         "checks": report.checks,
+        "legacy_artifacts": report.legacy_artifacts,
     });
     serde_json::to_string_pretty(&value).unwrap_or_default()
 }
@@ -2015,6 +2332,29 @@ mod tests {
         let check = engine_model_check(&Config::default(), dir.path(), false);
         assert_eq!(check.severity, Severity::Error);
         assert!(check.message.contains("damaged"), "{}", check.message);
+    }
+
+    #[test]
+    fn truncated_lmgg_whisper_model_is_flagged_not_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ggml-base.en.bin"), b"lmgg\x00\x00").unwrap();
+        let check = engine_model_check(&Config::default(), dir.path(), false);
+        assert_ne!(check.severity, Severity::Ok);
+        assert!(check.message.contains("incomplete"), "{}", check.message);
+
+        let mut explicit_cfg = Config::default();
+        let explicit_path = dir.path().join("custom-trunc.bin");
+        let mut trunc = b"lmgg".to_vec();
+        trunc.resize(47, 0);
+        std::fs::write(&explicit_path, trunc).unwrap();
+        explicit_cfg.whisper.model = explicit_path.display().to_string();
+        let explicit_check = engine_model_check(&explicit_cfg, dir.path(), false);
+        assert_ne!(explicit_check.severity, Severity::Ok);
+        assert!(
+            explicit_check.message.contains("truncated ggml header"),
+            "{}",
+            explicit_check.message
+        );
     }
 
     #[test]
@@ -3070,7 +3410,57 @@ mod tests {
     }
 
     fn report(checks: Vec<Check>) -> Report {
-        Report { checks }
+        Report {
+            checks,
+            legacy_artifacts: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn legacy_artifacts_check_distinguishes_active_shim_from_inert_binaries() {
+        use super::super::legacy_cleanup::{ArtifactKind, LegacyArtifact, LegacyReport};
+        assert_eq!(
+            legacy_artifacts_check(&LegacyReport::default()).severity,
+            Severity::Ok
+        );
+        let inert = LegacyReport {
+            artifacts: vec![LegacyArtifact {
+                kind: ArtifactKind::LegacyBinary,
+                path: PathBuf::from("/usr/lib/voxtype/voxtype-avx2"),
+                detail: "stale".into(),
+                writable_by_user: false,
+                safe_auto_fix: false,
+                remediation_command: "sudo rm -f /usr/lib/voxtype/voxtype-avx2".into(),
+                owned_by_package: None,
+            }],
+        };
+        assert_eq!(legacy_artifacts_check(&inert).severity, Severity::Warn);
+
+        let active = LegacyReport {
+            artifacts: vec![LegacyArtifact {
+                kind: ArtifactKind::SystemdUnit,
+                path: PathBuf::from("/home/u/.config/systemd/user/voxtype.service"),
+                detail: "stale".into(),
+                writable_by_user: true,
+                safe_auto_fix: true,
+                remediation_command: "voxtype setup migrate --cleanup-binaries --yes".into(),
+                owned_by_package: None,
+            }],
+        };
+        assert_eq!(legacy_artifacts_check(&active).severity, Severity::Error);
+    }
+
+    #[test]
+    fn kwin_type_check_reports_kde_wayland_status() {
+        let mut cfg = Config::default();
+        assert!(kwin_type_check(&cfg, false, false).is_none());
+        let warn = kwin_type_check(&cfg, true, false).unwrap();
+        assert_eq!(warn.severity, Severity::Warn);
+        let ok = kwin_type_check(&cfg, true, true).unwrap();
+        assert_eq!(ok.severity, Severity::Ok);
+        cfg.output.driver_order = Some(vec![crate::config::OutputDriver::KwinType]);
+        let err = kwin_type_check(&cfg, true, false).unwrap();
+        assert_eq!(err.severity, Severity::Error);
     }
 
     #[test]
@@ -3382,5 +3772,251 @@ mod tests {
         let loose = find(&voxtype_cloud_checks(&config), "cloud.license_key");
         assert_eq!(loose.severity, Severity::Error);
         assert!(loose.message.contains("chmod 600"), "{}", loose.message);
+    }
+
+    #[test]
+    fn advisor_check_surfaces_open_optimization_tips_cleanly() {
+        use crate::advisor::{
+            AdvisorReport, Category, Confidence, ConfiguredSummary, DetectedEnvironment,
+            Suggestion, SuggestionStatus, VerifiedAcceleration, SCHEMA_VERSION,
+        };
+
+        let make_report = |suggestions: Vec<Suggestion>| AdvisorReport {
+            schema: SCHEMA_VERSION,
+            healthy: suggestions
+                .iter()
+                .all(|s| s.status != SuggestionStatus::Open),
+            config_path: None,
+            effective_settings: Vec::new(),
+            configured: ConfiguredSummary::from_config(&Config::default()),
+            detected: DetectedEnvironment {
+                display_server: "Wayland".into(),
+                desktop: Some("Hyprland".into()),
+                cpu_avx2: true,
+                cpu_avx512: false,
+                gpu_nvidia: false,
+                gpu_amd: true,
+                gpu_intel: false,
+                vulkan_runtime_available: true,
+                vulkan_blocker: None,
+                intel_npu_detected: false,
+                hexagon_npu_detected: false,
+                hexagon_npu_issue: None,
+                total_memory_mb: Some(16_384),
+                available_memory_mb: Some(10_000),
+                available_drivers: vec!["wtype".into(), "wl-copy".into()],
+                installed_drivers: vec!["wtype".into(), "wl-copy".into()],
+                probe_failures: Vec::new(),
+            },
+            verified_acceleration: VerifiedAcceleration::unknown_not_running(),
+            benchmark: None,
+            suggestions,
+            dismissed_count: 0,
+            undo_available: None,
+        };
+
+        let make_tip = |id: &str, title: &str, status: SuggestionStatus| Suggestion {
+            id: id.into(),
+            category: Category::Output,
+            title: title.into(),
+            summary: title.into(),
+            evidence: Vec::new(),
+            evidence_fingerprint: "abc".into(),
+            benefit: "faster".into(),
+            downside: "none".into(),
+            confidence: Confidence::High,
+            is_estimate: false,
+            prerequisites: Vec::new(),
+            download_bytes: 0,
+            license: None,
+            restart_required: true,
+            applicable: true,
+            unavailable_reason: None,
+            changes: Vec::new(),
+            status,
+        };
+
+        // Healthy report -> Ok check, no fix line
+        let ok = advisor_check(&make_report(Vec::new()));
+        assert_eq!(ok.id, "advisor.recommendations");
+        assert_eq!(ok.severity, Severity::Ok);
+        assert_eq!(ok.fix, None);
+        assert_eq!(heading(ok.id), "Optimization tips");
+
+        // Dismissed-only suggestions -> still Ok
+        let dismissed_only = advisor_check(&make_report(vec![make_tip(
+            "vad.silence-trim",
+            "Enable VAD",
+            SuggestionStatus::Dismissed,
+        )]));
+        assert_eq!(dismissed_only.severity, Severity::Ok);
+
+        // Open suggestions -> Warn (never Error) pointing to voxtype advise / Settings → Health
+        let tips = advisor_check(&make_report(vec![
+            make_tip(
+                "output.high-type-delay",
+                "Remove typing delay",
+                SuggestionStatus::Open,
+            ),
+            make_tip("vad.silence-trim", "Enable VAD", SuggestionStatus::Open),
+            make_tip(
+                "whisper.context-window",
+                "Enable context window",
+                SuggestionStatus::Open,
+            ),
+            make_tip(
+                "cloud.opus-upload",
+                "Use Opus uploads",
+                SuggestionStatus::Open,
+            ),
+        ]));
+        assert_eq!(tips.severity, Severity::Warn);
+        assert!(tips.message.contains("4 optimization tips available"));
+        assert!(tips.message.contains("Remove typing delay"));
+        assert!(tips.message.contains("(+1 more)"));
+        let fix = tips.fix.as_deref().unwrap();
+        assert!(fix.contains("voxtype advise"), "{fix}");
+        assert!(fix.contains("Settings → Health"), "{fix}");
+
+        // Rendered text includes the "Optimization tips:" heading
+        let rendered = render_text(
+            &Report {
+                checks: vec![tips],
+                legacy_artifacts: Vec::new(),
+            },
+            false,
+        );
+        assert!(rendered.contains("\nOptimization tips:\n"), "{rendered}");
+        assert!(rendered.contains("All checks passed!"), "{rendered}");
+    }
+
+    #[test]
+    fn output_check_for_compositor_recommends_portal_on_gnome_kde_without_typers() {
+        let config = Config::default();
+        // Simulates Scope::Startup on GNOME/KDE Wayland: portal.available is false,
+        // no CLI typers installed, no clipboard.
+        let status_none =
+            super::super::build_output_chain(DisplayServer::Wayland, false, |_| None, true);
+        let check_none =
+            output_check_for_compositor(&status_none, &config, Some(Distro::FedoraAtomic), false);
+        assert_eq!(check_none.severity, Severity::Error);
+        let fix_none = check_none.fix.as_deref().unwrap();
+        assert!(
+            fix_none.contains("[output] driver_order = [\"portal\"]"),
+            "{fix_none}"
+        );
+        assert!(
+            fix_none.contains("voxtype config set output.driver_order \"portal\""),
+            "{fix_none}"
+        );
+        assert!(!fix_none.contains("wtype"), "{fix_none}");
+
+        // Clipboard-only (wl-copy) on GNOME/KDE Wayland also recommends portal.
+        let status_clip = super::super::build_output_chain(
+            DisplayServer::Wayland,
+            false,
+            |t| (t == "wl-copy").then(|| "/usr/bin/wl-copy".to_string()),
+            true,
+        );
+        let check_clip =
+            output_check_for_compositor(&status_clip, &config, Some(Distro::FedoraAtomic), false);
+        assert_eq!(check_clip.severity, Severity::Warn);
+        let fix_clip = check_clip.fix.as_deref().unwrap();
+        assert!(
+            fix_clip.contains("[output] driver_order = [\"portal\"]"),
+            "{fix_clip}"
+        );
+
+        // On FedoraAtomic with wlroots compositor (compositor_supports_wtype == true),
+        // emits rpm-ostree install wtype.
+        let check_wlroots =
+            output_check_for_compositor(&status_none, &config, Some(Distro::FedoraAtomic), true);
+        assert_eq!(check_wlroots.severity, Severity::Error);
+        assert!(
+            check_wlroots
+                .fix
+                .as_deref()
+                .unwrap()
+                .contains("rpm-ostree install wtype"),
+            "{:?}",
+            check_wlroots.fix
+        );
+    }
+
+    #[test]
+    fn selinux_appimage_check_flags_outside_local_bin_including_renamed() {
+        let home = Path::new("/home/alice");
+        // Enforcing + .AppImage outside ~/.local/bin -> Warn with 203/EXEC fix.
+        let check = selinux_appimage_check(
+            Some(Path::new(
+                "/home/alice/Downloads/voxtype-2.0.0-x86_64.AppImage",
+            )),
+            true,
+            Some(home),
+            None,
+            true,
+        )
+        .expect("should warn");
+        assert_eq!(check.id, "service.selinux");
+        assert_eq!(heading(check.id), "Service");
+        assert_eq!(check.severity, Severity::Warn);
+        assert!(check.message.contains("203/EXEC"), "{}", check.message);
+        let fix = check.fix.as_deref().unwrap();
+        assert!(fix.contains("mkdir -p ~/.local/bin"), "{fix}");
+        assert!(
+            fix.contains("restorecon -v ~/.local/bin/voxtype.AppImage"),
+            "{fix}"
+        );
+        assert!(fix.contains("voxtype setup systemd"), "{fix}");
+
+        // Renamed AppImage (no .AppImage suffix) still caught via is_appimage = true.
+        let renamed = selinux_appimage_check(
+            Some(Path::new("/home/alice/Downloads/voxtype")),
+            true,
+            Some(home),
+            None,
+            true,
+        );
+        assert!(renamed.is_some());
+
+        // Inside ~/.local/bin -> Ok (None).
+        assert!(selinux_appimage_check(
+            Some(Path::new("/home/alice/.local/bin/voxtype.AppImage")),
+            true,
+            Some(home),
+            None,
+            true,
+        )
+        .is_none());
+
+        // Inside XDG_BIN_HOME -> Ok (None).
+        assert!(selinux_appimage_check(
+            Some(Path::new("/home/alice/bin/voxtype.AppImage")),
+            true,
+            Some(home),
+            Some(Path::new("/home/alice/bin")),
+            true,
+        )
+        .is_none());
+
+        // Not enforcing -> None.
+        assert!(selinux_appimage_check(
+            Some(Path::new("/home/alice/Downloads/voxtype.AppImage")),
+            true,
+            Some(home),
+            None,
+            false,
+        )
+        .is_none());
+
+        // Not an AppImage -> None.
+        assert!(selinux_appimage_check(
+            Some(Path::new("/usr/bin/voxtype")),
+            false,
+            Some(home),
+            None,
+            true,
+        )
+        .is_none());
     }
 }

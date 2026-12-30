@@ -132,6 +132,19 @@ impl From<&crate::config::HistoryConfig> for HistoryMenu {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     OpenSettings,
+    /// Open Settings on the Health / Configuration Advisor section
+    /// (Omarchy panel `Health` section, GTK4 settings window on `Health`, or
+    /// `voxtype advise` in a terminal).
+    OpenHealth,
+    /// Launch Guided Voice Calibration (`voxtype setup calibrate` in a
+    /// terminal, or Settings → Audio fallback).
+    OpenCalibration,
+    /// Explicitly dismiss the currently shown tray guidance item in
+    /// `advisor.json`.
+    DismissGuidance,
+    /// Explicitly dismiss the post-migration "Remove old model files" prompt
+    /// in `advisor.json`.
+    DismissCleanup,
     OpenHistory,
     EnableHistory,
     CopyLastTranscript,
@@ -196,8 +209,9 @@ impl TrayAction {
 /// object says; it never decides which model is better.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UpgradeMenu {
-    /// Offer titles, recommended first. Declined offers stay: they can still
-    /// be accepted, so the menu keeps offering them.
+    /// Open (non-declined) offer titles, recommended first. Declined offers
+    /// are excluded from the tray prompt/badge/tooltip (users can still switch
+    /// models manually in Settings anytime).
     pub offers: Vec<String>,
     /// Old model files are waiting to be removed.
     pub cleanup: bool,
@@ -206,15 +220,29 @@ pub struct UpgradeMenu {
 impl UpgradeMenu {
     /// Reads the contract object. Anything unexpected, including `null`,
     /// reads as "nothing to offer" rather than an error.
+    ///
+    /// Declined offers (`declined == true`) are filtered out so declining an
+    /// offer clears the tray prompt, tooltip suffix, and corner badge dot.
     pub fn from_status_value(value: &serde_json::Value) -> Self {
         let mut recommended = Vec::new();
         let mut rest = Vec::new();
-        for offer in value
+        let top_offers = value
             .get("offers")
             .and_then(|o| o.as_array())
             .into_iter()
+            .flatten();
+        let profile_offers = value
+            .get("profile_offers")
+            .and_then(|p| p.as_array())
+            .into_iter()
             .flatten()
-        {
+            .filter_map(|p| p.get("offers").and_then(|o| o.as_array()))
+            .flatten();
+
+        for offer in top_offers.chain(profile_offers) {
+            if offer.get("declined").and_then(|v| v.as_bool()) == Some(true) {
+                continue;
+            }
             let Some(id) = offer.get("id").and_then(|v| v.as_str()) else {
                 continue;
             };
@@ -239,6 +267,25 @@ impl UpgradeMenu {
     pub fn has_offers(&self) -> bool {
         !self.offers.is_empty()
     }
+
+    /// Build a standalone [`crate::advisor::TrayGuidance`] from open offers in
+    /// this [`UpgradeMenu`], when no full Advisor report is available.
+    pub fn to_guidance(&self) -> Option<crate::advisor::TrayGuidance> {
+        if self.offers.is_empty() {
+            return None;
+        }
+        let fingerprint = self.offers.join("|");
+        Some(crate::advisor::TrayGuidance {
+            label: "Model update available...".to_string(),
+            tooltip_summary: "model update available".to_string(),
+            badge: true,
+            target: crate::advisor::TrayGuidanceTarget::ModelUpgrade,
+            fingerprint,
+            nudge_id: crate::advisor::TRAY_NUDGE_MODEL_UPDATE.to_string(),
+            urgent: false,
+            details: self.offers.clone(),
+        })
+    }
 }
 
 type Actions = Arc<dyn Fn(TrayAction) + Send + Sync>;
@@ -247,6 +294,8 @@ struct VoxtypeTray {
     actions: Actions,
     language: Option<Arc<Mutex<crate::language_selection::LanguageMenu>>>,
     upgrade: UpgradeMenu,
+    /// Consolidated, low-nag tray guidance (at most one active item).
+    guidance: Option<crate::advisor::TrayGuidance>,
     meeting: MeetingMenu,
     history: HistoryMenu,
     /// When Start Meeting was clicked, while waiting for the daemon.
@@ -326,7 +375,65 @@ impl VoxtypeTray {
         )
     }
 
-    /// The meeting entries, next to the dictation ones.
+    /// The history entry: a single compact submenu when enabled so history
+    /// controls do not expand the top-level menu past compact tray heights.
+    fn history_item(&self) -> ksni::MenuItem<Self> {
+        if !self.history.enabled {
+            return StandardItem {
+                label: "Enable History".into(),
+                activate: Box::new(|this: &mut Self| (this.actions)(TrayAction::EnableHistory)),
+                ..Default::default()
+            }
+            .into();
+        }
+        SubMenu {
+            label: if self.history.paused {
+                "History (paused)"
+            } else {
+                "History"
+            }
+            .into(),
+            submenu: vec![
+                StandardItem {
+                    label: "Open History...".into(),
+                    activate: Box::new(|this: &mut Self| (this.actions)(TrayAction::OpenHistory)),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: "Copy last transcript".into(),
+                    activate: Box::new(|this: &mut Self| {
+                        (this.actions)(TrayAction::CopyLastTranscript)
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: if self.history.paused {
+                        "Resume History (paused)"
+                    } else {
+                        "Pause History"
+                    }
+                    .into(),
+                    activate: Box::new(|this: &mut Self| {
+                        (this.actions)(if this.history.paused {
+                            TrayAction::ResumeHistory
+                        } else {
+                            TrayAction::PauseHistory
+                        })
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            ],
+            ..Default::default()
+        }
+        .into()
+    }
+
+    /// The meeting entries: one compact `Meetings` submenu while idle so the
+    /// tray menu fits comfortably inside 420px popups, expanding to direct
+    /// top-level `Stop`/`Pause`/`Resume` controls only while a meeting is active.
     fn meeting_items(&self) -> Vec<ksni::MenuItem<Self>> {
         fn entry(
             label: &str,
@@ -387,42 +494,74 @@ impl VoxtypeTray {
                 can_start,
             )];
         }
+        let open_meetings = StandardItem {
+            label: "Meetings...".into(),
+            activate: Box::new(|this: &mut Self| (this.actions)(TrayAction::OpenMeetings)),
+            ..Default::default()
+        }
+        .into();
         match self.meeting_state() {
-            MeetingTrayState::Idle => vec![StandardItem {
-                label: "Start Meeting".into(),
-                enabled: can_start(self),
-                activate: Box::new(|this: &mut VoxtypeTray| {
-                    if can_start(this) {
-                        this.starting = Some(std::time::Instant::now());
-                        if let Some(tx) = &this.start_clicked {
-                            let _ = tx.send(());
-                        }
-                        (this.actions)(TrayAction::StartMeeting);
+            MeetingTrayState::Idle => vec![SubMenu {
+                label: "Meetings".into(),
+                submenu: vec![
+                    StandardItem {
+                        label: "Start Meeting".into(),
+                        enabled: can_start(self),
+                        activate: Box::new(|this: &mut VoxtypeTray| {
+                            if can_start(this) {
+                                this.starting = Some(std::time::Instant::now());
+                                if let Some(tx) = &this.start_clicked {
+                                    let _ = tx.send(());
+                                }
+                                (this.actions)(TrayAction::StartMeeting);
+                            }
+                        }),
+                        ..Default::default()
                     }
-                }),
+                    .into(),
+                    open_meetings,
+                ],
                 ..Default::default()
             }
             .into()],
-            MeetingTrayState::Starting => vec![entry(
-                "Starting Meeting...",
-                false,
-                TrayAction::StartMeeting,
-                |_| false,
-            )],
+            MeetingTrayState::Starting => vec![SubMenu {
+                label: "Meetings".into(),
+                submenu: vec![
+                    entry(
+                        "Starting Meeting...",
+                        false,
+                        TrayAction::StartMeeting,
+                        |_| false,
+                    ),
+                    open_meetings,
+                ],
+                ..Default::default()
+            }
+            .into()],
+            MeetingTrayState::Finalizing => vec![SubMenu {
+                label: "Meetings".into(),
+                submenu: vec![
+                    entry(
+                        "Finishing Meeting...",
+                        false,
+                        TrayAction::StopMeeting,
+                        |_| false,
+                    ),
+                    open_meetings,
+                ],
+                ..Default::default()
+            }
+            .into()],
             MeetingTrayState::Recording => vec![
                 entry("Stop Meeting", true, TrayAction::StopMeeting, active),
                 entry("Pause Meeting", true, TrayAction::PauseMeeting, recording),
+                open_meetings,
             ],
             MeetingTrayState::Paused => vec![
                 entry("Stop Meeting", true, TrayAction::StopMeeting, active),
                 entry("Resume Meeting", true, TrayAction::ResumeMeeting, paused),
+                open_meetings,
             ],
-            MeetingTrayState::Finalizing => vec![entry(
-                "Finishing Meeting...",
-                false,
-                TrayAction::StopMeeting,
-                |_| false,
-            )],
         }
     }
 
@@ -576,32 +715,105 @@ impl VoxtypeTray {
         .into()
     }
 
-    /// Persistent entries while an upgrade is on offer or old files are left
-    /// over. No notification: the menu item (and the icon badge) is the whole
-    /// prompt, and it stays until the offer is gone.
-    fn upgrade_items(&self) -> Vec<ksni::MenuItem<Self>> {
-        let mut items = Vec::new();
-        if self.upgrade.has_offers() {
-            items.push(
+    /// Consolidated low-nag guidance entry (at most ONE row under `Settings...`)
+    /// plus optional post-migration old-model cleanup when pending and not
+    /// dismissed.
+    fn guidance_items(&self) -> Vec<ksni::MenuItem<Self>> {
+        use crate::advisor::TrayGuidanceTarget;
+
+        let mut items: Vec<ksni::MenuItem<Self>> = Vec::new();
+        if let Some(g) = &self.guidance {
+            let (primary_label, primary_action) = match g.target {
+                TrayGuidanceTarget::Health if g.urgent => {
+                    ("Open 2.0 upgrade & Health...", TrayAction::OpenHealth)
+                }
+                TrayGuidanceTarget::Health => {
+                    ("Open Health & recommendations...", TrayAction::OpenHealth)
+                }
+                TrayGuidanceTarget::ModelUpgrade => {
+                    ("Review model update...", TrayAction::OpenModelUpgrade)
+                }
+                TrayGuidanceTarget::Calibrate => (
+                    "Run Guided Voice Calibration...",
+                    TrayAction::OpenCalibration,
+                ),
+            };
+            let mut submenu: Vec<ksni::MenuItem<Self>> = vec![
                 StandardItem {
-                    label: "Model update available...".into(),
-                    icon_name: "software-update-available-symbolic".into(),
+                    label: primary_label.into(),
+                    icon_data: MENU_ICON_UPDATE.to_vec(),
+                    activate: Box::new(move |this: &mut Self| (this.actions)(primary_action)),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: "Dismiss reminder".into(),
                     activate: Box::new(|this: &mut Self| {
-                        (this.actions)(TrayAction::OpenModelUpgrade)
+                        (this.actions)(TrayAction::DismissGuidance)
                     }),
                     ..Default::default()
                 }
                 .into(),
-            );
-        }
-        if self.upgrade.cleanup {
+            ];
+            // Keep alerts to at most ONE top-level row by folding pending model
+            // cleanup inside the active guidance submenu.
+            if self.upgrade.cleanup {
+                submenu.push(MenuItem::Separator);
+                submenu.push(
+                    StandardItem {
+                        label: "Remove old model files".into(),
+                        icon_data: MENU_ICON_TRASH.to_vec(),
+                        activate: Box::new(|this: &mut Self| {
+                            (this.actions)(TrayAction::CleanupOldModels)
+                        }),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+                submenu.push(
+                    StandardItem {
+                        label: "Keep old files (dismiss)".into(),
+                        activate: Box::new(|this: &mut Self| {
+                            (this.actions)(TrayAction::DismissCleanup)
+                        }),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
             items.push(
-                StandardItem {
+                SubMenu {
+                    label: g.label.clone(),
+                    icon_data: MENU_ICON_UPDATE.to_vec(),
+                    submenu,
+                    ..Default::default()
+                }
+                .into(),
+            );
+        } else if self.upgrade.cleanup {
+            items.push(
+                SubMenu {
                     label: "Remove old model files".into(),
-                    icon_name: "user-trash-symbolic".into(),
-                    activate: Box::new(|this: &mut Self| {
-                        (this.actions)(TrayAction::CleanupOldModels)
-                    }),
+                    icon_data: MENU_ICON_TRASH.to_vec(),
+                    submenu: vec![
+                        StandardItem {
+                            label: "Remove old model files".into(),
+                            icon_data: MENU_ICON_TRASH.to_vec(),
+                            activate: Box::new(|this: &mut Self| {
+                                (this.actions)(TrayAction::CleanupOldModels)
+                            }),
+                            ..Default::default()
+                        }
+                        .into(),
+                        StandardItem {
+                            label: "Keep old files (dismiss)".into(),
+                            activate: Box::new(|this: &mut Self| {
+                                (this.actions)(TrayAction::DismissCleanup)
+                            }),
+                            ..Default::default()
+                        }
+                        .into(),
+                    ],
                     ..Default::default()
                 }
                 .into(),
@@ -611,12 +823,12 @@ impl VoxtypeTray {
     }
 
     fn badged(&self) -> bool {
-        self.upgrade.has_offers() && self.state == TrayState::Idle
+        self.guidance.as_ref().is_some_and(|g| g.badge) && self.state == TrayState::Idle
     }
 
     fn tooltip_title(&self) -> String {
-        if self.upgrade.has_offers() {
-            format!("Voxtype: {} (model update available)", self.status_text())
+        if let Some(g) = &self.guidance {
+            format!("Voxtype: {} ({})", self.status_text(), g.tooltip_summary)
         } else {
             format!("Voxtype: {}", self.status_text())
         }
@@ -650,10 +862,12 @@ impl Tray for VoxtypeTray {
         self.state.sni_status()
     }
     fn tool_tip(&self) -> ToolTip {
-        let description = if self.upgrade.has_offers() {
-            format!("{}\n{}", self.status_text(), self.upgrade.offers.join("\n"))
-        } else {
-            self.status_text()
+        let description = match &self.guidance {
+            Some(g) if !g.details.is_empty() => {
+                format!("{}\n{}", self.status_text(), g.details.join("\n"))
+            }
+            Some(g) => format!("{}\n{}", self.status_text(), g.tooltip_summary),
+            None => self.status_text(),
         };
         ToolTip {
             // Omarchy's compact tooltip displays the title, not the body.
@@ -677,76 +891,18 @@ impl Tray for VoxtypeTray {
         menu.push(
             StandardItem {
                 label: "Settings...".into(),
-                icon_name: "preferences-system-symbolic".into(),
+                icon_data: MENU_ICON_SETTINGS.to_vec(),
                 activate: Box::new(|this: &mut Self| (this.actions)(TrayAction::OpenSettings)),
                 ..Default::default()
             }
             .into(),
         );
-        menu.extend(self.upgrade_items());
+        menu.extend(self.guidance_items());
+        menu.push(self.history_item());
+        menu.extend(self.meeting_items());
+        menu.push(self.language_menu());
+        menu.push(MenuItem::Separator);
         menu.push(
-            StandardItem {
-                label: if self.history.enabled {
-                    "History"
-                } else {
-                    "Enable History"
-                }
-                .into(),
-                activate: Box::new(|this: &mut Self| {
-                    (this.actions)(if this.history.enabled {
-                        TrayAction::OpenHistory
-                    } else {
-                        TrayAction::EnableHistory
-                    })
-                }),
-                ..Default::default()
-            }
-            .into(),
-        );
-        if self.history.enabled {
-            menu.push(
-                StandardItem {
-                    label: "Copy last transcript".into(),
-                    activate: Box::new(|this: &mut Self| {
-                        (this.actions)(TrayAction::CopyLastTranscript)
-                    }),
-                    ..Default::default()
-                }
-                .into(),
-            );
-            menu.push(
-                StandardItem {
-                    label: if self.history.paused {
-                        "Resume History (paused)"
-                    } else {
-                        "Pause History"
-                    }
-                    .into(),
-                    activate: Box::new(|this: &mut Self| {
-                        (this.actions)(if this.history.paused {
-                            TrayAction::ResumeHistory
-                        } else {
-                            TrayAction::PauseHistory
-                        })
-                    }),
-                    ..Default::default()
-                }
-                .into(),
-            );
-        }
-        if self.meeting.enabled {
-            menu.push(
-                StandardItem {
-                    label: "Meetings...".into(),
-                    activate: Box::new(|this: &mut Self| (this.actions)(TrayAction::OpenMeetings)),
-                    ..Default::default()
-                }
-                .into(),
-            );
-        }
-        menu.extend([
-            self.language_menu(),
-            MenuItem::Separator,
             StandardItem {
                 label: if self.state == TrayState::Recording {
                     "Stop Recording"
@@ -763,25 +919,27 @@ impl Tray for VoxtypeTray {
                 ..Default::default()
             }
             .into(),
-            StandardItem {
-                label: "Cancel".into(),
-                enabled: matches!(self.state, TrayState::Recording | TrayState::Transcribing),
-                activate: Box::new(|this: &mut Self| {
-                    if matches!(this.state, TrayState::Recording | TrayState::Transcribing) {
-                        (this.actions)(TrayAction::Cancel);
-                    }
-                }),
-                ..Default::default()
-            }
-            .into(),
-            MenuItem::Separator,
-        ]);
-        menu.extend(self.meeting_items());
+        );
+        if matches!(self.state, TrayState::Recording | TrayState::Transcribing) {
+            menu.push(
+                StandardItem {
+                    label: "Cancel".into(),
+                    enabled: true,
+                    activate: Box::new(|this: &mut Self| {
+                        if matches!(this.state, TrayState::Recording | TrayState::Transcribing) {
+                            (this.actions)(TrayAction::Cancel);
+                        }
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
         menu.push(MenuItem::Separator);
         menu.push(
             StandardItem {
                 label: "Quit".into(),
-                icon_name: "application-exit-symbolic".into(),
+                icon_data: MENU_ICON_EXIT.to_vec(),
                 activate: Box::new(|this: &mut Self| (this.actions)(TrayAction::Quit)),
                 ..Default::default()
             }
@@ -794,6 +952,18 @@ impl Tray for VoxtypeTray {
         true
     }
 }
+
+/// Embedded 22x22 PNG menu icons delivered via dbusmenu `icon-data` (#1281).
+///
+/// Hosts such as Omarchy's Quickshell prefer `icon-name` over `icon-data` and
+/// fall back to a black/magenta checkerboard when `QT_QPA_PLATFORMTHEME` is
+/// unset and `QIcon::fromTheme()` cannot resolve theme names. Publishing
+/// embedded PNG bytes avoids theme lookups altogether.
+const MENU_ICON_SETTINGS: &[u8] = include_bytes!("../assets/menu-icons/preferences-system.png");
+const MENU_ICON_UPDATE: &[u8] =
+    include_bytes!("../assets/menu-icons/software-update-available.png");
+const MENU_ICON_TRASH: &[u8] = include_bytes!("../assets/menu-icons/user-trash.png");
+const MENU_ICON_EXIT: &[u8] = include_bytes!("../assets/menu-icons/application-exit.png");
 
 /// Tray icon pixmap sizes published over SNI (#1227).
 ///
@@ -978,15 +1148,28 @@ impl Drop for ServiceGuard {
     }
 }
 
+struct TrayChannels {
+    rx: watch::Receiver<TrayState>,
+    upgrade_rx: mpsc::UnboundedReceiver<UpgradeMenu>,
+    guidance_rx: watch::Receiver<Option<crate::advisor::TrayGuidance>>,
+    meeting_rx: watch::Receiver<MeetingMenu>,
+    history_rx: watch::Receiver<HistoryMenu>,
+    source_rx: watch::Receiver<Option<crate::status_json::IdleNote>>,
+}
+
 fn spawn_inner(
-    mut rx: watch::Receiver<TrayState>,
     actions: Actions,
     language: Option<Arc<Mutex<crate::language_selection::LanguageMenu>>>,
-    mut upgrade_rx: mpsc::UnboundedReceiver<UpgradeMenu>,
-    mut meeting_rx: watch::Receiver<MeetingMenu>,
-    mut history_rx: watch::Receiver<HistoryMenu>,
-    mut source_rx: watch::Receiver<Option<crate::status_json::IdleNote>>,
+    channels: TrayChannels,
 ) -> tokio::task::JoinHandle<()> {
+    let TrayChannels {
+        mut rx,
+        mut upgrade_rx,
+        mut guidance_rx,
+        mut meeting_rx,
+        mut history_rx,
+        mut source_rx,
+    } = channels;
     tokio::spawn(async move {
         let initial = *rx.borrow_and_update();
         let (start_tx, mut start_rx) = mpsc::unbounded_channel();
@@ -995,6 +1178,7 @@ fn spawn_inner(
             actions,
             language,
             upgrade: UpgradeMenu::default(),
+            guidance: guidance_rx.borrow_and_update().clone(),
             meeting: *meeting_rx.borrow_and_update(),
             history: *history_rx.borrow_and_update(),
             starting: None,
@@ -1014,6 +1198,7 @@ fn spawn_inner(
         };
         // Reflect a state that arrived during registration.
         let state = *rx.borrow_and_update();
+        let guidance = guidance_rx.borrow_and_update().clone();
         let meeting = *meeting_rx.borrow_and_update();
         let history = *history_rx.borrow_and_update();
         let source = source_rx.borrow_and_update().clone();
@@ -1021,6 +1206,7 @@ fn spawn_inner(
             .0
             .update(|tray| {
                 tray.state = state;
+                tray.guidance = guidance;
                 tray.set_meeting(meeting);
                 tray.history = history;
                 tray.source = source;
@@ -1033,6 +1219,7 @@ fn spawn_inner(
         // held by background refreshes must never keep it alive, and neither
         // does the meeting channel.
         let mut upgrades_open = true;
+        let mut guidance_open = true;
         let mut meeting_open = true;
         let mut history_open = true;
         let mut source_open = true;
@@ -1076,6 +1263,16 @@ fn spawn_inner(
                     }
                     None => upgrades_open = false,
                 },
+                changed = guidance_rx.changed(), if guidance_open => {
+                    if changed.is_err() {
+                        guidance_open = false;
+                        continue;
+                    }
+                    let guidance = guidance_rx.borrow_and_update().clone();
+                    if handle.0.update(|tray| tray.guidance = guidance).await.is_none() {
+                        break;
+                    }
+                }
                 changed = meeting_rx.changed(), if meeting_open => {
                     if changed.is_err() {
                         meeting_open = false;
@@ -1120,28 +1317,34 @@ pub fn spawn_with_actions(
     actions: mpsc::Sender<TrayAction>,
 ) -> tokio::task::JoinHandle<()> {
     spawn_inner(
-        rx,
         Arc::new(move |action| {
             let _ = actions.try_send(action);
         }),
         None,
-        mpsc::unbounded_channel().1,
-        watch::channel(MeetingMenu::default()).1,
-        watch::channel(HistoryMenu::default()).1,
-        watch::channel(None).1,
+        TrayChannels {
+            rx,
+            upgrade_rx: mpsc::unbounded_channel().1,
+            guidance_rx: watch::channel(None).1,
+            meeting_rx: watch::channel(MeetingMenu::default()).1,
+            history_rx: watch::channel(HistoryMenu::default()).1,
+            source_rx: watch::channel(None).1,
+        },
     )
 }
 
 /// Spawn the daemon tray. Only explicit menu actions run the fixed CLI commands.
 pub fn spawn(rx: watch::Receiver<TrayState>) -> tokio::task::JoinHandle<()> {
     spawn_inner(
-        rx,
         Arc::new(dispatch_action),
         None,
-        mpsc::unbounded_channel().1,
-        watch::channel(MeetingMenu::default()).1,
-        watch::channel(HistoryMenu::default()).1,
-        watch::channel(None).1,
+        TrayChannels {
+            rx,
+            upgrade_rx: mpsc::unbounded_channel().1,
+            guidance_rx: watch::channel(None).1,
+            meeting_rx: watch::channel(MeetingMenu::default()).1,
+            history_rx: watch::channel(HistoryMenu::default()).1,
+            source_rx: watch::channel(None).1,
+        },
     )
 }
 
@@ -1154,8 +1357,22 @@ fn dispatch_action(action: TrayAction) {
         tracing::warn!("Language action requires the daemon control channel");
         return;
     }
+    if action == TrayAction::OpenHealth {
+        open_health();
+        return;
+    }
+    if action == TrayAction::OpenCalibration {
+        open_calibration();
+        return;
+    }
     if action == TrayAction::OpenModelUpgrade {
         open_model_upgrade();
+        return;
+    }
+    if matches!(
+        action,
+        TrayAction::DismissGuidance | TrayAction::DismissCleanup
+    ) {
         return;
     }
     if action == TrayAction::CleanupOldModels {
@@ -1238,10 +1455,19 @@ fn dispatch_action(action: TrayAction) {
 /// The GTK settings window, for desktops without the Omarchy panel.
 /// `setup` opens it on the `local` or `cloud` setup.
 fn settings_window(setup: Option<&str>) -> Option<std::process::Command> {
+    settings_window_section(None, setup)
+}
+
+/// The GTK settings window opened on a specific `section` (e.g. `"Health"` or
+/// `"Audio"`) and/or `setup`.
+fn settings_window_section(
+    section: Option<&str>,
+    setup: Option<&str>,
+) -> Option<std::process::Command> {
     crate::meeting::view::frontend::settings_window_command(
         &crate::osd::frontend::SystemProbe,
         None,
-        None,
+        section,
         setup,
     )
 }
@@ -1394,8 +1620,7 @@ async fn enable_meetings(
 // ------------------------------------------------------------ model upgrades
 
 const SETTINGS_PLUGIN_TIMEOUT: Duration = Duration::from_secs(3);
-const MIGRATE_STATUS_TIMEOUT: Duration = Duration::from_secs(30);
-/// Read the offer after startup has settled, never in its way.
+/// Read guidance & upgrade offers after startup has settled, never in its way.
 const MIGRATE_STATUS_DELAY: Duration = Duration::from_secs(3);
 /// How often the history entries re-read `[history]` where the config
 /// file's directory cannot be watched.
@@ -1471,6 +1696,31 @@ fn migrate_program(bin: &std::path::Path) -> Vec<String> {
         "sh".into(),
         "-c".into(),
         "\"$0\" setup migrate; status=$?; printf '\\nPress Enter to close. '; read -r _; exit $status"
+            .into(),
+        bin.to_string_lossy().into_owned(),
+    ]
+}
+
+/// `voxtype advise` under `sh`, held open afterwards so the report stays
+/// readable when neither the Omarchy Settings panel nor GTK4 settings window
+/// is available.
+fn advise_program(bin: &std::path::Path) -> Vec<String> {
+    vec![
+        "sh".into(),
+        "-c".into(),
+        "\"$0\" advise; status=$?; printf '\\nPress Enter to close. '; read -r _; exit $status"
+            .into(),
+        bin.to_string_lossy().into_owned(),
+    ]
+}
+
+/// `voxtype setup calibrate` under `sh`, held open afterwards so the results
+/// table stays readable.
+fn calibrate_program(bin: &std::path::Path) -> Vec<String> {
+    vec![
+        "sh".into(),
+        "-c".into(),
+        "\"$0\" setup calibrate; status=$?; printf '\\nPress Enter to close. '; read -r _; exit $status"
             .into(),
         bin.to_string_lossy().into_owned(),
     ]
@@ -1567,6 +1817,16 @@ async fn open_settings_engine_section() -> bool {
     open_settings_plugin(&["section", "Engine"]).await
 }
 
+/// Asks the Omarchy Settings plugin to open on its Health section.
+async fn open_settings_health_section() -> bool {
+    open_settings_plugin(&["section", "Health"]).await
+}
+
+/// Asks the Omarchy Settings plugin to open on its Audio section.
+async fn open_settings_audio_section() -> bool {
+    open_settings_plugin(&["section", "Audio"]).await
+}
+
 /// Calls the Omarchy Settings plugin's IPC target (`omarchy-shell
 /// io.voxtype.settings <args>`). Only a literal `ok` counts: a missing
 /// shell, a missing plugin and a hung shell all fall through to the caller's
@@ -1596,6 +1856,111 @@ async fn open_settings_plugin_with(shell: Option<std::path::PathBuf>, args: &[&s
         Ok(Ok(out)) => out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "ok",
         _ => false,
     }
+}
+
+fn open_health() {
+    static OPENING: AtomicBool = AtomicBool::new(false);
+    if !graphical_session() {
+        tracing::warn!("No graphical session; run `voxtype advise` in a terminal");
+        return;
+    }
+    if OPENING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    tokio::spawn(async move {
+        let result: std::io::Result<()> = async {
+            if open_settings_health_section().await {
+                return Ok(());
+            }
+            if let Some(window) = settings_window_section(Some("Health"), None) {
+                match Command::from(window).spawn() {
+                    Ok(mut child) => {
+                        let _ = child.wait().await;
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Could not open the GTK settings window on Health")
+                    }
+                }
+            }
+            let bin = std::env::current_exe()?;
+            if let Some(terminal) = find_terminal() {
+                let argv = terminal_argv(&terminal.to_string_lossy(), &advise_program(&bin));
+                return Command::new(&argv[0])
+                    .args(&argv[1..])
+                    .stdin(std::process::Stdio::null())
+                    .status()
+                    .await
+                    .map(|_| ());
+            }
+            let companion = bin
+                .parent()
+                .unwrap_or(std::path::Path::new("."))
+                .join("voxtype-configure-launcher");
+            Command::new(if companion.is_file() {
+                companion
+            } else {
+                std::path::PathBuf::from("voxtype-configure-launcher")
+            })
+            .stdin(std::process::Stdio::null())
+            .status()
+            .await
+            .map(|_| ())
+        }
+        .await;
+        OPENING.store(false, Ordering::Release);
+        if let Err(error) = result {
+            tracing::warn!(%error, "Could not open Settings Health / Configuration Advisor");
+        }
+    });
+}
+
+fn open_calibration() {
+    static OPENING: AtomicBool = AtomicBool::new(false);
+    if !graphical_session() {
+        tracing::warn!("No graphical session; run `voxtype setup calibrate` in a terminal");
+        return;
+    }
+    if OPENING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    tokio::spawn(async move {
+        let result: std::io::Result<()> = async {
+            let bin = std::env::current_exe()?;
+            if let Some(terminal) = find_terminal() {
+                let argv = terminal_argv(&terminal.to_string_lossy(), &calibrate_program(&bin));
+                return Command::new(&argv[0])
+                    .args(&argv[1..])
+                    .stdin(std::process::Stdio::null())
+                    .status()
+                    .await
+                    .map(|_| ());
+            }
+            if open_settings_audio_section().await {
+                return Ok(());
+            }
+            if let Some(window) = settings_window_section(Some("Audio"), None) {
+                match Command::from(window).spawn() {
+                    Ok(mut child) => {
+                        let _ = child.wait().await;
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Could not open the GTK settings window on Audio")
+                    }
+                }
+            }
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no terminal emulator or settings UI found for Guided Voice Calibration",
+            ))
+        }
+        .await;
+        OPENING.store(false, Ordering::Release);
+        if let Err(error) = result {
+            tracing::warn!(%error, "Could not launch Guided Voice Calibration");
+        }
+    });
 }
 
 fn open_model_upgrade() {
@@ -1641,7 +2006,7 @@ async fn run_cleanup() {
     }
     let result = async {
         Command::new(std::env::current_exe()?)
-            .args(["setup", "migrate", "--cleanup"])
+            .args(["setup", "migrate", "--cleanup", "--yes"])
             .stdin(std::process::Stdio::null())
             .status()
             .await
@@ -1654,30 +2019,187 @@ async fn run_cleanup() {
     }
 }
 
-/// `setup migrate --json` from this same binary. `None` when it could not be
-/// read, including a build without the subcommand, which leaves the menu as
-/// it was.
-async fn fetch_upgrade_menu() -> Option<UpgradeMenu> {
-    let mut command = Command::new(std::env::current_exe().ok()?);
-    command
-        .args(["setup", "migrate", "--json"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let out = tokio::time::timeout(MIGRATE_STATUS_TIMEOUT, command.output())
-        .await
-        .ok()?
-        .ok()?;
-    if !out.status.success() {
-        return None;
+/// Record a tray prompt in `advisor.json` at `state_path` and return whether
+/// `guidance` is now quiet (true when non-urgent and `prompt_count >= 2`).
+fn record_guidance_prompt_at(
+    state_path: &std::path::Path,
+    guidance: &crate::advisor::TrayGuidance,
+    now_secs: u64,
+) -> bool {
+    let mut state = crate::advisor::AdvisorState::load(state_path);
+    state.record_tray_prompt(&guidance.nudge_id, &guidance.fingerprint, now_secs);
+    if let Err(err) = state.save(state_path) {
+        tracing::warn!(%err, "Could not persist tray nudge prompt count");
     }
-    let value: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    Some(UpgradeMenu::from_status_value(&value))
+    let max_prompts = if guidance.urgent {
+        0
+    } else {
+        crate::advisor::DEFAULT_MAX_TRAY_PROMPTS
+    };
+    state.is_tray_nudge_quiet(&guidance.nudge_id, &guidance.fingerprint, max_prompts)
 }
 
-async fn refresh_upgrade(tx: mpsc::UnboundedSender<UpgradeMenu>) {
-    if let Some(menu) = fetch_upgrade_menu().await {
-        let _ = tx.send(menu);
+/// Explicitly dismiss `guidance` in `advisor.json` at `state_path`.
+fn dismiss_guidance_at(
+    state_path: &std::path::Path,
+    guidance: &crate::advisor::TrayGuidance,
+    now_secs: u64,
+) {
+    let mut state = crate::advisor::AdvisorState::load(state_path);
+    state.dismiss_tray_nudge(&guidance.nudge_id, &guidance.fingerprint, now_secs);
+    if let Err(err) = state.save(state_path) {
+        tracing::warn!(%err, "Could not persist tray guidance dismissal");
+    }
+}
+
+/// Explicitly dismiss the post-migration "Remove old model files" prompt in
+/// `advisor.json` at `state_path`.
+fn dismiss_cleanup_at(state_path: &std::path::Path, cleanup_fp: &str, now_secs: u64) {
+    let mut state = crate::advisor::AdvisorState::load(state_path);
+    state.dismiss_tray_nudge(crate::advisor::TRAY_NUDGE_CLEANUP, cleanup_fp, now_secs);
+    if let Err(err) = state.save(state_path) {
+        tracing::warn!(%err, "Could not persist old-model cleanup dismissal");
+    }
+}
+
+/// Compute the filtered [`UpgradeMenu`], cleanup fingerprint, and consolidated
+/// [`crate::advisor::TrayGuidance`] for `config`.
+fn compute_tray_upgrade_and_guidance(
+    config: &crate::config::Config,
+    config_path: Option<&std::path::Path>,
+) -> (
+    UpgradeMenu,
+    Option<String>,
+    Option<crate::advisor::TrayGuidance>,
+) {
+    let status = crate::model_upgrade::status_for_config(config);
+    let advisor_state = crate::advisor::AdvisorState::load(&crate::advisor::default_state_path());
+    let mut menu = serde_json::to_value(&status)
+        .map(|v| UpgradeMenu::from_status_value(&v))
+        .unwrap_or_default();
+    let cleanup_fp = crate::advisor::cleanup_fingerprint(&status);
+    if menu.cleanup && crate::advisor::is_cleanup_dismissed(&status, &advisor_state) {
+        menu.cleanup = false;
+    }
+    let guidance = crate::advisor::tray_guidance_for_config(config, config_path, Some(&status));
+    (menu, cleanup_fp, guidance)
+}
+
+async fn refresh_guidance_async(
+    config: crate::config::Config,
+    config_path: Option<std::path::PathBuf>,
+    upgrade_tx: mpsc::UnboundedSender<UpgradeMenu>,
+    guidance_tx: watch::Sender<Option<crate::advisor::TrayGuidance>>,
+    cleanup_fp: Arc<Mutex<Option<String>>>,
+) {
+    let computed = tokio::task::spawn_blocking(move || {
+        compute_tray_upgrade_and_guidance(&config, config_path.as_deref())
+    })
+    .await;
+    if let Ok((menu, fp, guidance)) = computed {
+        *cleanup_fp.lock().unwrap() = fp;
+        let _ = upgrade_tx.send(menu);
+        guidance_tx.send_if_modified(|old| {
+            let changed = *old != guidance;
+            *old = guidance;
+            changed
+        });
+    }
+}
+
+fn handle_guidance_runtime_action(
+    action: TrayAction,
+    guidance_tx: &watch::Sender<Option<crate::advisor::TrayGuidance>>,
+    upgrade_tx: &mpsc::UnboundedSender<UpgradeMenu>,
+    cleanup_fp: &Arc<Mutex<Option<String>>>,
+) -> bool {
+    match action {
+        TrayAction::OpenHealth | TrayAction::OpenModelUpgrade | TrayAction::OpenCalibration => {
+            dispatch_action(action);
+            let current = guidance_tx.borrow().clone();
+            let target_matches = current.as_ref().is_some_and(|g| {
+                matches!(
+                    (action, g.target),
+                    (
+                        TrayAction::OpenHealth,
+                        crate::advisor::TrayGuidanceTarget::Health
+                    ) | (
+                        TrayAction::OpenModelUpgrade,
+                        crate::advisor::TrayGuidanceTarget::ModelUpgrade
+                    ) | (
+                        TrayAction::OpenCalibration,
+                        crate::advisor::TrayGuidanceTarget::Calibrate
+                    )
+                )
+            });
+            if target_matches {
+                if let Some(g) = current {
+                    let g_tx = guidance_tx.clone();
+                    tokio::spawn(async move {
+                        let quiet = tokio::task::spawn_blocking(move || {
+                            record_guidance_prompt_at(
+                                &crate::advisor::default_state_path(),
+                                &g,
+                                crate::advisor::now_epoch_secs(),
+                            )
+                        })
+                        .await
+                        .unwrap_or(false);
+                        if quiet {
+                            g_tx.send_if_modified(|old| {
+                                let changed = old.is_some();
+                                *old = None;
+                                changed
+                            });
+                        }
+                    });
+                }
+            }
+            true
+        }
+        TrayAction::DismissGuidance => {
+            if let Some(g) = guidance_tx.borrow().clone() {
+                guidance_tx.send_if_modified(|old| {
+                    let changed = old.is_some();
+                    *old = None;
+                    changed
+                });
+                tokio::spawn(async move {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        dismiss_guidance_at(
+                            &crate::advisor::default_state_path(),
+                            &g,
+                            crate::advisor::now_epoch_secs(),
+                        );
+                    })
+                    .await;
+                });
+            }
+            true
+        }
+        TrayAction::DismissCleanup => {
+            let fp = cleanup_fp
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| "cleanup".to_string());
+            let _ = upgrade_tx.send(UpgradeMenu {
+                offers: Vec::new(),
+                cleanup: false,
+            });
+            tokio::spawn(async move {
+                let _ = tokio::task::spawn_blocking(move || {
+                    dismiss_cleanup_at(
+                        &crate::advisor::default_state_path(),
+                        &fp,
+                        crate::advisor::now_epoch_secs(),
+                    );
+                })
+                .await;
+            });
+            true
+        }
+        _ => false,
     }
 }
 
@@ -1688,6 +2210,8 @@ pub struct TrayRuntime {
     language: Option<Arc<Mutex<crate::language_selection::LanguageMenu>>>,
     language_rx: mpsc::UnboundedReceiver<&'static str>,
     upgrade_tx: mpsc::UnboundedSender<UpgradeMenu>,
+    guidance_tx: watch::Sender<Option<crate::advisor::TrayGuidance>>,
+    cleanup_fp: Arc<Mutex<Option<String>>>,
     upgrade_refresh: Option<tokio::task::JoinHandle<()>>,
     meeting_tx: watch::Sender<MeetingMenu>,
     history_tx: watch::Sender<HistoryMenu>,
@@ -1701,23 +2225,29 @@ impl TrayRuntime {
         }
         let (tx, rx) = watch::channel(TrayState::Idle);
         let (upgrade_tx, upgrade_rx) = mpsc::unbounded_channel();
+        let (guidance_tx, guidance_rx) = watch::channel(None);
         let (meeting_tx, meeting_rx) = watch::channel(MeetingMenu::default());
         let (history_tx, history_rx) = watch::channel(HistoryMenu::default());
         let (source_tx, source_rx) = watch::channel(None);
         Some(Self {
             tx: Some(tx),
             task: spawn_inner(
-                rx,
                 Arc::new(dispatch_action),
                 None,
-                upgrade_rx,
-                meeting_rx,
-                history_rx,
-                source_rx,
+                TrayChannels {
+                    rx,
+                    upgrade_rx,
+                    guidance_rx,
+                    meeting_rx,
+                    history_rx,
+                    source_rx,
+                },
             ),
             language: None,
             language_rx: mpsc::unbounded_channel().1,
             upgrade_tx,
+            guidance_tx,
+            cleanup_fp: Arc::new(Mutex::new(None)),
             upgrade_refresh: None,
             meeting_tx,
             history_tx,
@@ -1725,27 +2255,46 @@ impl TrayRuntime {
             source_tx,
         })
     }
-    /// The daemon's tray. Reads the model upgrade offer once startup has
-    /// settled, and again after the tray removes old model files.
+    /// The daemon's tray. Reads consolidated guidance and cleanup state once
+    /// startup has settled, and again after the tray removes old model files.
     pub fn start_for_config(config: &crate::config::Config) -> Option<Self> {
         let (upgrade_tx, upgrade_rx) = mpsc::unbounded_channel();
+        let (guidance_tx, guidance_rx) = watch::channel(None);
+        let cleanup_fp: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let refresher = upgrade_tx.clone();
+        let g_tx = guidance_tx.clone();
+        let fp_slot = cleanup_fp.clone();
+        let cfg_for_action = config.clone();
         let actions: Actions = Arc::new(move |action| {
             if action == TrayAction::CleanupOldModels {
                 let refresher = refresher.clone();
+                let g_tx = g_tx.clone();
+                let fp_slot = fp_slot.clone();
+                let cfg = cfg_for_action.clone();
                 tokio::spawn(async move {
                     run_cleanup().await;
-                    refresh_upgrade(refresher).await;
+                    refresh_guidance_async(cfg, None, refresher, g_tx, fp_slot).await;
                 });
-            } else {
+            } else if !handle_guidance_runtime_action(action, &g_tx, &refresher, &fp_slot) {
                 dispatch_action(action);
             }
         });
-        let mut runtime = Self::start_controlled(config, actions, upgrade_tx, upgrade_rx)?;
-        let initial = runtime.upgrade_tx.clone();
+        let mut runtime = Self::start_controlled(
+            config,
+            actions,
+            upgrade_tx,
+            upgrade_rx,
+            guidance_tx,
+            guidance_rx,
+            cleanup_fp,
+        )?;
+        let initial_up = runtime.upgrade_tx.clone();
+        let initial_g = runtime.guidance_tx.clone();
+        let initial_fp = runtime.cleanup_fp.clone();
+        let initial_cfg = config.clone();
         runtime.upgrade_refresh = Some(tokio::spawn(async move {
             tokio::time::sleep(MIGRATE_STATUS_DELAY).await;
-            refresh_upgrade(initial).await;
+            refresh_guidance_async(initial_cfg, None, initial_up, initial_g, initial_fp).await;
         }));
         Some(runtime)
     }
@@ -1757,7 +2306,13 @@ impl TrayRuntime {
         config_path: Option<std::path::PathBuf>,
     ) -> Option<Self> {
         let (upgrade_tx, upgrade_rx) = mpsc::unbounded_channel();
+        let (guidance_tx, guidance_rx) = watch::channel(None);
+        let cleanup_fp: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let refresher = upgrade_tx.clone();
+        let g_tx = guidance_tx.clone();
+        let fp_slot = cleanup_fp.clone();
+        let cfg_for_cleanup = config.clone();
+        let path_for_cleanup = config_path.clone();
         // Filled in once the runtime exists; the action closure needs it to
         // update the meeting entries.
         let meeting_slot: Arc<OnceLock<watch::Sender<MeetingMenu>>> = Arc::new(OnceLock::new());
@@ -1767,9 +2322,13 @@ impl TrayRuntime {
         let actions: Actions = Arc::new(move |action| match action {
             TrayAction::CleanupOldModels => {
                 let refresher = refresher.clone();
+                let g_tx = g_tx.clone();
+                let fp_slot = fp_slot.clone();
+                let cfg = cfg_for_cleanup.clone();
+                let path = path_for_cleanup.clone();
                 tokio::spawn(async move {
                     run_cleanup().await;
-                    refresh_upgrade(refresher).await;
+                    refresh_guidance_async(cfg, path, refresher, g_tx, fp_slot).await;
                 });
             }
             TrayAction::EnableMeetings => {
@@ -1780,9 +2339,21 @@ impl TrayRuntime {
             action if is_history_action(action) => {
                 tokio::spawn(run_history_action(action, history_path.clone()));
             }
-            action => dispatch_action(action),
+            action => {
+                if !handle_guidance_runtime_action(action, &g_tx, &refresher, &fp_slot) {
+                    dispatch_action(action);
+                }
+            }
         });
-        let mut runtime = Self::start_controlled(config, actions, upgrade_tx, upgrade_rx)?;
+        let mut runtime = Self::start_controlled(
+            config,
+            actions,
+            upgrade_tx,
+            upgrade_rx,
+            guidance_tx,
+            guidance_rx,
+            cleanup_fp,
+        )?;
         let _ = meeting_slot.set(runtime.meeting_tx.clone());
         let history_tx = runtime.history_tx.clone();
         let mut history_reader =
@@ -1822,7 +2393,11 @@ impl TrayRuntime {
                 });
             }
         }));
-        let initial = runtime.upgrade_tx.clone();
+        let initial_up = runtime.upgrade_tx.clone();
+        let initial_g = runtime.guidance_tx.clone();
+        let initial_fp = runtime.cleanup_fp.clone();
+        let initial_cfg = config.clone();
+        let initial_path = config_path.clone();
         let meeting_tx = runtime.meeting_tx.clone();
         let (enabled, offer_enabled) = (config.meeting.enabled, config.meeting.offer_enable);
         runtime.upgrade_refresh = Some(tokio::spawn(async move {
@@ -1833,7 +2408,8 @@ impl TrayRuntime {
                 config_path,
                 meeting_tx,
             ));
-            refresh_upgrade(initial).await;
+            refresh_guidance_async(initial_cfg, initial_path, initial_up, initial_g, initial_fp)
+                .await;
         }));
         Some(runtime)
     }
@@ -1844,6 +2420,7 @@ impl TrayRuntime {
         actions: mpsc::Sender<TrayAction>,
     ) -> Option<Self> {
         let (upgrade_tx, upgrade_rx) = mpsc::unbounded_channel();
+        let (guidance_tx, guidance_rx) = watch::channel(None);
         Self::start_controlled(
             config,
             Arc::new(move |action| {
@@ -1851,6 +2428,9 @@ impl TrayRuntime {
             }),
             upgrade_tx,
             upgrade_rx,
+            guidance_tx,
+            guidance_rx,
+            Arc::new(Mutex::new(None)),
         )
     }
     fn start_controlled(
@@ -1858,6 +2438,9 @@ impl TrayRuntime {
         other_actions: Actions,
         upgrade_tx: mpsc::UnboundedSender<UpgradeMenu>,
         upgrade_rx: mpsc::UnboundedReceiver<UpgradeMenu>,
+        guidance_tx: watch::Sender<Option<crate::advisor::TrayGuidance>>,
+        guidance_rx: watch::Receiver<Option<crate::advisor::TrayGuidance>>,
+        cleanup_fp: Arc<Mutex<Option<String>>>,
     ) -> Option<Self> {
         if !config.tray.enabled {
             return None;
@@ -1880,13 +2463,16 @@ impl TrayRuntime {
         let (history_tx, history_rx) = watch::channel(HistoryMenu::from(&config.history));
         let (source_tx, source_rx) = watch::channel(None);
         let task = spawn_inner(
-            rx,
             actions,
             Some(language.clone()),
-            upgrade_rx,
-            meeting_rx,
-            history_rx,
-            source_rx,
+            TrayChannels {
+                rx,
+                upgrade_rx,
+                guidance_rx,
+                meeting_rx,
+                history_rx,
+                source_rx,
+            },
         );
         Some(Self {
             tx: Some(tx),
@@ -1894,6 +2480,8 @@ impl TrayRuntime {
             language: Some(language),
             language_rx,
             upgrade_tx,
+            guidance_tx,
+            cleanup_fp,
             upgrade_refresh: None,
             meeting_tx,
             history_tx,
@@ -1920,6 +2508,28 @@ impl TrayRuntime {
     /// a caller that already holds it (the daemon after computing it).
     pub fn update_upgrade(&self, menu: UpgradeMenu) {
         let _ = self.upgrade_tx.send(menu);
+    }
+    /// Replace the consolidated tray guidance directly.
+    pub fn update_guidance(&self, guidance: Option<crate::advisor::TrayGuidance>) {
+        self.guidance_tx.send_if_modified(|old| {
+            let changed = *old != guidance;
+            *old = guidance;
+            changed
+        });
+    }
+    /// Recompute upgrade/cleanup state and consolidated tray guidance off the
+    /// daemon's event loop and publish both to the tray.
+    pub fn refresh_guidance(
+        &self,
+        config: crate::config::Config,
+        config_path: Option<std::path::PathBuf>,
+    ) {
+        let upgrade_tx = self.upgrade_tx.clone();
+        let guidance_tx = self.guidance_tx.clone();
+        let cleanup_fp = self.cleanup_fp.clone();
+        tokio::spawn(async move {
+            refresh_guidance_async(config, config_path, upgrade_tx, guidance_tx, cleanup_fp).await;
+        });
     }
     pub async fn next_language(&mut self) -> Option<&'static str> {
         self.language_rx.recv().await
@@ -2061,6 +2671,7 @@ mod tests {
                 crate::language_selection::LanguageMenu::for_config(&config),
             ))),
             upgrade: UpgradeMenu::default(),
+            guidance: None,
             meeting: MeetingMenu::default(),
             starting: None,
             start_clicked: None,
@@ -2088,6 +2699,7 @@ mod tests {
             state: TrayState::Idle,
             actions: Arc::new(|_| {}),
             upgrade: UpgradeMenu::default(),
+            guidance: None,
             meeting: MeetingMenu::default(),
             starting: None,
             start_clicked: None,
@@ -2106,6 +2718,7 @@ mod tests {
             state: TrayState::Transcribing,
             actions: std::sync::Arc::new(|_| {}),
             upgrade: UpgradeMenu::default(),
+            guidance: None,
             meeting: MeetingMenu::default(),
             starting: None,
             start_clicked: None,
@@ -2153,6 +2766,7 @@ mod tests {
             state: TrayState::Idle,
             actions: std::sync::Arc::new(|_| {}),
             upgrade: UpgradeMenu::default(),
+            guidance: None,
             meeting: MeetingMenu::default(),
             starting: None,
             start_clicked: None,
@@ -2186,7 +2800,7 @@ mod tests {
             {"id": "format-gguf", "kind": "format", "engine": "parakeet",
              "model": "parakeet-tdt-0.6b-v3-Q8_0.gguf",
              "title": "Your model format has been updated", "detail": "",
-             "download_bytes": 739508576, "recommended": false, "declined": true},
+             "download_bytes": 739508576, "recommended": false, "declined": false},
             {"id": "parakeet-ultra", "kind": "model", "engine": "parakeet",
              "model": "parakeet-ultra-Q8_0.gguf", "title": "Parakeet Ultra is now available",
              "detail": "", "download_bytes": 740363168, "recommended": true, "declined": false}
@@ -2194,12 +2808,22 @@ mod tests {
     }
 
     fn tray_with(upgrade: UpgradeMenu, log: Arc<Mutex<Vec<TrayAction>>>) -> VoxtypeTray {
+        let guidance = upgrade.to_guidance();
+        tray_with_guidance(guidance, upgrade, log)
+    }
+
+    fn tray_with_guidance(
+        guidance: Option<crate::advisor::TrayGuidance>,
+        upgrade: UpgradeMenu,
+        log: Arc<Mutex<Vec<TrayAction>>>,
+    ) -> VoxtypeTray {
         VoxtypeTray {
             history: HistoryMenu::default(),
             language: None,
             state: TrayState::Idle,
             actions: Arc::new(move |action| log.lock().unwrap().push(action)),
             upgrade,
+            guidance,
             meeting: MeetingMenu::default(),
             starting: None,
             start_clicked: None,
@@ -2211,6 +2835,26 @@ mod tests {
     fn standard_items(tray: &VoxtypeTray) -> Vec<StandardItem<VoxtypeTray>> {
         tray.menu()
             .into_iter()
+            .filter_map(|item| match item {
+                ksni::MenuItem::Standard(item) => Some(item),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn submenus(tray: &VoxtypeTray) -> Vec<SubMenu<VoxtypeTray>> {
+        tray.menu()
+            .into_iter()
+            .filter_map(|item| match item {
+                ksni::MenuItem::SubMenu(item) => Some(item),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn submenu_standard_items(sub: &SubMenu<VoxtypeTray>) -> Vec<&StandardItem<VoxtypeTray>> {
+        sub.submenu
+            .iter()
             .filter_map(|item| match item {
                 ksni::MenuItem::Standard(item) => Some(item),
                 _ => None,
@@ -2256,26 +2900,47 @@ mod tests {
     }
 
     #[test]
-    fn declined_offers_stay_in_the_menu() {
+    fn declined_offers_are_filtered_out_and_clear_badge_and_menu() {
         let mut offers = both_offers();
+        // Declining one leaves only the non-declined offer.
+        offers.as_array_mut().unwrap()[0]["declined"] = serde_json::json!(true);
+        let partial =
+            UpgradeMenu::from_status_value(&contract(offers.clone(), serde_json::Value::Null));
+        assert_eq!(partial.offers, vec!["Parakeet Ultra is now available"]);
+
+        // Declining all offers clears offers, menu entry, tooltip suffix, and badge dot.
         for offer in offers.as_array_mut().unwrap() {
             offer["declined"] = serde_json::json!(true);
         }
-        let menu = UpgradeMenu::from_status_value(&contract(offers, serde_json::Value::Null));
-        assert_eq!(menu.offers.len(), 2);
+        let all_declined =
+            UpgradeMenu::from_status_value(&contract(offers, serde_json::Value::Null));
+        assert!(!all_declined.has_offers());
+        assert!(all_declined.to_guidance().is_none());
+
+        let plain = tray_with(UpgradeMenu::default(), Arc::default());
+        let declined_tray = tray_with(all_declined, Arc::default());
+        assert!(!declined_tray.badged());
+        assert_eq!(
+            plain.icon_pixmap()[0].data,
+            declined_tray.icon_pixmap()[0].data
+        );
+        assert!(!declined_tray.tool_tip().title.contains("model update"));
+        assert!(!submenus(&declined_tray)
+            .iter()
+            .any(|s| s.label.starts_with("Model update")));
     }
 
     #[test]
     fn menu_has_no_upgrade_entries_without_offers() {
         let tray = tray_with(UpgradeMenu::default(), Arc::default());
-        let labels: Vec<_> = standard_items(&tray).into_iter().map(|i| i.label).collect();
+        let labels: Vec<_> = submenus(&tray).into_iter().map(|i| i.label).collect();
         assert!(!labels.iter().any(|l| l.starts_with("Model update")));
         assert!(!labels.iter().any(|l| l == "Remove old model files"));
         assert!(!tray.tool_tip().title.contains("model update"));
     }
 
     #[test]
-    fn offer_entry_opens_model_upgrade() {
+    fn offer_entry_opens_model_upgrade_and_supports_dismiss() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let mut tray = tray_with(
             UpgradeMenu {
@@ -2284,32 +2949,39 @@ mod tests {
             },
             log.clone(),
         );
-        let items = standard_items(&tray);
-        let entry = items
+        let subs = submenus(&tray);
+        let entry = subs
             .iter()
-            .find(|i| i.label == "Model update available...")
-            .expect("persistent offer entry");
+            .find(|s| s.label == "Model update available...")
+            .expect("guidance submenu");
         assert!(entry.enabled);
-        assert!(!items.iter().any(|i| i.label == "Remove old model files"));
-        (entry.activate)(&mut tray);
-        assert_eq!(*log.lock().unwrap(), vec![TrayAction::OpenModelUpgrade]);
+        assert!(!subs.iter().any(|s| s.label == "Remove old model files"));
+        let children = submenu_standard_items(entry);
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[0].label, "Review model update...");
+        assert_eq!(children[1].label, "Dismiss reminder");
+        (children[0].activate)(&mut tray);
+        (children[1].activate)(&mut tray);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![TrayAction::OpenModelUpgrade, TrayAction::DismissGuidance]
+        );
         // Directly under Settings, above the language submenu.
         let menu = tray.menu();
-        let position = |label: &str| {
-            menu.iter()
-                .position(|item| matches!(item, ksni::MenuItem::Standard(i) if i.label == label))
-        };
-        assert_eq!(
-            position("Model update available..."),
-            position("Settings...").map(|p| p + 1)
+        let settings_pos = menu.iter().position(
+            |item| matches!(item, ksni::MenuItem::Standard(i) if i.label == "Settings..."),
         );
+        let guidance_pos = menu.iter().position(
+            |item| matches!(item, ksni::MenuItem::SubMenu(s) if s.label == "Model update available..."),
+        );
+        assert_eq!(guidance_pos, settings_pos.map(|p| p + 1));
         let tip = tray.tool_tip();
         assert!(tip.title.contains("model update available"));
         assert!(tip.description.contains("Parakeet Ultra is now available"));
     }
 
     #[test]
-    fn cleanup_entry_runs_cleanup_even_without_offers() {
+    fn cleanup_entry_runs_cleanup_or_dismisses_even_without_offers() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let mut tray = tray_with(
             UpgradeMenu {
@@ -2318,14 +2990,20 @@ mod tests {
             },
             log.clone(),
         );
-        let items = standard_items(&tray);
-        assert!(!items.iter().any(|i| i.label.starts_with("Model update")));
-        let cleanup = items
+        let subs = submenus(&tray);
+        assert!(!subs.iter().any(|s| s.label.starts_with("Model update")));
+        let cleanup = subs
             .iter()
-            .find(|i| i.label == "Remove old model files")
-            .expect("cleanup entry");
-        (cleanup.activate)(&mut tray);
-        assert_eq!(*log.lock().unwrap(), vec![TrayAction::CleanupOldModels]);
+            .find(|s| s.label == "Remove old model files")
+            .expect("cleanup submenu");
+        let children = submenu_standard_items(cleanup);
+        assert_eq!(children.len(), 2);
+        (children[0].activate)(&mut tray);
+        (children[1].activate)(&mut tray);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![TrayAction::CleanupOldModels, TrayAction::DismissCleanup]
+        );
     }
 
     #[test]
@@ -2477,6 +3155,7 @@ mod tests {
             state: TrayState::Idle,
             actions: std::sync::Arc::new(|_| {}),
             upgrade: UpgradeMenu::default(),
+            guidance: None,
             meeting: MeetingMenu::default(),
             starting: None,
             start_clicked: None,
@@ -2495,6 +3174,7 @@ mod tests {
             state: TrayState::Idle,
             actions: std::sync::Arc::new(|_| {}),
             upgrade: UpgradeMenu::default(),
+            guidance: None,
             meeting: MeetingMenu::default(),
             starting: None,
             start_clicked: None,
@@ -2559,6 +3239,7 @@ mod tests {
             state,
             actions: Arc::new(move |action| log.lock().unwrap().push(action)),
             upgrade: UpgradeMenu::default(),
+            guidance: None,
             meeting,
             starting: None,
             start_clicked: None,
@@ -2575,9 +3256,30 @@ mod tests {
         }
     }
 
-    /// The meeting entries as `(label, enabled)`.
+    /// Every standard menu item, including items inside submenus, for tests
+    /// that inspect or activate actions regardless of submenu nesting.
+    fn all_standard_items(tray: &VoxtypeTray) -> Vec<ksni::menu::StandardItem<VoxtypeTray>> {
+        let mut out = Vec::new();
+        for item in tray.menu() {
+            match item {
+                ksni::MenuItem::Standard(i) => out.push(i),
+                ksni::MenuItem::SubMenu(s) => {
+                    for child in s.submenu {
+                        if let ksni::MenuItem::Standard(i) = child {
+                            out.push(i);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The meeting entries as `(label, enabled)` across top-level and the
+    /// compact `Meetings` submenu.
     fn meeting_entries(tray: &VoxtypeTray) -> Vec<(String, bool)> {
-        standard_items(tray)
+        all_standard_items(tray)
             .into_iter()
             .filter(|i| {
                 i.label.contains("Meeting")
@@ -2589,7 +3291,7 @@ mod tests {
     }
 
     fn click(tray: &mut VoxtypeTray, label: &str) {
-        let item = standard_items(tray)
+        let item = all_standard_items(tray)
             .into_iter()
             .find(|i| i.label == label)
             .unwrap_or_else(|| panic!("no menu item {label}"));
@@ -2637,15 +3339,27 @@ mod tests {
     }
 
     #[test]
-    fn meeting_entries_sit_after_the_dictation_entries() {
-        let tray = meeting_tray(
+    fn meeting_entries_sit_compactly_under_meetings_when_idle_and_top_level_when_active() {
+        let idle = meeting_tray(
             TrayState::Idle,
             on(MeetingTrayState::Idle),
             Arc::new(Mutex::new(Vec::new())),
         );
-        let labels: Vec<String> = standard_items(&tray).into_iter().map(|i| i.label).collect();
-        let pos = |l: &str| labels.iter().position(|x| x == l).unwrap();
-        assert_eq!(pos("Start Meeting"), pos("Cancel") + 1);
+        assert!(
+            submenus(&idle).iter().any(|s| s.label == "Meetings"),
+            "idle meeting controls live in one compact Meetings submenu"
+        );
+        let active = meeting_tray(
+            TrayState::Idle,
+            on(MeetingTrayState::Recording),
+            Arc::new(Mutex::new(Vec::new())),
+        );
+        let labels: Vec<String> = standard_items(&active)
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        assert!(labels.iter().any(|l| l == "Stop Meeting"));
+        assert!(labels.iter().any(|l| l == "Pause Meeting"));
     }
 
     #[test]
@@ -2775,14 +3489,12 @@ mod tests {
         let log = Arc::new(Mutex::new(Vec::new()));
         for state in [MeetingTrayState::Idle, MeetingTrayState::Recording] {
             let mut tray = meeting_tray(TrayState::Idle, on(state), log.clone());
-            let labels: Vec<String> = standard_items(&tray).into_iter().map(|i| i.label).collect();
-            let pos = |l: &str| labels.iter().position(|x| x == l);
-            assert_eq!(
-                pos("Meetings..."),
-                pos("Enable History").map(|p| p + 1),
-                "{labels:?}"
+            assert!(
+                all_standard_items(&tray)
+                    .iter()
+                    .any(|i| i.label == "Meetings..."),
+                "Meetings... must be reachable in {state:?}"
             );
-            assert_eq!(pos("Enable History"), pos("Settings...").map(|p| p + 1));
             click(&mut tray, "Meetings...");
         }
         assert_eq!(
@@ -2792,7 +3504,7 @@ mod tests {
         for menu in [off(true, false), off(false, false), off(false, true)] {
             let tray = meeting_tray(TrayState::Idle, menu, log.clone());
             assert!(
-                standard_items(&tray)
+                all_standard_items(&tray)
                     .iter()
                     .all(|i| i.label != "Meetings..."),
                 "no Meetings... while meeting mode is off"
@@ -3041,6 +3753,8 @@ mod tests {
             language: None,
             language_rx: mpsc::unbounded_channel().1,
             upgrade_tx: mpsc::unbounded_channel().0,
+            guidance_tx: watch::channel(None).0,
+            cleanup_fp: Arc::new(Mutex::new(None)),
             upgrade_refresh: None,
             meeting_tx: watch::channel(MeetingMenu::default()).0,
             history_tx: watch::channel(HistoryMenu::default()).0,
@@ -3142,13 +3856,7 @@ mod tests {
             "no Start Meeting while the offer shows"
         );
         let labels: Vec<_> = standard_items(&tray).into_iter().map(|i| i.label).collect();
-        assert_eq!(
-            labels
-                .iter()
-                .position(|l| l == "Turn on meetings...")
-                .unwrap(),
-            labels.iter().position(|l| l == "Cancel").unwrap() + 1
-        );
+        assert!(labels.iter().any(|l| l == "Turn on meetings..."));
         click(&mut tray, "Turn on meetings...");
         assert_eq!(*log.lock().unwrap(), vec![TrayAction::EnableMeetings]);
     }
@@ -3233,10 +3941,14 @@ mod tests {
         assert!(!standard_items(&tray)
             .iter()
             .any(|i| i.label == "Enable History"));
-        click(&mut tray, "History");
+        assert!(submenus(&tray).iter().any(|s| s.label == "History"));
+        click(&mut tray, "Open History...");
         click(&mut tray, "Copy last transcript");
         click(&mut tray, "Pause History");
         tray.history.paused = true;
+        assert!(submenus(&tray)
+            .iter()
+            .any(|s| s.label == "History (paused)"));
         click(&mut tray, "Resume History (paused)");
         assert_eq!(
             *log.lock().unwrap(),
@@ -3279,5 +3991,542 @@ mod tests {
         click(&mut tray, "Quit");
         assert_eq!(*log.lock().unwrap(), vec![TrayAction::Quit]);
         assert_eq!(TrayAction::Quit.cli_args(), None);
+    }
+
+    #[test]
+    fn menu_items_use_embedded_png_icon_data_never_icon_name() {
+        const PNG_SIGNATURE: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut tray = tray_with(
+            UpgradeMenu {
+                offers: vec!["parakeet-tdt-0.6b-v3".into()],
+                cleanup: true,
+            },
+            log,
+        );
+        tray.meeting.enabled = true;
+        tray.history.enabled = true;
+
+        let items = standard_items(&tray);
+        let subs = submenus(&tray);
+        for item in &items {
+            assert!(
+                item.icon_name.is_empty(),
+                "menu item {:?} must not set icon_name ({:?}) because hosts without a Qt \
+                 platform theme draw a missing-icon checkerboard",
+                item.label,
+                item.icon_name
+            );
+        }
+        for sub in &subs {
+            assert!(
+                sub.icon_name.is_empty(),
+                "submenu {:?} must not set icon_name ({:?})",
+                sub.label,
+                sub.icon_name
+            );
+            for child in submenu_standard_items(sub) {
+                assert!(
+                    child.icon_name.is_empty(),
+                    "submenu child {:?} must not set icon_name ({:?})",
+                    child.label,
+                    child.icon_name
+                );
+            }
+        }
+
+        let check_png = |expected_label: &str, icon_data: &[u8]| {
+            assert!(
+                icon_data.starts_with(PNG_SIGNATURE),
+                "menu item {expected_label:?} must carry PNG icon_data"
+            );
+
+            let mut decoder = png::Decoder::new(std::io::Cursor::new(icon_data));
+            decoder
+                .set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+            let mut reader = decoder
+                .read_info()
+                .unwrap_or_else(|e| panic!("{expected_label:?} icon_data invalid PNG: {e}"));
+            let mut pixels = vec![0; reader.output_buffer_size()];
+            let info = reader
+                .next_frame(&mut pixels)
+                .unwrap_or_else(|e| panic!("{expected_label:?} icon_data decode failed: {e}"));
+            assert_eq!(
+                (info.width, info.height),
+                (22, 22),
+                "{expected_label:?} icon should be 22x22"
+            );
+            let channels = info.color_type.samples();
+            assert_eq!(
+                channels, 4,
+                "{expected_label:?} icon should have RGBA channels"
+            );
+            let has_visible_pixels = pixels[..info.buffer_size()]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|rgba| rgba[3] > 0);
+            assert!(
+                has_visible_pixels,
+                "{expected_label:?} icon should have non-transparent pixels"
+            );
+        };
+
+        for expected_label in ["Settings...", "Quit"] {
+            let item = items
+                .iter()
+                .find(|i| i.label == expected_label)
+                .unwrap_or_else(|| panic!("missing menu item {expected_label:?}"));
+            check_png(expected_label, &item.icon_data);
+        }
+        let guidance_sub = subs
+            .iter()
+            .find(|s| s.label == "Model update available...")
+            .expect("missing guidance submenu");
+        check_png("Model update available...", &guidance_sub.icon_data);
+        let cleanup_item = submenu_standard_items(guidance_sub)
+            .into_iter()
+            .find(|i| i.label == "Remove old model files")
+            .expect("cleanup should fold into the single guidance submenu");
+        check_png("Remove old model files", &cleanup_item.icon_data);
+    }
+
+    #[test]
+    fn tray_menu_stays_compact_even_with_all_features_and_alerts_active() {
+        let mut tray = tray_with(
+            UpgradeMenu {
+                offers: vec!["parakeet-ultra-Q8_0.gguf".into()],
+                cleanup: true,
+            },
+            Arc::default(),
+        );
+        tray.history.enabled = true;
+        tray.meeting.enabled = true;
+        tray.dictation = Some(crate::status_json::DictationStatus {
+            source: "local".into(),
+            engine: "parakeet".into(),
+            model: "parakeet-ultra-Q8_0.gguf".into(),
+            local_engine: Some("parakeet".into()),
+            cloud_engine: None,
+            local: Some(crate::status_json::SideStatus {
+                label: "Parakeet".into(),
+                ready: true,
+                problem: None,
+            }),
+            cloud: None,
+            fell_back: false,
+            live: true,
+            ready: true,
+            problem: None,
+            needs_choice: false,
+        });
+
+        let top_level = tray.menu();
+        assert!(
+            top_level.len() <= 11,
+            "idle tray menu must stay compact (<=11 items) so Quit/Meetings are never truncated in 420px popups; got {}",
+            top_level.len()
+        );
+        // Cancel is hidden while idle and shown only while recording/transcribing.
+        assert!(!standard_items(&tray).iter().any(|i| i.label == "Cancel"));
+        tray.state = TrayState::Recording;
+        assert!(standard_items(&tray).iter().any(|i| i.label == "Cancel"));
+    }
+
+    // ── consolidated low-nag tray guidance ────────────────────────────────────
+
+    fn sample_advisor_report(
+        suggestions: Vec<crate::advisor::Suggestion>,
+    ) -> crate::advisor::AdvisorReport {
+        use crate::advisor::{
+            AdvisorReport, ConfiguredSummary, DetectedEnvironment, SuggestionStatus,
+            VerifiedAcceleration, SCHEMA_VERSION,
+        };
+        let open = suggestions
+            .iter()
+            .filter(|s| s.status == SuggestionStatus::Open)
+            .count();
+        AdvisorReport {
+            schema: SCHEMA_VERSION,
+            healthy: open == 0,
+            config_path: None,
+            effective_settings: Vec::new(),
+            configured: ConfiguredSummary::from_config(&crate::config::Config::default()),
+            detected: DetectedEnvironment {
+                display_server: "Wayland".into(),
+                desktop: Some("Hyprland".into()),
+                cpu_avx2: true,
+                cpu_avx512: false,
+                gpu_nvidia: false,
+                gpu_amd: true,
+                gpu_intel: false,
+                vulkan_runtime_available: true,
+                vulkan_blocker: None,
+                intel_npu_detected: false,
+                hexagon_npu_detected: false,
+                hexagon_npu_issue: None,
+                total_memory_mb: Some(16_384),
+                available_memory_mb: Some(10_000),
+                available_drivers: vec!["wtype".into()],
+                installed_drivers: vec!["wtype".into()],
+                probe_failures: Vec::new(),
+            },
+            verified_acceleration: VerifiedAcceleration::unknown_not_running(),
+            benchmark: None,
+            suggestions,
+            dismissed_count: 0,
+            undo_available: None,
+        }
+    }
+
+    fn sample_suggestion(id: &str, title: &str, fp: &str) -> crate::advisor::Suggestion {
+        crate::advisor::Suggestion {
+            id: id.into(),
+            category: crate::advisor::Category::Output,
+            title: title.into(),
+            summary: title.into(),
+            evidence: Vec::new(),
+            evidence_fingerprint: fp.into(),
+            benefit: "better".into(),
+            downside: "none".into(),
+            confidence: crate::advisor::Confidence::High,
+            is_estimate: false,
+            prerequisites: Vec::new(),
+            download_bytes: 0,
+            license: None,
+            restart_required: false,
+            applicable: true,
+            unavailable_reason: None,
+            changes: Vec::new(),
+            status: crate::advisor::SuggestionStatus::Open,
+        }
+    }
+
+    fn sample_upgrade_status(
+        declined: bool,
+        with_cleanup: bool,
+    ) -> crate::model_upgrade::UpgradeStatus {
+        use crate::model_upgrade::{Cleanup, CurrentModel, Offer, UpgradeStatus};
+        UpgradeStatus {
+            schema: 1,
+            current: CurrentModel {
+                engine: "parakeet".into(),
+                model: "parakeet-tdt-0.6b-v3-Q8_0.gguf".into(),
+                format: "gguf".into(),
+            },
+            offers: vec![Offer {
+                id: "parakeet-ultra".into(),
+                kind: "model".into(),
+                engine: "parakeet".into(),
+                model: "parakeet-ultra-Q8_0.gguf".into(),
+                title: "Parakeet Ultra is now available".into(),
+                detail: String::new(),
+                download_bytes: 740_000_000,
+                recommended: true,
+                declined,
+            }],
+            removal_notice: None,
+            cleanup: with_cleanup.then(|| Cleanup {
+                model: "parakeet-tdt-0.6b-v3".into(),
+                bytes: 2_600_000_000,
+                models: vec!["parakeet-tdt-0.6b-v3".into()],
+            }),
+            profile_offers: Vec::new(),
+            models_dir_artifacts: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn advisor_migration_and_calibration_consolidate_into_one_tray_item() {
+        use crate::advisor::{
+            build_tray_guidance, AdvisorState, TrayGuidanceInput, TrayGuidanceTarget,
+        };
+
+        let mut config = crate::config::Config::default();
+        config.set_model_for(
+            crate::config::TranscriptionEngine::Parakeet,
+            crate::model_upgrade::ULTRA_MODEL,
+        );
+        let state = AdvisorState::default();
+        let upgrade = sample_upgrade_status(false, false);
+
+        // Multiple open advisor suggestions + open model offer + uncalibrated -> ONE row.
+        let report = sample_advisor_report(vec![
+            sample_suggestion("output.kde-wayland-driver", "Use kwin-type", "fp-kde"),
+            sample_suggestion(
+                "model.language-mismatch",
+                "Switch to multilingual",
+                "fp-lang",
+            ),
+        ]);
+        let g = build_tray_guidance(&TrayGuidanceInput {
+            config: &config,
+            report: &report,
+            legacy_artifacts: &[],
+            model_upgrade: Some(&upgrade),
+            state: &state,
+            offer_calibration: true,
+        })
+        .expect("consolidated guidance");
+        assert_eq!(g.label, "Review 3 suggestions...");
+        assert_eq!(g.target, TrayGuidanceTarget::Health);
+        assert!(!g.urgent);
+        assert!(g.badge);
+
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut tray = tray_with_guidance(Some(g), UpgradeMenu::default(), log.clone());
+        // Exactly ONE guidance submenu directly under Settings... (Language is the only other submenu).
+        let non_lang_subs: Vec<_> = submenus(&tray)
+            .into_iter()
+            .filter(|s| !s.label.starts_with("Language"))
+            .collect();
+        assert_eq!(non_lang_subs.len(), 1);
+        assert_eq!(non_lang_subs[0].label, "Review 3 suggestions...");
+        let children = submenu_standard_items(&non_lang_subs[0]);
+        assert_eq!(children[0].label, "Open Health & recommendations...");
+        (children[0].activate)(&mut tray);
+        assert_eq!(*log.lock().unwrap(), vec![TrayAction::OpenHealth]);
+
+        // Healthy setup with no suggestions/offers and uncalibrated -> single Calibrate voice row.
+        let clean_report = sample_advisor_report(vec![]);
+        let cal = build_tray_guidance(&TrayGuidanceInput {
+            config: &config,
+            report: &clean_report,
+            legacy_artifacts: &[],
+            model_upgrade: None,
+            state: &state,
+            offer_calibration: true,
+        })
+        .expect("calibration nudge");
+        assert_eq!(cal.label, "Calibrate voice...");
+        assert_eq!(cal.target, TrayGuidanceTarget::Calibrate);
+        assert!(!cal.urgent);
+
+        let log_cal = Arc::new(Mutex::new(Vec::new()));
+        let mut cal_tray = tray_with_guidance(Some(cal), UpgradeMenu::default(), log_cal.clone());
+        let cal_sub = submenus(&cal_tray)
+            .into_iter()
+            .find(|s| s.label == "Calibrate voice...")
+            .expect("calibrate submenu");
+        (submenu_standard_items(&cal_sub)[0].activate)(&mut cal_tray);
+        assert_eq!(*log_cal.lock().unwrap(), vec![TrayAction::OpenCalibration]);
+    }
+
+    #[test]
+    fn dismissing_or_two_prompts_clears_menu_entry_and_badge() {
+        use crate::advisor::{build_tray_guidance, AdvisorState, TrayGuidanceInput};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join("advisor.json");
+        let mut config = crate::config::Config::default();
+        config.set_model_for(
+            crate::config::TranscriptionEngine::Parakeet,
+            crate::model_upgrade::ULTRA_MODEL,
+        );
+        let report = sample_advisor_report(vec![sample_suggestion(
+            "output.kde-wayland-driver",
+            "Use kwin-type",
+            "fp-kde",
+        )]);
+        let plain = tray_with_guidance(None, UpgradeMenu::default(), Arc::default());
+
+        // Prompt 0 -> visible & badged
+        let state0 = AdvisorState::load(&state_path);
+        let g0 = build_tray_guidance(&TrayGuidanceInput {
+            config: &config,
+            report: &report,
+            legacy_artifacts: &[],
+            model_upgrade: None,
+            state: &state0,
+            offer_calibration: true,
+        })
+        .expect("visible at 0 prompts");
+        let tray0 = tray_with_guidance(Some(g0.clone()), UpgradeMenu::default(), Arc::default());
+        assert!(tray0.badged());
+        assert_ne!(plain.icon_pixmap()[0].data, tray0.icon_pixmap()[0].data);
+
+        // Prompt 1 -> still visible
+        assert!(!record_guidance_prompt_at(&state_path, &g0, 1_000));
+        let state1 = AdvisorState::load(&state_path);
+        let g1 = build_tray_guidance(&TrayGuidanceInput {
+            config: &config,
+            report: &report,
+            legacy_artifacts: &[],
+            model_upgrade: None,
+            state: &state1,
+            offer_calibration: true,
+        });
+        assert!(g1.is_some(), "still visible after 1 prompt");
+
+        // Prompt 2 -> quiet! Clears both menu entry AND badge dot (and does not fall through to calibration).
+        assert!(record_guidance_prompt_at(&state_path, &g0, 2_000));
+        let state2 = AdvisorState::load(&state_path);
+        let g2 = build_tray_guidance(&TrayGuidanceInput {
+            config: &config,
+            report: &report,
+            legacy_artifacts: &[],
+            model_upgrade: None,
+            state: &state2,
+            offer_calibration: true,
+        });
+        assert!(g2.is_none(), "quiet after 2 prompts");
+        let tray2 = tray_with_guidance(g2, UpgradeMenu::default(), Arc::default());
+        assert!(!tray2.badged());
+        assert_eq!(plain.icon_pixmap()[0].data, tray2.icon_pixmap()[0].data);
+        assert!(!submenus(&tray2)
+            .iter()
+            .any(|s| s.label.starts_with("Review") || s.label.starts_with("Calibrate")));
+
+        // Explicit dismiss clears immediately even at 0 prompts.
+        let state_path_dismiss = dir.path().join("advisor-dismiss.json");
+        dismiss_guidance_at(&state_path_dismiss, &g0, 3_000);
+        let dismissed_state = AdvisorState::load(&state_path_dismiss);
+        let after_dismiss = build_tray_guidance(&TrayGuidanceInput {
+            config: &config,
+            report: &report,
+            legacy_artifacts: &[],
+            model_upgrade: None,
+            state: &dismissed_state,
+            offer_calibration: true,
+        });
+        assert!(after_dismiss.is_none());
+    }
+
+    #[test]
+    fn urgent_1x_breakage_stays_visible_until_fixed_or_explicitly_dismissed() {
+        use crate::advisor::{
+            build_tray_guidance, AdvisorState, TrayGuidanceInput, TrayGuidanceTarget,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join("advisor.json");
+
+        // Configured retired 1.x ONNX engine (Moonshine)
+        let broken_cfg = crate::config::Config {
+            engine: crate::config::TranscriptionEngine::Moonshine,
+            ..Default::default()
+        };
+        let report = sample_advisor_report(vec![sample_suggestion(
+            "model.onnx-to-gguf",
+            "Migrate from 1.x moonshine",
+            "fp-moonshine",
+        )]);
+
+        let g = build_tray_guidance(&TrayGuidanceInput {
+            config: &broken_cfg,
+            report: &report,
+            legacy_artifacts: &[],
+            model_upgrade: None,
+            state: &AdvisorState::default(),
+            offer_calibration: true,
+        })
+        .expect("urgent breakage shown");
+        assert!(g.urgent);
+        assert!(g.badge);
+        assert_eq!(g.label, "Finish 2.0 upgrade...");
+        assert_eq!(g.target, TrayGuidanceTarget::Health);
+
+        // Clicking 3 times does NOT silently hide urgent breakage.
+        for t in [1_000, 2_000, 3_000] {
+            assert!(!record_guidance_prompt_at(&state_path, &g, t));
+            let state = AdvisorState::load(&state_path);
+            let still_shown = build_tray_guidance(&TrayGuidanceInput {
+                config: &broken_cfg,
+                report: &report,
+                legacy_artifacts: &[],
+                model_upgrade: None,
+                state: &state,
+                offer_calibration: true,
+            });
+            assert!(
+                still_shown.is_some(),
+                "urgent breakage stays visible at {t}"
+            );
+        }
+
+        // Explicitly dismissing DOES silence it (and does not respawn as Tier B or Tier C).
+        dismiss_guidance_at(&state_path, &g, 4_000);
+        let dismissed = AdvisorState::load(&state_path);
+        let after_dismiss = build_tray_guidance(&TrayGuidanceInput {
+            config: &broken_cfg,
+            report: &report,
+            legacy_artifacts: &[],
+            model_upgrade: None,
+            state: &dismissed,
+            offer_calibration: true,
+        });
+        assert!(after_dismiss.is_none());
+
+        // Active stale 1.x systemd unit also triggers urgent guidance.
+        let mut clean_cfg = crate::config::Config::default();
+        clean_cfg.set_model_for(
+            crate::config::TranscriptionEngine::Parakeet,
+            crate::model_upgrade::ULTRA_MODEL,
+        );
+        let active_unit = crate::setup::legacy_cleanup::LegacyArtifact {
+            kind: crate::setup::legacy_cleanup::ArtifactKind::SystemdUnit,
+            path: std::path::PathBuf::from("/home/u/.config/systemd/user/voxtype.service"),
+            detail: "ExecStart points to retired voxtype-onnx-avx2".into(),
+            writable_by_user: true,
+            safe_auto_fix: true,
+            remediation_command: "voxtype setup migrate --cleanup-binaries".into(),
+            owned_by_package: None,
+        };
+        let unit_guidance = build_tray_guidance(&TrayGuidanceInput {
+            config: &clean_cfg,
+            report: &sample_advisor_report(vec![]),
+            legacy_artifacts: &[active_unit],
+            model_upgrade: None,
+            state: &AdvisorState::default(),
+            offer_calibration: true,
+        })
+        .expect("active unit breakage shown");
+        assert!(unit_guidance.urgent);
+        assert_eq!(unit_guidance.label, "Finish 2.0 upgrade...");
+        assert_eq!(unit_guidance.target, TrayGuidanceTarget::Health);
+    }
+
+    #[test]
+    fn post_migration_cleanup_can_be_dismissed_in_advisor_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join("advisor.json");
+        let status = sample_upgrade_status(true, true);
+        let fp = crate::advisor::cleanup_fingerprint(&status).expect("cleanup fingerprint");
+
+        assert!(!crate::advisor::is_cleanup_dismissed(
+            &status,
+            &crate::advisor::AdvisorState::load(&state_path)
+        ));
+        dismiss_cleanup_at(&state_path, &fp, 5_000);
+        assert!(crate::advisor::is_cleanup_dismissed(
+            &status,
+            &crate::advisor::AdvisorState::load(&state_path)
+        ));
+    }
+
+    #[tokio::test]
+    async fn health_opens_the_omarchy_health_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = fake_shell(dir.path(), "ok");
+        assert!(open_settings_plugin_with(Some(shell), &["section", "Health"]).await);
+        let log = std::fs::read_to_string(dir.path().join("omarchy-shell.log")).unwrap();
+        assert_eq!(log.trim(), "io.voxtype.settings section Health");
+    }
+
+    #[test]
+    fn advise_and_calibrate_programs_pass_binary_as_argument_not_script() {
+        let bin = std::path::Path::new("/opt/odd path/vox'type");
+        let adv = advise_program(bin);
+        assert_eq!(adv[..2], ["sh", "-c"].map(String::from));
+        assert!(adv[2].starts_with("\"$0\" advise;"));
+        assert!(!adv[2].contains("odd path"));
+        assert_eq!(adv[3], "/opt/odd path/vox'type");
+
+        let cal = calibrate_program(bin);
+        assert_eq!(cal[..2], ["sh", "-c"].map(String::from));
+        assert!(cal[2].starts_with("\"$0\" setup calibrate;"));
+        assert!(!cal[2].contains("odd path"));
+        assert_eq!(cal[3], "/opt/odd path/vox'type");
     }
 }

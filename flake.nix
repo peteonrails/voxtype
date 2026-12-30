@@ -1,6 +1,13 @@
 {
   description = "Push-to-talk voice-to-text for Linux";
 
+  nixConfig = {
+    extra-substituters = [ "https://voxtype.cachix.org" ];
+    extra-trusted-public-keys = [
+      "voxtype.cachix.org-1:HCgWuyuRjPY4M1bb/gVJn2FLKDxmIfrE0/C4iNbXcMc="
+    ];
+  };
+
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";

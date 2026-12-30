@@ -34,9 +34,85 @@ pub(crate) fn run_info_command(action: InfoAction, config: &Config) -> anyhow::R
         } => run_models(json, engine.as_deref(), verify)?,
         InfoAction::Accel { json } => run_accel(json, config)?,
         InfoAction::Engines { json } => run_engines(json, config)?,
+        InfoAction::Recommend { language, json } => {
+            run_recommend(language.as_deref(), json, config)?
+        }
         InfoAction::Styles { json } => run_styles(json, config)?,
         InfoAction::Presets { json } => run_presets(json, config)?,
     }
+    Ok(())
+}
+
+fn run_recommend(language: Option<&str>, json: bool, config: &Config) -> anyhow::Result<()> {
+    let effective_lang = language.or_else(|| config.text.declared_language());
+    let probe = voxtype::recommend::HardwareProbe::detect();
+    let rec = voxtype::recommend::recommend_for_language_and_hardware(effective_lang, &probe);
+    let plan = voxtype::recommend::plan_language_selection(
+        config,
+        &rec.requested_language,
+        &probe,
+        &Config::models_dir(),
+    );
+
+    if json {
+        let doc = serde_json::json!({
+            "recommendation": rec,
+            "plan": {
+                "existing_engine": plan.existing_engine,
+                "existing_model": plan.existing_model,
+                "existing_config_ready": plan.existing_config_ready,
+                "existing_config_compatible": plan.existing_config_compatible,
+                "requires_download": plan.requires_download,
+                "consent_required": plan.consent_required,
+                "applies_between_utterances": plan.applies_between_utterances,
+            },
+            "languages": voxtype::recommend::advertised_languages(),
+        });
+        println!("{}", serde_json::to_string_pretty(&doc)?);
+        return Ok(());
+    }
+
+    println!("Language & Hardware Recommendation");
+    println!("  Language:  {}", rec.requested_language);
+    println!("  Hardware:  {}", rec.device_tier.label());
+    println!();
+    println!("Primary recommendation:");
+    println!(
+        "  Model:     {} ({})",
+        rec.primary.display_name, rec.primary.model
+    );
+    println!("  Engine:    {}", rec.primary.engine);
+    println!(
+        "  Backend:   {} on {}",
+        rec.primary.backend, rec.primary.device
+    );
+    println!(
+        "  Download:  {:.0} MB",
+        rec.primary.download_bytes as f64 / 1e6
+    );
+    println!("  Why:       {}", rec.primary.reason);
+    println!();
+    println!("Working fallback:");
+    println!(
+        "  Model:     {} ({})",
+        rec.fallback.display_name, rec.fallback.model
+    );
+    println!(
+        "  Backend:   {} on {}",
+        rec.fallback.backend, rec.fallback.device
+    );
+    if !rec.unavailable_accelerators.is_empty() {
+        println!();
+        println!("Unavailable acceleration:");
+        for reason in &rec.unavailable_accelerators {
+            println!("  - {}", reason);
+        }
+    }
+    println!();
+    println!(
+        "Download with: voxtype setup first-run --language {} --download",
+        rec.requested_language
+    );
     Ok(())
 }
 
@@ -58,7 +134,7 @@ fn run_accel(json: bool, config: &Config) -> anyhow::Result<()> {
         report
             .variant
             .map(|v| v.binary_name().trim_start_matches("voxtype-").to_string())
-            .unwrap_or_else(|| "(unrecognized binary)".to_string())
+            .unwrap_or_else(|| "unified (VoxASR CPU SIMD + Vulkan)".to_string())
     );
     if let Some(pid) = report.pid {
         println!("  Daemon:   pid {}", pid);
@@ -72,6 +148,10 @@ fn run_accel(json: bool, config: &Config) -> anyhow::Result<()> {
         for line in &report.evidence {
             println!("  {}", line);
         }
+    }
+    let hex = setup::npu::probe_hexagon_npu();
+    if hex.detected {
+        setup::npu::print_hexagon_status(&hex);
     }
     Ok(())
 }
@@ -94,6 +174,7 @@ fn run_devices(json: bool) -> anyhow::Result<()> {
 
 /// One model's line in the listing, with whatever the integrity checks found.
 struct ModelStatus {
+    engine: &'static str,
     name: &'static str,
     health: ModelHealth,
     /// The `--model` value that fetches this entry, when one exists.
@@ -106,7 +187,7 @@ struct ModelStatus {
 }
 
 impl ModelStatus {
-    fn check(engine: &str, name: &'static str, verify: bool) -> Self {
+    fn check(engine: &'static str, name: &'static str, verify: bool) -> Self {
         let health = model_catalog::model_health(engine, name);
         // Hashing a model that isn't there has nothing to say.
         let verification = match (verify, &health) {
@@ -115,6 +196,7 @@ impl ModelStatus {
             (false, _) => None,
         };
         Self {
+            engine,
             name,
             health,
             download_arg: model_catalog::download_arg(engine, name),
@@ -167,7 +249,11 @@ impl ModelStatus {
 
     fn json(&self) -> serde_json::Value {
         let mut o = serde_json::Map::new();
+        let family = model_catalog::model_family(self.engine, self.name);
         o.insert("name".into(), serde_json::json!(self.name));
+        o.insert("engine".into(), serde_json::json!(self.engine));
+        o.insert("family".into(), serde_json::json!(family.id));
+        o.insert("family_label".into(), serde_json::json!(family.label));
         if let Some(metadata) = voxtype::setup::model::handy_pending_gguf_models()
             .iter()
             .find(|entry| entry.name == self.name)
@@ -224,35 +310,39 @@ impl ModelStatus {
 }
 
 fn run_models(json: bool, only: Option<&str>, verify: bool) -> anyhow::Result<()> {
-    let engines: Vec<&str> = match only {
+    let engines: Vec<&'static str> = match only {
         Some(name) => {
-            if !model_catalog::CATALOG_ENGINES.contains(&name) {
+            let Some(&known) = model_catalog::CATALOG_ENGINES.iter().find(|&&e| e == name) else {
                 eprintln!(
                     "error: unknown engine '{}'. Valid engines: {}",
                     name,
                     model_catalog::CATALOG_ENGINES.join(", ")
                 );
                 std::process::exit(2);
-            }
-            vec![name]
+            };
+            vec![known]
         }
         None => model_catalog::CATALOG_ENGINES.to_vec(),
     };
 
-    let checked: Vec<(&str, Vec<ModelStatus>)> = engines
+    let checked: Vec<(&'static str, Vec<ModelStatus>)> = engines
         .iter()
-        .map(|engine| {
+        .map(|&engine| {
             let statuses = model_catalog::supported_model_catalog(engine)
                 .into_iter()
                 .map(|name| ModelStatus::check(engine, name, verify))
                 .collect();
-            (*engine, statuses)
+            (engine, statuses)
         })
         .collect();
 
     if json {
         let mut map = serde_json::Map::new();
+        let mut present_families = std::collections::HashSet::new();
         for (engine, statuses) in &checked {
+            for s in statuses {
+                present_families.insert(model_catalog::model_family(s.engine, s.name).id);
+            }
             let models: Vec<serde_json::Value> = statuses.iter().map(ModelStatus::json).collect();
             map.insert(
                 engine.to_string(),
@@ -262,7 +352,23 @@ fn run_models(json: bool, only: Option<&str>, verify: bool) -> anyhow::Result<()
                 }),
             );
         }
+        let families: Vec<serde_json::Value> = model_catalog::MODEL_FAMILIES
+            .iter()
+            .filter(|f| present_families.contains(f.id))
+            .map(|f| {
+                serde_json::json!({
+                    "id": f.id,
+                    "label": f.label,
+                })
+            })
+            .collect();
         let doc = serde_json::json!({
+            "local_backend": {
+                "id": model_catalog::LOCAL_BACKEND_ID,
+                "label": model_catalog::LOCAL_BACKEND_LABEL,
+                "description": model_catalog::LOCAL_BACKEND_DESCRIPTION,
+            },
+            "families": families,
             "engines": serde_json::Value::Object(map),
             "verified": verify,
             "pending_gguf": voxtype::setup::model::handy_pending_gguf_models()
@@ -428,12 +534,21 @@ fn run_engines(json: bool, config: &Config) -> anyhow::Result<()> {
 
     println!("Transcription engines");
     for name in ENGINE_NAMES {
+        let retired = voxtype::model_catalog::is_retired_onnx_engine(name);
         let compiled = if engine_feature_compiled(name) {
             "compiled"
+        } else if retired {
+            "retired "
         } else {
             "        "
         };
-        let mark = if *name == active { " ● active" } else { "" };
+        let mark = if *name == active {
+            " ● active"
+        } else if retired {
+            " (1.x ONNX retired in 2.0; migrate via `voxtype setup migrate`)"
+        } else {
+            ""
+        };
         match cloud_key_status(name, config) {
             Some(key) => println!("  {}  {} (cloud: {}){}", compiled, name, key, mark),
             None => println!("  {}  {}{}", compiled, name, mark),
@@ -462,6 +577,7 @@ fn engine_json(name: &str, active: bool, config: &Config) -> serde_json::Value {
     let cloud = info.location == voxtype::config::EngineLocation::Cloud;
     entry["display_name"] = serde_json::json!(info.display_name);
     entry["location"] = serde_json::json!(engine_location_label(engine, config));
+    entry["retired_onnx"] = serde_json::json!(voxtype::model_catalog::is_retired_onnx_engine(name));
     if cloud {
         entry["credentials"] = serde_json::json!(credentials_text(engine, config));
         // The configured model, or the engine's default without a table,
@@ -579,21 +695,19 @@ fn run_styles(json: bool, config: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// GGUF models run in voxtype-gguf-worker on their own `gguf_backend`. The
-/// variant only decides which worker: the Vulkan and ONNX variants ship one
-/// that can use Vulkan, the CPU variants one that cannot.
+/// GGUF models run natively in-process via `voxasr` on `<engine>.gguf_backend`.
 fn gguf_variant_note(config: &Config) -> [String; 2] {
     let first = match config.active_gguf() {
         Some(active) => format!(
-            "the {section} GGUF model runs in voxtype-gguf-worker with {section}.gguf_backend = \"{backend}\"",
+            "the {section} GGUF model runs natively in-process with {section}.gguf_backend = \"{backend}\"",
             section = active.section,
             backend = active.backend
         ),
-        None => "GGUF models run in voxtype-gguf-worker with <engine>.gguf_backend".to_string(),
+        None => "GGUF models run natively in-process with <engine>.gguf_backend".to_string(),
     };
     [
         first,
-        "(the Vulkan and ONNX variants' workers can use Vulkan; the CPU variants' cannot)"
+        "(single unified 2.0 binary includes Vulkan and CPU backends; no external GGUF worker needed)"
             .to_string(),
     ]
 }
@@ -627,117 +741,33 @@ fn print_variants_text(inv: &setup::binary::Inventory, config: &Config) {
         "  GPU:           NVIDIA={}, AMD={}, Intel={}",
         inv.gpus.nvidia, inv.gpus.amd, inv.gpus.intel
     );
+    let hex = setup::npu::probe_hexagon_npu();
+    if hex.detected {
+        println!("  Hexagon NPU:   {}", hex.summary_line());
+    }
 
-    println!();
-    println!("Recommended for this hardware");
-    let rec = &inv.recommendation;
-    println!(
-        "  Whisper:       ★ {}  — {}",
-        rec.whisper.display(),
-        rec.whisper_reason
-    );
-    // A CPU without AVX2 gets the baseline whether or not it is installed,
-    // since nothing else runs there, so say how to get it when it is missing.
-    let whisper_missing = inv
-        .variants
-        .iter()
-        .any(|s| s.variant == rec.whisper && !s.installed);
-    if rec.whisper == setup::binary::Variant::WhisperBaseline && whisper_missing {
-        use setup::install_hint::{hint, Need};
+    let legacy = setup::legacy_cleanup::inspect(&setup::legacy_cleanup::SystemPaths::live());
+    if !legacy.is_empty() {
+        println!();
         println!(
-            "                 To install it, {}.",
-            hint(Need::Variant(rec.whisper))
+            "Leftover 1.x multi-binary/shim artifacts ({}): run `voxtype setup migrate --cleanup-binaries`",
+            legacy.artifacts.len()
         );
     }
-    match rec.onnx {
-        Some(onnx) => println!(
-            "  ONNX:          ★ {}  — {}",
-            onnx.display(),
-            rec.onnx_reason
-        ),
-        None => println!("  ONNX:          none for this CPU  — {}", rec.onnx_reason),
-    }
     let [gguf, workers] = gguf_variant_note(config);
+    println!();
     println!("  GGUF:          {}", gguf);
     println!("                 {}", workers);
 
     println!();
-    if cfg!(target_os = "macos") {
-        println!("macOS build: variant switching not applicable.");
-        println!("{}.", setup::install_hint::MACOS_ENGINES);
-        return;
-    }
-    if matches!(inv.install_kind, InstallKind::Source) {
-        if setup::install_hint::is_nix_store_path(&inv.binary_path) {
-            let running = setup::install_hint::running_nix_package();
-            for line in setup::install_hint::nix_status_lines(&inv.binary_path, running) {
-                println!("{line}");
-            }
-            return;
+    println!(
+        "Note: voxtype 2.0 is a single unified binary (1.x multi-binary variants were removed)."
+    );
+    if setup::install_hint::is_nix_store_path(&inv.binary_path) {
+        let running = setup::install_hint::running_nix_package();
+        for line in setup::install_hint::nix_status_lines(&inv.binary_path, running) {
+            println!("{line}");
         }
-        println!("Source build: variant switching not applicable.");
-        println!("To enable a different engine, rebuild with the appropriate Cargo features.");
-        return;
-    }
-
-    println!("Variants");
-    // Two different facts, previously conflated under "Active": what the
-    // daemon is executing right now, and what /usr/bin/voxtype would launch
-    // next. They diverge after a variant switch with no restart, or when
-    // something other than the symlink started the daemon.
-    match (inv.running_variant, inv.daemon_pid) {
-        (Some(running), Some(pid)) => {
-            println!(
-                "  Running:       {} ({})  — daemon pid {}",
-                running.display(),
-                running.binary_name(),
-                pid
-            );
-        }
-        (None, Some(pid)) => {
-            println!(
-                "  Running:       not a packaged variant  — daemon pid {}",
-                pid
-            );
-        }
-        _ => {
-            println!("  Running:       no daemon");
-        }
-    }
-
-    match inv.active_variant {
-        Some(next) => println!(
-            "  Next launch:   {} ({})",
-            next.display(),
-            next.binary_name()
-        ),
-        None => println!("  Next launch:   unknown (symlink missing or unrecognized)"),
-    }
-
-    if let (Some(running), Some(next)) = (inv.running_variant, inv.active_variant) {
-        if running != next {
-            println!();
-            println!("  The running daemon and the symlink disagree.");
-            println!("  Restart voxtype to pick up {}:", next.display());
-            println!("    systemctl --user restart voxtype");
-        }
-    }
-
-    println!();
-    println!("  Available:");
-    for status in &inv.variants {
-        let mark = if status.active {
-            "● active"
-        } else if !status.installed {
-            "  not installed"
-        } else if !status.runs_on_this_cpu {
-            "  installed (won't run on this CPU)"
-        } else if !status.gpu_available {
-            "  installed (no compatible GPU detected)"
-        } else {
-            "  installed"
-        };
-        println!("    {:<22} {}", status.variant.display(), mark);
     }
 }
 

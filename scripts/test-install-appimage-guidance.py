@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guard installation guidance until AppImages are actually published.
+"""Guard 2.0 AppImage and Silverblue/atomic installation & troubleshooting guidance.
 
 Run with: python3 scripts/test-install-appimage-guidance.py
 This checks documentation only; it never downloads or executes Voxtype.
@@ -9,25 +9,91 @@ import re
 import unittest
 
 
+REMOVED_VARIANT_TAGS = (
+    "-onnx",
+    "-avx2",
+    "-avx512",
+    "-cuda",
+    "-migraphx",
+    "-rocm",
+    "-baseline",
+)
+
+
 class AppImageGuidanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.guide = (Path(__file__).resolve().parents[1] / "docs/INSTALL.md").read_text()
+        root = Path(__file__).resolve().parents[1]
+        cls.guide = (root / "docs/INSTALL.md").read_text()
         cls.section = cls.guide.split("### AppImage\n", 1)[1].split("\n### ", 1)[0]
+        cls.troubleshooting = (root / "docs/TROUBLESHOOTING.md").read_text()
 
-    def test_section_states_downloads_are_unavailable(self):
-        self.assertIn("AppImage builds are not currently published", self.section)
-
-    def test_section_does_not_offer_a_fabricated_download(self):
-        self.assertNotRegex(self.section, r"https?://\S+\.AppImage")
-        self.assertNotIn("AppImage variants ship", self.section)
-
-    def test_quick_install_matches_the_section(self):
-        summary = re.search(r"^- \*\*AppImage:\*\* (.+)$", self.guide, re.MULTILINE)
+    def test_quick_install_lists_2_0_appimages(self):
+        summary = re.search(r"^- \*\*AppImage[^*]*\*\* (.+)$", self.guide, re.MULTILINE)
         self.assertIsNotNone(summary)
         assert summary is not None
-        self.assertIn("not currently published", summary.group(1))
-        self.assertIn("[build from source](#build-from-source)", self.section)
+        line = summary.group(1)
+        self.assertNotIn("not currently published", line)
+        self.assertIn("voxtype-2.0.0-x86_64.AppImage", line)
+        self.assertIn("voxtype-2.0.0-aarch64.AppImage", line)
+        self.assertIn("[AppImage](#appimage)", line)
+
+    def test_section_documents_2_0_single_binary_downloads_and_verification(self):
+        self.assertNotIn("AppImage builds are not currently published", self.section)
+        self.assertIn(
+            "https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-x86_64.AppImage",
+            self.section,
+        )
+        self.assertIn(
+            "https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-aarch64.AppImage",
+            self.section,
+        )
+        self.assertIn("gpg --verify", self.section)
+        self.assertIn("SHA256SUMS.txt.asc", self.section)
+        self.assertIn(".AppImage.asc", self.section)
+        self.assertIn("sha256sum", self.section)
+        self.assertIn("~/.local/bin", self.section)
+        self.assertIn("Gear Lever", self.section)
+        self.assertIn(".zsync", self.section)
+
+    def test_silverblue_atomic_quickstart_present(self):
+        self.assertIn("#### Fedora Silverblue / Bluefin / Bazzite / Aurora", self.section)
+        silverblue = self.section.split("#### Fedora Silverblue / Bluefin / Bazzite / Aurora\n", 1)[1]
+        for expected in (
+            "~/.local/bin/voxtype.AppImage",
+            "restorecon",
+            'driver_order = ["portal"]',
+            "voxtype record toggle",
+            "voxtype setup systemd",
+            "nss-altfiles",
+        ):
+            self.assertIn(expected, silverblue)
+
+    def test_no_removed_1x_variant_names_in_appimage_filenames(self):
+        self.assertNotIn("AppImage variants ship", self.guide)
+        appimage_names = re.findall(r"[A-Za-z0-9_.*-]+\.AppImage(?:\.zsync|\.asc)?", self.guide + "\n" + self.troubleshooting)
+        self.assertTrue(appimage_names, "expected at least one .AppImage filename")
+        for name in appimage_names:
+            lowered = name.lower()
+            for tag in REMOVED_VARIANT_TAGS:
+                self.assertNotIn(
+                    tag,
+                    lowered,
+                    f"removed 1.x variant tag {tag!r} found in AppImage filename {name!r}",
+                )
+
+    def test_troubleshooting_covers_silverblue_and_appimage_issues(self):
+        for expected in (
+            "203/EXEC",
+            "restorecon",
+            "fuse3",
+            "libfuse.so.2",
+            "portal-restore.token",
+            "nss-altfiles",
+            "/usr/lib/group",
+            "/etc/group",
+        ):
+            self.assertIn(expected, self.troubleshooting)
 
 
 if __name__ == "__main__":

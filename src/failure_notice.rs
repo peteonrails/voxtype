@@ -104,26 +104,15 @@ pub fn model_load_failed(
         "Nothing was transcribed."
     };
 
-    // The running binary lacks the engine. No model download fixes that;
-    // the fix is the one `warn_on_variant_mismatch` gives at startup.
-    if err.to_string().contains("not compiled with --features") {
-        // The macOS release has no variant to switch to (#632).
-        if cfg!(target_os = "macos") {
-            return Notice {
-                title: format!("Voxtype: {label} engine unavailable"),
-                body: format!(
-                    "{}. {consequence} {}. Pick an available model with `voxtype setup model`.",
-                    detail(&err.to_string()),
-                    crate::setup::install_hint::MACOS_ENGINES,
-                ),
-            };
-        }
+    // The configured model/engine is unsupported or missing from this 2.0 binary.
+    if err.to_string().contains("not compiled with --features")
+        || err.to_string().contains("removed in voxtype 2.0")
+    {
         return Notice {
             title: format!("Voxtype: {label} engine unavailable"),
             body: format!(
-                "{}. {consequence} Switch to a build that includes it with \
-                 `sudo voxtype setup onnx --enable` (or press Enter on the Build row in `voxtype configure`), \
-                 or choose another engine with `voxtype setup model`.",
+                "{}. {consequence} Migrate to a 2.0 GGUF/Whisper model with \
+                 `voxtype setup migrate` or pick another model with `voxtype setup model`.",
                 detail(&err.to_string()),
             ),
         };
@@ -329,44 +318,18 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(target_os = "macos"))]
-    fn engine_missing_from_build_points_at_variant_switch() {
+    fn engine_missing_from_build_points_at_migrate() {
         let config = Config {
             engine: TranscriptionEngine::Parakeet,
             ..Default::default()
         };
         let err = TranscribeError::InitFailed(
-            "Parakeet engine requested but voxtype was not compiled with --features parakeet"
-                .into(),
+            "Parakeet ONNX support was removed in voxtype 2.0; run `voxtype setup migrate`".into(),
         );
         let n = model_load_failed(&config, "parakeet-tdt-0.6b-v3", &err, true);
         assert_eq!(n.title, "Voxtype: Parakeet engine unavailable");
-        assert!(n.body.contains("voxtype setup onnx --enable"));
+        assert!(n.body.contains("voxtype setup migrate"));
         assert!(!n.body.contains("--download"));
-    }
-
-    /// #632: the macOS release has no ONNX variant, so the notice names the
-    /// engines it has instead of a Linux variant switch.
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn engine_missing_from_macos_build_names_its_engines() {
-        let config = Config {
-            engine: TranscriptionEngine::Moonshine,
-            ..Default::default()
-        };
-        let err = TranscribeError::InitFailed(
-            "Moonshine engine requested but voxtype was not compiled with --features moonshine"
-                .into(),
-        );
-        let n = model_load_failed(&config, "moonshine-base", &err, true);
-        assert_eq!(n.title, "Voxtype: Moonshine engine unavailable");
-        assert!(
-            n.body.contains("Whisper, Parakeet, and the cloud engines"),
-            "{}",
-            n.body
-        );
-        assert!(n.body.contains("Linux-only for now"), "{}", n.body);
-        assert!(!n.body.contains("setup onnx --enable"), "{}", n.body);
     }
 
     #[test]

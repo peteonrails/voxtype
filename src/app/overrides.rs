@@ -52,6 +52,16 @@ fn apply_dictation_flags(config: &mut config::Config, cli: &Cli) {
             config.set_dictation_source(source);
         }
     }
+    apply_bool_override(
+        &mut config.dictation.local_fallback,
+        cli.local_fallback,
+        cli.no_local_fallback,
+    );
+    apply_bool_override(
+        &mut config.dictation.fallback_on_empty,
+        cli.fallback_on_empty,
+        cli.no_fallback_on_empty,
+    );
 }
 
 /// Point `config` at the engine and model a `transcribe --model` names.
@@ -219,11 +229,29 @@ fn apply_engine_overrides(config: &mut config::Config, cli: &Cli) {
             }
         }
     }
-    if let (Some(model), Some(voxtype::Commands::Transcribe { .. })) = (&cli.model, &cli.command) {
-        // `transcribe` runs this one file with the named model, so the name
-        // picks its engine exactly as a per-recording override does in the
-        // daemon, instead of only setting [whisper] model and leaving a
-        // Parakeet config transcribing with Parakeet.
+    if let (
+        Some(model),
+        Some(
+            voxtype::Commands::Transcribe { .. }
+            | voxtype::Commands::Dictate {
+                action: voxtype::DictateAction::Start(_) | voxtype::DictateAction::Toggle(_),
+            },
+        ),
+    ) = (&cli.model, &cli.command)
+    {
+        // `transcribe` and `dictate start|toggle` run this one recording with
+        // the named model, so the name picks its engine exactly as a
+        // per-recording override does in the daemon, instead of only setting
+        // [whisper] model and leaving a Parakeet/Cohere config unchanged.
+        apply_transcribe_model(config, model);
+    } else if let (
+        true,
+        Some(model),
+        Some(voxtype::Commands::Record {
+            action: voxtype::RecordAction::Start { .. } | voxtype::RecordAction::Toggle { .. },
+        }),
+    ) = (cli.oneshot, &cli.model, &cli.command)
+    {
         apply_transcribe_model(config, model);
     } else if let Some(ref model) = cli.model {
         // Another engine's model selects that engine too. A Whisper name
@@ -526,6 +554,7 @@ fn apply_cloud_provider_overrides(config: &mut config::Config, cli: &Cli) {
     if cli.elevenlabs_api_key_file.is_some()
         || cli.elevenlabs_region.is_some()
         || cli.elevenlabs_language.is_some()
+        || cli.elevenlabs_secondary_languages.is_some()
         || cli.elevenlabs_mode.is_some()
         || cli.elevenlabs_model.is_some()
         || cli.elevenlabs_realtime_model.is_some()
@@ -548,6 +577,9 @@ fn apply_cloud_provider_overrides(config: &mut config::Config, cli: &Cli) {
         }
         if let Some(ref language) = cli.elevenlabs_language {
             elevenlabs.set_language_code(language);
+        }
+        if let Some(ref languages) = cli.elevenlabs_secondary_languages {
+            elevenlabs.set_secondary_language_codes_csv(languages);
         }
         if let Some(ref mode) = cli.elevenlabs_mode {
             elevenlabs.mode = mode
@@ -915,10 +947,11 @@ mod tests {
     use std::sync::Mutex;
 
     static ENV_MUTEX: Mutex<()> = Mutex::new(());
-    const ELEVENLABS_ENV_VARS: [&str; 9] = [
+    const ELEVENLABS_ENV_VARS: [&str; 10] = [
         "VOXTYPE_ELEVENLABS_API_KEY_FILE",
         "VOXTYPE_ELEVENLABS_REGION",
         "VOXTYPE_ELEVENLABS_LANGUAGE",
+        "VOXTYPE_ELEVENLABS_SECONDARY_LANGUAGES",
         "VOXTYPE_ELEVENLABS_MODE",
         "VOXTYPE_ELEVENLABS_MODEL",
         "VOXTYPE_ELEVENLABS_REALTIME_MODEL",

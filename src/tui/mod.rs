@@ -15,6 +15,7 @@ mod common;
 mod compositor_bindings;
 mod config_editor;
 mod engine;
+mod health;
 mod history_section;
 pub mod history_view;
 mod hotkey;
@@ -37,6 +38,8 @@ mod waybar_section;
 // Exported beyond the crate so the binary's `voxtype config` handlers write
 // through the same atomic-save-and-validate path the TUI uses, rather than
 // growing a second config writer.
+#[allow(unused_imports)]
+pub use app::{busy_reason as app_busy_reason, Busy as BusyKind};
 #[allow(unused_imports)]
 pub use config_editor::{ConfigEditor, EditorError, OverlayChange};
 
@@ -209,37 +212,32 @@ fn save_and_apply(terminal: &mut Tui, app: &mut App) -> anyhow::Result<bool> {
     Ok(true)
 }
 
-/// Downloads and build switches run in the plain terminal so their
-/// progress and password prompt are visible, then voxtype restarts.
+/// Downloads, calibration, and migrations run in the plain terminal so their
+/// progress and prompts are visible, then voxtype restarts.
 fn run_followups(terminal: &mut Tui, app: &mut App, actions: Vec<Action>) -> anyhow::Result<()> {
     leave_terminal(terminal)?;
     let mut ok = true;
     for action in actions {
         match action {
-            Action::SwitchVariant(variant) => {
-                let outcome = run_pkexec_switch(variant);
-                ok &= outcome.is_ok();
-                app.record_switch_attempt(variant, outcome);
-            }
             Action::DownloadModel { engine, model } => {
                 let outcome = run_setup_model(&engine, &model);
                 ok &= outcome.is_ok();
                 app.record_download_attempt(&model, outcome);
             }
-            Action::SwitchVariantAndDownload {
-                variant,
-                engine,
-                model,
-            } => {
-                // The download writes to the models directory and needs no
-                // switch, so it runs even when the switch fails.
-                let switched = run_pkexec_switch(variant);
-                let downloaded = run_setup_model(&engine, &model);
-                ok &= switched.is_ok() && downloaded.is_ok();
-                app.record_switch_attempt(variant, switched);
-                if ok {
-                    app.record_download_attempt(&model, downloaded);
-                }
+            Action::RunCalibrate => {
+                let outcome = run_setup_subcommand(&["setup", "calibrate"]);
+                ok &= outcome.is_ok();
+                app.record_calibrate_attempt(outcome);
+            }
+            Action::RunMigrate => {
+                let outcome = run_setup_subcommand(&["setup", "migrate"]);
+                ok &= outcome.is_ok();
+                app.record_migrate_attempt(outcome);
+            }
+            Action::CleanupLegacyBinaries => {
+                let outcome = run_setup_subcommand(&["setup", "migrate", "--cleanup-binaries"]);
+                ok &= outcome.is_ok();
+                app.record_legacy_cleanup_attempt(outcome);
             }
             _ => {}
         }
@@ -252,12 +250,15 @@ fn run_followups(terminal: &mut Tui, app: &mut App, actions: Vec<Action>) -> any
     Ok(())
 }
 
-/// Download a model in the plain terminal so its progress shows. Runs the
-/// `voxtype` on PATH, which is the installed build the daemon uses; this
-/// TUI may be a build without that engine.
+/// Download a model in the plain terminal so its progress shows.
 fn run_setup_model(engine: &str, model: &str) -> Result<(), String> {
     let _ = engine;
-    let status = std::process::Command::new("voxtype")
+    let bin = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("voxtype"));
+    let mut cmd = std::process::Command::new(bin);
+    if let Some(cfg) = config_editor::tui_config_path() {
+        cmd.arg("--config").arg(cfg);
+    }
+    let status = cmd
         .args(["setup", "--download", "--model", model])
         .status()
         .map_err(|e| format!("couldn't run voxtype setup --download ({})", e))?;
@@ -271,22 +272,23 @@ fn run_setup_model(engine: &str, model: &str) -> Result<(), String> {
     }
 }
 
-fn run_pkexec_switch(variant: crate::setup::binary::Variant) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {}", e))?;
-    let status = std::process::Command::new("pkexec")
-        .arg(exe)
-        .arg("setup")
-        .arg("variant")
-        .arg("--to")
-        .arg(variant.binary_name())
+fn run_setup_subcommand(args: &[&str]) -> Result<(), String> {
+    let bin = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("voxtype"));
+    let mut cmd = std::process::Command::new(bin);
+    if let Some(cfg) = config_editor::tui_config_path() {
+        cmd.arg("--config").arg(cfg);
+    }
+    let status = cmd
+        .args(args)
         .status()
-        .map_err(|e| format!("couldn't run pkexec ({}); is polkit installed?", e))?;
+        .map_err(|e| format!("couldn't run voxtype {} ({})", args.join(" "), e))?;
     if status.success() {
         Ok(())
     } else {
         Err(format!(
-            "pkexec didn't finish. Run: sudo voxtype setup variant --to {}",
-            variant.binary_name()
+            "`voxtype {}` exited with status {}",
+            args.join(" "),
+            status
         ))
     }
 }
@@ -457,8 +459,9 @@ fn handle_section_key(app: &mut App, key: KeyEvent) -> Action {
         app.guidance_scroll.set(0);
     }
     // Enter types a value; on a setting that can't be typed it changes it,
-    // as → does, so Enter never does nothing.
-    let advance = key.code == KeyCode::Enter && !app.is_editing();
+    // as → does, so Enter never does nothing. Action rows handle Enter
+    // themselves and never convert it into →.
+    let advance = key.code == KeyCode::Enter && !app.is_editing() && !focused_is_action(app);
     let before = advance.then(|| focused_value(app));
     let action = section_key(app, key);
     if advance
@@ -478,6 +481,13 @@ fn focused_value(app: &App) -> Option<String> {
     rows.into_iter().find(|r| r.focused).map(|r| r.value)
 }
 
+fn focused_is_action(app: &App) -> bool {
+    let Some(rows) = app.section_rows(app.current_section) else {
+        return false;
+    };
+    rows.into_iter().any(|r| r.focused && r.is_action)
+}
+
 fn section_key(app: &mut App, key: KeyEvent) -> Action {
     // Pages save through `s` above; their own `s` handlers would save one
     // page without applying it.
@@ -486,6 +496,7 @@ fn section_key(app: &mut App, key: KeyEvent) -> Action {
     }
     match app.current_section {
         Section::Basics => basics::handle_key(app, key),
+        Section::Health => health::handle_key(app, key),
         Section::Build => build::handle_key(app, key),
         Section::Hotkey => hotkey::handle_key(app, key),
         Section::Audio => audio::handle_key(app, key),
@@ -526,6 +537,7 @@ fn draw(f: &mut Frame, app: &App) {
 fn render_section(f: &mut Frame, area: Rect, app: &App) {
     match app.current_section {
         Section::Basics => basics::render(f, area, app),
+        Section::Health => health::render(f, area, app),
         Section::Build => build::render(f, area, app),
         Section::Hotkey => hotkey::render(f, area, app),
         Section::Audio => audio::render(f, area, app),

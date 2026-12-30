@@ -79,8 +79,40 @@ pub(crate) async fn run(
             }
             Err(e) => anyhow::bail!(e),
         },
+        CloudAction::Plans { json } => {
+            if json {
+                println!("{}", serde_json::to_string_pretty(&plans_json())?);
+            } else {
+                print_plans();
+            }
+        }
     }
     Ok(())
+}
+
+fn plans_json() -> serde_json::Value {
+    serde_json::json!({
+        "plans": cloud::CLOUD_PLANS,
+        "key_configuration": {
+            "command": "voxtype keys set voxtype-cloud",
+            "env_var": "VOXTYPE_CLOUD_LICENSE_KEY",
+            "config_key": "voxtype-cloud.license_key_file",
+            "default_file": "~/.config/voxtype/keys/voxtype-cloud",
+        }
+    })
+}
+
+fn print_plans() {
+    println!("Voxtype Cloud Plans\n");
+    for plan in cloud::CLOUD_PLANS {
+        println!("  {:<22} {}", plan.name, plan.availability.label());
+        println!("    {}", plan.summary);
+    }
+    println!();
+    println!("License key configuration (early testers and paid tiers):");
+    println!("  voxtype keys set voxtype-cloud          Save key to ~/.config/voxtype/keys/voxtype-cloud (0600)");
+    println!("  VOXTYPE_CLOUD_LICENSE_KEY=...           Set via environment variable");
+    println!("  [voxtype-cloud] license_key_file = ...  Point to a custom mode-0600 key file");
 }
 
 fn consent() -> anyhow::Result<bool> {
@@ -268,6 +300,9 @@ fn print_status(report: &StatusReport) {
         (None, Some(e)) => println!("This month:   {e}"),
         (None, None) => {}
     }
+    println!(
+        "Plans:        Free / Early Tester (available now), Cloud Pro & Enterprise (coming soon). Run `voxtype cloud plans`."
+    );
 }
 
 fn unix_now() -> u64 {
@@ -364,5 +399,26 @@ mod tests {
     #[test]
     fn no_token_and_no_key_promises_nothing() {
         assert_eq!(token_summary(None, false, NOW), "none cached");
+    }
+
+    #[test]
+    fn plans_json_includes_coming_soon_tiers_and_key_setup() {
+        let doc = plans_json();
+        let plans = doc["plans"].as_array().unwrap();
+        assert_eq!(plans.len(), 3);
+        assert_eq!(plans[0]["id"], "free");
+        assert_eq!(plans[0]["availability"], "available");
+        assert_eq!(plans[1]["id"], "pro");
+        assert_eq!(plans[1]["availability"], "coming_soon");
+        assert_eq!(plans[2]["id"], "enterprise");
+        assert_eq!(plans[2]["availability"], "coming_soon");
+        assert_eq!(
+            doc["key_configuration"]["env_var"],
+            "VOXTYPE_CLOUD_LICENSE_KEY"
+        );
+        assert_eq!(
+            doc["key_configuration"]["config_key"],
+            "voxtype-cloud.license_key_file"
+        );
     }
 }

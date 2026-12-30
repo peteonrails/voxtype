@@ -59,8 +59,10 @@ pub enum RecordAction {
         /// Use a named profile: its engine (local, cloud or a name), model,
         /// language and streaming, vocabulary and post-processing (e.g., --profile code)
         ///
-        /// Profile terms bias Whisper-compatible, Soniox and Deepgram transcription,
-        /// then conservatively correct finalized text before user replacements.
+        /// Profile terms follow the top-level [vocabulary] terms; together they
+        /// bias Whisper-compatible, Soniox, Deepgram, AssemblyAI and ElevenLabs
+        /// (batch) transcription, then conservatively correct finalized text before
+        /// user replacements.
         #[arg(long, value_name = "NAME")]
         profile: Option<String>,
 
@@ -88,6 +90,13 @@ pub enum RecordAction {
         #[arg(long)]
         no_osd: bool,
 
+        /// Suppress audio feedback tones for this recording only
+        ///
+        /// Leaves `audio.feedback.enabled` in config.toml untouched. Suppresses
+        /// start, stop, completion, cancel, and error cues for this recording.
+        #[arg(long)]
+        no_feedback: bool,
+
         /// Enable smart auto-submit for this recording (say "submit" to press Enter)
         #[arg(long, conflicts_with = "no_smart_auto_submit")]
         smart_auto_submit: bool,
@@ -95,6 +104,29 @@ pub enum RecordAction {
         /// Disable smart auto-submit for this recording
         #[arg(long, conflicts_with = "smart_auto_submit")]
         no_smart_auto_submit: bool,
+
+        /// With `--oneshot`, print the finished transcript to stdout (runs in foreground)
+        #[arg(long, conflicts_with_all = ["exec", "output_mode"])]
+        stdout: bool,
+
+        /// With `--oneshot`, execute a command with the transcript appended as its last argument
+        #[arg(
+            long,
+            value_name = "CMD",
+            num_args = 1..,
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            conflicts_with_all = ["stdout", "output_mode"]
+        )]
+        exec: Vec<String>,
+
+        /// With `--oneshot`, stay in the foreground instead of detaching
+        #[arg(long)]
+        foreground: bool,
+
+        /// With `--oneshot`, disable VAD silence filtering for this recording
+        #[arg(long)]
+        no_vad: bool,
     },
     /// Stop recording and transcribe (send SIGUSR2 to daemon)
     Stop {
@@ -180,8 +212,10 @@ pub enum RecordAction {
         /// Use a named profile: its engine (local, cloud or a name), model,
         /// language and streaming, vocabulary and post-processing (e.g., --profile code)
         ///
-        /// Profile terms bias Whisper-compatible, Soniox and Deepgram transcription,
-        /// then conservatively correct finalized text before user replacements.
+        /// Profile terms follow the top-level [vocabulary] terms; together they
+        /// bias Whisper-compatible, Soniox, Deepgram, AssemblyAI and ElevenLabs
+        /// (batch) transcription, then conservatively correct finalized text before
+        /// user replacements.
         #[arg(long, value_name = "NAME")]
         profile: Option<String>,
 
@@ -209,6 +243,13 @@ pub enum RecordAction {
         #[arg(long)]
         no_osd: bool,
 
+        /// Suppress audio feedback tones for this recording only
+        ///
+        /// Leaves `audio.feedback.enabled` in config.toml untouched. Suppresses
+        /// start, stop, completion, cancel, and error cues for this recording.
+        #[arg(long)]
+        no_feedback: bool,
+
         /// Enable smart auto-submit for this recording (say "submit" to press Enter)
         #[arg(long, conflicts_with = "no_smart_auto_submit")]
         smart_auto_submit: bool,
@@ -216,6 +257,29 @@ pub enum RecordAction {
         /// Disable smart auto-submit for this recording (overrides config)
         #[arg(long, conflicts_with = "smart_auto_submit")]
         no_smart_auto_submit: bool,
+
+        /// With `--oneshot`, print the finished transcript to stdout (runs in foreground)
+        #[arg(long, conflicts_with_all = ["exec", "output_mode"])]
+        stdout: bool,
+
+        /// With `--oneshot`, execute a command with the transcript appended as its last argument
+        #[arg(
+            long,
+            value_name = "CMD",
+            num_args = 1..,
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            conflicts_with_all = ["stdout", "output_mode"]
+        )]
+        exec: Vec<String>,
+
+        /// With `--oneshot`, stay in the foreground instead of detaching
+        #[arg(long)]
+        foreground: bool,
+
+        /// With `--oneshot`, disable VAD silence filtering for this recording
+        #[arg(long)]
+        no_vad: bool,
     },
     /// Cancel current recording or transcription (discard without output)
     Cancel,
@@ -344,6 +408,16 @@ impl RecordAction {
     pub fn suppress_osd(&self) -> bool {
         match self {
             RecordAction::Start { no_osd, .. } | RecordAction::Toggle { no_osd, .. } => *no_osd,
+            RecordAction::Stop { .. } | RecordAction::Cancel => false,
+        }
+    }
+
+    /// Get the audio feedback suppression request from --no-feedback (#1141).
+    pub fn suppress_feedback(&self) -> bool {
+        match self {
+            RecordAction::Start { no_feedback, .. } | RecordAction::Toggle { no_feedback, .. } => {
+                *no_feedback
+            }
             RecordAction::Stop { .. } | RecordAction::Cancel => false,
         }
     }
@@ -916,6 +990,71 @@ mod tests {
             Some(Commands::Record { action }) => {
                 assert!(action.suppress_osd());
                 assert_eq!(action.auto_submit_override(), Some(false));
+            }
+            _ => panic!("Expected Record command"),
+        }
+    }
+
+    /// #1141: --no-feedback suppresses audio cues for one recording. Parsed on
+    /// both start and toggle, absent by default, and rejected on stop.
+    #[test]
+    fn test_record_no_feedback_flag() {
+        for sub in ["start", "toggle"] {
+            let cli = Cli::parse_from(["voxtype", "record", sub, "--no-feedback"]);
+            match cli.command {
+                Some(Commands::Record { action }) => {
+                    assert!(
+                        action.suppress_feedback(),
+                        "--no-feedback not honored on {}",
+                        sub
+                    );
+                }
+                _ => panic!("Expected Record command"),
+            }
+        }
+        assert!(Cli::try_parse_from(["voxtype", "record", "stop", "--no-feedback"]).is_err());
+    }
+
+    #[test]
+    fn test_record_no_feedback_defaults_off() {
+        for args in [
+            vec!["voxtype", "record", "start"],
+            vec!["voxtype", "record", "toggle"],
+            vec!["voxtype", "record", "stop"],
+            vec!["voxtype", "record", "cancel"],
+        ] {
+            let cli = Cli::parse_from(args.clone());
+            match cli.command {
+                Some(Commands::Record { action }) => {
+                    assert!(
+                        !action.suppress_feedback(),
+                        "unexpected feedback suppression for {:?}",
+                        args
+                    );
+                }
+                _ => panic!("Expected Record command"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_record_no_feedback_composes_with_other_overrides() {
+        let cli = Cli::parse_from([
+            "voxtype",
+            "record",
+            "start",
+            "--no-feedback",
+            "--no-osd",
+            "--file",
+        ]);
+        match cli.command {
+            Some(Commands::Record { action }) => {
+                assert!(action.suppress_feedback());
+                assert!(action.suppress_osd());
+                assert_eq!(
+                    action.output_mode_override(),
+                    Some(OutputModeOverride::File)
+                );
             }
             _ => panic!("Expected Record command"),
         }

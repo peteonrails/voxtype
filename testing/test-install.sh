@@ -33,7 +33,9 @@ log_info() {
 
 # Detect CPU capabilities
 detect_cpu() {
-    log_info "CPU: $(grep 'model name' /proc/cpuinfo | head -1 | cut -d: -f2 | xargs)"
+    local model
+    model=$(grep 'model name' /proc/cpuinfo | head -1 | cut -d: -f2 | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    log_info "CPU: $model"
 
     if grep -q avx512f /proc/cpuinfo; then
         log_info "CPU supports: AVX-512"
@@ -69,17 +71,18 @@ find_package() {
         latest_dir="$pkg_dir"
     fi
 
+    local pattern f
     case "$pkg_type" in
-        debian)
-            find "$latest_dir" -name "*.deb" 2>/dev/null | head -1
-            ;;
-        rpm)
-            find "$latest_dir" -name "*.rpm" 2>/dev/null | head -1
-            ;;
-        arch)
-            find "$latest_dir" -name "*.pkg.tar.*" 2>/dev/null | head -1
-            ;;
+        debian) pattern="*.deb" ;;
+        rpm)    pattern="*.rpm" ;;
+        arch)   pattern="*.pkg.tar.*" ;;
     esac
+    for f in "$latest_dir"/$pattern; do
+        if [[ -f "$f" ]]; then
+            echo "$f"
+            return 0
+        fi
+    done
 }
 
 # Install package based on distro type
@@ -91,10 +94,16 @@ install_package() {
 
     case "$pkg_type" in
         debian)
-            dpkg -i "$pkg_file" 2>&1 || apt-get install -f -y 2>&1
+            dpkg -i "$pkg_file" 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -f -y 2>&1
             ;;
         rpm)
-            rpm -i "$pkg_file" 2>&1 || dnf install -y "$pkg_file" 2>&1
+            if command -v dnf >/dev/null 2>&1; then
+                dnf install -y "$pkg_file" 2>&1
+            elif command -v zypper >/dev/null 2>&1; then
+                zypper --non-interactive --no-gpg-checks install "$pkg_file" 2>&1
+            else
+                rpm -i "$pkg_file" 2>&1
+            fi
             ;;
         arch)
             pacman -U --noconfirm "$pkg_file" 2>&1
@@ -116,12 +125,11 @@ test_installation() {
     fi
 }
 
-# Test 2: Binary exists and is executable
+# Test 2: Binary exists, is executable, and follows 2.0 single-binary layout
 test_binary_exists() {
     if [[ -x /usr/bin/voxtype ]]; then
         log_pass "Binary exists at /usr/bin/voxtype"
 
-        # Check if it's a symlink (tiered binary setup)
         if [[ -L /usr/bin/voxtype ]]; then
             local target
             target=$(readlink -f /usr/bin/voxtype)
@@ -134,27 +142,51 @@ test_binary_exists() {
     fi
 }
 
-test_gguf_worker_exists() {
-    if [[ -x /usr/lib/voxtype/voxtype-gguf-worker || -x /usr/bin/voxtype-gguf-worker ]]; then
-        log_pass "GGUF worker is installed beside voxtype"
-    else
-        log_fail "GGUF worker is missing from the package"
+test_single_binary_layout() {
+    local root="${VOXTYPE_ROOT:-}"
+    if [[ ! -x "${root}/usr/bin/voxtype" ]]; then
+        log_fail "Unified 2.0 binary is missing at ${root}/usr/bin/voxtype"
         return 1
     fi
 
-    # The vulkan and ONNX variants ship their own (Vulkan-capable) worker,
-    # installed beside the real binary: GPU ONNX binaries live in provider
-    # subdirectories, so look there as well as in the top-level directories.
-    local binary name
-    for binary in /usr/lib/voxtype/voxtype-vulkan /usr/lib/voxtype/voxtype-onnx-* \
-        /usr/lib/voxtype/*/voxtype-onnx-* /usr/bin/voxtype-vulkan /usr/bin/voxtype-onnx-*; do
-        [[ -f "$binary" && ! -L "$binary" && -x "$binary" ]] || continue
-        name="${binary##*/}"
-        if [[ ! -x "${binary%/*}/voxtype-gguf-worker-${name#voxtype-}" ]]; then
-            log_fail "GGUF worker voxtype-gguf-worker-${name#voxtype-} is missing or not executable beside $binary"
+    if [[ -L "${root}/usr/bin/voxtype" ]]; then
+        local target
+        target=$(readlink -f "${root}/usr/bin/voxtype")
+        if [[ "$target" == "${root}/usr/lib/voxtype/voxtype-"* || "$target" == "${root}/usr/lib64/voxtype/voxtype-"* || "$target" == /usr/lib/voxtype/voxtype-* || "$target" == /usr/lib64/voxtype/voxtype-* ]]; then
+            log_fail "/usr/bin/voxtype points to legacy 1.x variant: $target"
             return 1
         fi
+    fi
+
+    if head -c 2 "${root}/usr/bin/voxtype" 2>/dev/null | grep -q '^#!'; then
+        if grep -qE 'exec /usr/lib/voxtype/|ORT_MIGRAPHX_MODEL_CACHE_PATH|voxtype-wrapper\.sh' "${root}/usr/bin/voxtype" 2>/dev/null; then
+            log_fail "/usr/bin/voxtype is a legacy 1.x wrapper script"
+            return 1
+        fi
+    fi
+
+    local dir path
+    for dir in "${root}/usr/lib/voxtype" "${root}/usr/lib64/voxtype" "${root}/usr/bin"; do
+        [[ -d "$dir" ]] || continue
+        for path in "$dir"/voxtype-avx2 "$dir"/voxtype-avx512 "$dir"/voxtype-vulkan \
+            "$dir"/voxtype-baseline "$dir"/voxtype-native "$dir"/voxtype-cpu \
+            "$dir"/voxtype-wrapper.sh "$dir"/voxtype-onnx* "$dir"/voxtype-parakeet* \
+            "$dir"/voxtype-gguf-worker* "$dir"/voxtype-aarch64-*; do
+            if [[ -e "$path" || -L "$path" ]]; then
+                log_fail "Legacy 1.x binary/worker artifact found: $path"
+                return 1
+            fi
+        done
+        for path in "$dir"/cuda-12 "$dir"/cuda-13 "$dir"/migraphx "$dir"/package-variants; do
+            if [[ -e "$path" || -L "$path" ]]; then
+                log_fail "Legacy 1.x provider directory/marker found: $path"
+                return 1
+            fi
+        done
     done
+
+    log_pass "Unified 2.0 single-binary layout verified (no 1.x variants or gguf-worker)"
+    return 0
 }
 
 # Test 3: Binary runs without SIGILL
@@ -209,25 +241,20 @@ test_help_command() {
     fi
 }
 
-# Test 5: Verify correct binary variant is selected (for tiered builds)
+# Test 5: Verify unified 2.0 single-binary (no variant symlinks)
 test_binary_variant() {
     if [[ -L /usr/bin/voxtype ]]; then
         local target
         target=$(readlink -f /usr/bin/voxtype)
-
-        if [[ "$CPU_LEVEL" == "avx512" ]] && [[ "$target" == *"avx512"* ]]; then
-            log_pass "Correct binary variant selected (AVX-512)"
-        elif [[ "$CPU_LEVEL" != "avx512" ]] && [[ "$target" == *"avx2"* ]]; then
-            log_pass "Correct binary variant selected (AVX2)"
-        elif [[ "$target" == *"avx512"* ]] && [[ "$CPU_LEVEL" != "avx512" ]]; then
-            log_fail "Wrong binary variant: AVX-512 selected but CPU only supports $CPU_LEVEL"
-        else
-            log_info "Binary variant: $target (CPU: $CPU_LEVEL)"
-            log_pass "Binary variant check completed"
+        if [[ "$target" == /usr/lib/voxtype/voxtype-* ]]; then
+            log_fail "Unexpected 1.x variant symlink at /usr/bin/voxtype -> $target"
+            return 1
         fi
+        log_info "Binary is symlink to: $target"
     else
-        log_info "Single binary (not tiered) - skipping variant check"
+        log_info "Single binary at /usr/bin/voxtype (CPU: $CPU_LEVEL)"
     fi
+    log_pass "Unified 2.0 binary check completed"
 }
 
 # Main test sequence
@@ -265,7 +292,7 @@ main() {
 
     echo "--- Binary Tests ---"
     test_binary_exists
-    test_gguf_worker_exists
+    test_single_binary_layout
     test_binary_runs
     test_help_command
     test_binary_variant

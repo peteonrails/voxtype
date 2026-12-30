@@ -127,6 +127,7 @@ const BROWSERS: &[&str] = &[
     "msedge",
     "zen",
     "librewolf",
+    "helium",
 ];
 
 fn pattern(name: &str, streams: &[&str], titles: &[&str]) -> CallAppPattern {
@@ -319,5 +320,20 @@ mod tests {
         assert_eq!(w.detect.stop_grace_secs, 5);
         assert_eq!(CallEnd::parse("KEEP"), CallEnd::Keep);
         assert_eq!(CallEnd::parse("bogus"), CallEnd::Stop);
+    }
+
+    #[test]
+    fn browser_call_apps_include_helium() {
+        let apps = default_apps();
+        for name in ["Google Meet", "Microsoft Teams (web)", "Zoom (web)"] {
+            let app = apps
+                .iter()
+                .find(|a| a.name == name)
+                .unwrap_or_else(|| panic!("missing built-in app {name}"));
+            assert!(
+                app.streams.iter().any(|s| s == "helium"),
+                "{name} should recognize Helium browser streams"
+            );
+        }
     }
 }

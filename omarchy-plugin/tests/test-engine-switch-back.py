@@ -11,10 +11,10 @@ Scenarios:
                through `config set parakeet.model`, as before.
   parakeet-to-cohere  engine = "parakeet"; browse Cohere, Use on a Cohere
                model. Expect one `config select-model cohere <model>`.
-  parakeet-to-omnilingual  engine = "parakeet"; browse Omnilingual, Use on
-               its model. Expect one `config select-model omnilingual <model>`.
-  cohere-to-dolphin  engine = "cohere"; browse Dolphin, Use on its model.
-               Expect one `config select-model dolphin <model>`.
+  cohere-to-parakeet  engine = "cohere"; browse Parakeet, Use on Ultra.
+               Expect one `config select-model parakeet <ultra>`.
+  cohere-to-gguf  engine = "cohere"; browse GGUF, Use on a GGUF model.
+               Expect one `config select-model gguf <model>`.
 
 Run inside a desktop-isolated sandbox (no WAYLAND_DISPLAY/DISPLAY, private
 XDG_RUNTIME_DIR); it refuses to run with a display in the environment.
@@ -27,44 +27,42 @@ import sys
 
 import panel_harness as h
 
-SCENARIOS = ("from-gguf", "same-engine", "parakeet-to-cohere", "parakeet-to-omnilingual",
-             "cohere-to-dolphin")
+SCENARIOS = ("from-gguf", "same-engine", "parakeet-to-cohere", "cohere-to-parakeet",
+             "cohere-to-gguf")
 ULTRA = "parakeet-ultra-Q8_0.gguf"
 V3 = "parakeet-tdt-0.6b-v3-Q8_0.gguf"
 COHERE = "cohere-transcribe-03-2026-Q4_K_M.gguf"
-OMNILINGUAL = "omnilingual-300m"
-DOLPHIN = "dolphin-base"
+GGUF_MODEL = "Qwen3-ASR-0.6B-Q8_0.gguf"
 
 
 def run(scenario, shell, evidence):
     if scenario == "from-gguf":
-        state = h.base_state(model=ULTRA, engine="gguf", gguf_model="Qwen3-ASR-0.6B-Q8_0.gguf",
+        state = h.base_state(model=ULTRA, engine="gguf", gguf_model=GGUF_MODEL,
                              installed=[ULTRA])
         start, expected = "gguf", [["config", "select-model", "parakeet", ULTRA]]
-        target, model = "parakeet", ULTRA
+        target, family, model = "parakeet", "parakeet", ULTRA
     elif scenario == "parakeet-to-cohere":
         state = h.base_state(model=ULTRA, installed=[ULTRA], cohere_models=[COHERE])
         start, expected = "parakeet", [["config", "select-model", "cohere", COHERE]]
-        target, model = "cohere", COHERE
-    elif scenario == "parakeet-to-omnilingual":
-        state = h.base_state(model=ULTRA, installed=[ULTRA], extra_engines={"omnilingual": [OMNILINGUAL]},
-                             extra_models={"omnilingual": "omnilingual-1b"})
-        start, expected = "parakeet", [["config", "select-model", "omnilingual", OMNILINGUAL]]
-        target, model = "omnilingual", OMNILINGUAL
-    elif scenario == "cohere-to-dolphin":
+        target, family, model = "cohere", "cohere", COHERE
+    elif scenario == "cohere-to-parakeet":
+        state = h.base_state(model=V3, installed=[ULTRA], engine="cohere", cohere_models=[COHERE])
+        start, expected = "cohere", [["config", "select-model", "parakeet", ULTRA]]
+        target, family, model = "parakeet", "parakeet", ULTRA
+    elif scenario == "cohere-to-gguf":
         state = h.base_state(model=ULTRA, installed=[ULTRA], engine="cohere", cohere_models=[COHERE],
-                             extra_engines={"dolphin": [DOLPHIN]}, extra_models={"dolphin": "dolphin-small"})
-        start, expected = "cohere", [["config", "select-model", "dolphin", DOLPHIN]]
-        target, model = "dolphin", DOLPHIN
+                             gguf_model=GGUF_MODEL)
+        start, expected = "cohere", [["config", "select-model", "gguf", GGUF_MODEL, "--language", "auto"]]
+        target, family, model = "gguf", "qwen3_asr", GGUF_MODEL
     else:
         state = h.base_state(model=V3, installed=[V3, ULTRA])
         start, expected = "parakeet", [["config", "set", "parakeet.model", ULTRA]]
-        target, model = "parakeet", ULTRA
+        target, family, model = "parakeet", "parakeet", ULTRA
     with h.Run(shell, state) as r:
         r.dev_json(r.fake)
         output, code = r.run(h.HERE / "engine-switch-back.qml",
                              {"__SCENARIO__": scenario, "__START__": start,
-                              "__TARGET__": target, "__MODEL__": model})
+                              "__TARGET__": target, "__FAMILY__": family, "__MODEL__": model})
         calls = r.calls()
         if evidence:
             out = evidence / scenario

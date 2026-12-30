@@ -32,7 +32,7 @@ Item {
       running: !tc.started
       repeat: true
       onTriggered: {
-        if (!panel.opened || panel.engine !== "parakeet" || panel.activeSection !== "Engine") return
+        if (!panel.opened || panel.engine !== "parakeet" || panel.activeSection !== "Local") return
         if (panel.formTest.cardTest.modelRows.length === 0) return
         tc.started = true
         try {
@@ -46,6 +46,7 @@ Item {
           else if (__SCENARIO__ === "linkdismissed") tc.driveLinkHidden("copy")
           else if (__SCENARIO__ === "linknotnow") tc.driveNotNow(true)
           else if (__SCENARIO__ === "linknotnowfail") tc.driveNotNow(false)
+          else if (__SCENARIO__ === "r2r3") tc.driveR2R3()
           else tc.fail("unknown scenario " + __SCENARIO__)
         } catch (e) {
           if (tc.failure === "") tc.failure = String(e && e.message ? e.message : e)
@@ -334,6 +335,24 @@ Item {
       check(!shown(banner()), "no banner when setup migrate is unavailable")
       check(panel.upgradeStatus === null, "status stays null")
       check(shown(panel.formTest.cardTest), "model card still shown")
+    }
+
+    // R2 + R3: profile upgrade offers, non-deletion notice for orphan models,
+    // and legacy binary remediation / user-owned cleanup.
+    function driveR2R3() {
+      waitFor(function() { return shown(banner()) }, "upgrade banner visible")
+      waitFor(function() { return shown(el("upgradeProfileOffers")) }, "profile offers visible")
+      check(shown(el("upgradeOrphanNotice")), "orphan model non-deletion notice visible")
+      check(el("upgradeOrphanNotice").text.indexOf("never deleted") !== -1,
+            "orphan notice explains non-deletion: " + el("upgradeOrphanNotice").text)
+      check(shown(el("upgradeLegacyBinaries")), "legacy artifacts card visible")
+      var cleanupBtn = el("upgradeCleanupBinariesButton")
+      check(shown(cleanupBtn), "legacy binary cleanup button visible")
+      click(el("upgradeProfileAccept:meeting:format-gguf"), "Update profile offer")
+      waitFor(function() { return !shown(el("upgradeProfileOffers")) }, "profile offer resolved")
+      click(cleanupBtn, "Clean up user legacy binaries")
+      waitFor(function() { return !shown(el("upgradeCleanupBinariesButton")) }, "user cleanup done")
+      check(shown(el("upgradeLegacyBinaries")), "manual system legacy artifact remains visible")
     }
   }
 

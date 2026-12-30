@@ -15,32 +15,6 @@ fn read(rel: &str) -> String {
 #[test]
 fn every_release_channel_carries_the_meetings_window() {
     let checks: &[(&str, &[&str])] = &[
-        // The image that builds the OSD frontends builds the window too.
-        (
-            "Dockerfile.onnx",
-            &[
-                "--features osd-gtk4,meetings-gtk4",
-                "--bin voxtype-meetings-gtk4",
-                "/output/voxtype-${VERSION}-linux-x86_64-meetings-gtk4",
-                "linux-x86_64-meetings-gtk4.version-proof.json",
-            ],
-        ),
-        (
-            "Dockerfile.aarch64-onnx",
-            &[
-                "--bin voxtype-meetings-gtk4",
-                "/output/voxtype-${VERSION}-linux-aarch64-meetings-gtk4",
-            ],
-        ),
-        (
-            ".github/workflows/build-linux.yml",
-            &["-linux-${{ matrix.arch }}-meetings-gtk4*"],
-        ),
-        (
-            "scripts/validate-release.sh",
-            &["voxtype-${VERSION}-linux-x86_64-meetings-gtk4"],
-        ),
-        ("scripts/release-artifacts.py", &["\"meetings-gtk4\""]),
         (
             "scripts/package.sh",
             &["install_companion_binary meetings-gtk4 \"$STAGING/usr/lib/voxtype/voxtype-meetings-gtk4\""],
@@ -71,6 +45,13 @@ fn every_release_channel_carries_the_meetings_window() {
             &[
                 "Package: voxtype-meetings-gtk4",
                 "voxtype-meetings-gtk4 (= ${binary:Version})",
+            ],
+        ),
+        (
+            "packaging/arch-git/PKGBUILD",
+            &[
+                "--bin voxtype-meetings-gtk4",
+                "$pkgdir/usr/lib/voxtype/voxtype-meetings-gtk4",
             ],
         ),
         (

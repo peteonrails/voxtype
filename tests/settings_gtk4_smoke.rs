@@ -142,9 +142,10 @@ fn basics_and_the_legacy_engine_alias_show_the_local_setup() {
     let local = home.run(&cli(), &["--section", "Engine"], "", "local");
     assert_eq!(local["section"], "Local", "{local}");
     let w = widgets(&local);
-    for name in ["dictation.local_engine", "whisper.model"] {
+    for name in ["localBackendInfo", "localModelFamilyFilter"] {
         assert!(w.iter().any(|widget| widget == name), "{name}: {w:?}");
     }
+    assert!(!w.iter().any(|widget| widget == "dictation.local_engine"));
     assert!(!w.iter().any(|widget| widget == "dictation.source"));
 }
 

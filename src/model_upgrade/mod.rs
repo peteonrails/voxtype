@@ -1,44 +1,82 @@
-//! Model upgrade offers: ONNX to GGUF format updates and Parakeet Ultra.
+//! Model upgrade & 1.x-to-2.0 migration offers.
 //!
 //! Everything a frontend shows about an upgrade comes from [`UpgradeStatus`],
-//! which is a pure function of the configured engine/model, the backends this
-//! binary was compiled with, the models on disk and the state file. The tray,
-//! the Omarchy Settings panel, Waybar and `voxtype setup migrate` all read that
-//! one object (through `voxtype status --format json --extended` or
-//! `voxtype setup migrate --json`) so no surface decides on its own.
+//! which is a pure function of the configured engine/model (including
+//! `[dictation] local_engine` and `[profiles.*]`), the backends this binary
+//! supports, the models on disk and the state file. The tray, the Omarchy
+//! Settings panel, Waybar, `voxtype doctor`, and `voxtype setup migrate` all
+//! read that one object so no surface decides on its own.
 //!
-//! Only same-checkpoint format updates are offered as a "format" change. A
-//! different checkpoint (Ultra) is its own offer and never a silent
-//! substitution.
-//!
-//! Declines, the accepted switch and the first successful transcription with
-//! it are recorded in the state file under voxtype's state directory, never in
-//! `config.toml`.
+//! Old model files on disk are NEVER deleted automatically during startup,
+//! `doctor`, or config/download migration. Removal happens only on explicit
+//! `voxtype setup migrate --cleanup` with user confirmation.
 
 pub mod migrate;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Config, TranscriptionEngine};
+use crate::config::{Config, DictationSource, TranscriptionEngine};
 use crate::model_selection::{is_gguf, BackendCapabilities};
 
 /// Version of the status object shape. Bump only on a breaking change.
 pub const SCHEMA: u32 = 1;
 
-/// Offer id for switching a Parakeet user to Parakeet Ultra.
+/// Offer id for switching to Parakeet Ultra.
 pub const OFFER_ULTRA: &str = "parakeet-ultra";
-/// Offer id for redownloading the same checkpoint as GGUF.
+/// Offer id for migrating/redownloading the closest 2.0 GGUF/Whisper equivalent.
 pub const OFFER_FORMAT: &str = "format-gguf";
 
-/// The release that removes ONNX Runtime.
+/// The release that removed ONNX Runtime and deprecated GGML quantizations.
 pub const ONNX_REMOVAL_VERSION: &str = "2.0";
 
 pub const ULTRA_MODEL: &str = "parakeet-ultra-Q8_0.gguf";
 const PARAKEET_V3_GGUF: &str = "parakeet-tdt-0.6b-v3-Q8_0.gguf";
+const NEMOTRON_STREAMING_GGUF: &str = "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf";
 const COHERE_Q4_GGUF: &str = "cohere-transcribe-03-2026-Q4_K_M.gguf";
 const COHERE_Q8_GGUF: &str = "cohere-transcribe-03-2026-Q8_0.gguf";
+const COHERE_2_Q8_GGUF: &str = "cohere-transcribe-2.0-Q8_0.gguf";
+const COHERE_2_NANO_GGUF: &str = "cohere-transcribe-2.0-nano-Q8_0.gguf";
+const MOONSHINE_TINY_GGUF: &str = "moonshine-tiny-Q8_0.gguf";
+const MOONSHINE_BASE_GGUF: &str = "moonshine-base-Q8_0.gguf";
+const MOONSHINE_BASE_JA_GGUF: &str = "moonshine-base-ja-Q8_0.gguf";
+const QWEN3_06B_Q4_GGUF: &str = "qwen3-asr-0.6b-Q4_K_M.gguf";
+const SENSEVOICE_SMALL_GGUF: &str = "SenseVoiceSmall-Q8_0.gguf";
+const PARAFORMER_EN_GGUF: &str = "paraformer-en-Q8_0.gguf";
+const PARAFORMER_ZH_GGUF: &str = "paraformer-zh-Q8_0.gguf";
+const DOLPHIN_BASE_GGUF: &str = "dolphin-base-Q8_0.gguf";
+const OMNILINGUAL_300M_GGUF: &str = "omnilingual-300m-Q8_0.gguf";
+
+/// All retired 1.x ONNX model directory names per engine, used to detect
+/// orphan 1.x directories in `models_dir` even after `config.toml` has been
+/// updated.
+const LEGACY_ONNX_MODEL_DIRS: &[(&str, &str)] = &[
+    ("parakeet", "parakeet-tdt-0.6b-v3"),
+    ("parakeet", "parakeet-tdt-0.6b-v3-int8"),
+    ("parakeet", "parakeet-tdt-0.6b-v2"),
+    ("parakeet", "parakeet-tdt-0.6b-v2-int8"),
+    ("parakeet", "parakeet-unified-en-0.6b"),
+    ("parakeet", "parakeet-ctc-0.6b"),
+    ("cohere", "cohere-transcribe-q4f16"),
+    ("cohere", "cohere-transcribe-q4"),
+    ("cohere", "cohere-transcribe-int8"),
+    ("cohere", "cohere-transcribe-fp16"),
+    ("moonshine", "moonshine-tiny"),
+    ("moonshine", "moonshine-base"),
+    ("moonshine", "moonshine-base-ja"),
+    ("moonshine", "moonshine-base-zh"),
+    ("moonshine", "moonshine-tiny-ko"),
+    ("moonshine", "moonshine-tiny-ar"),
+    ("sensevoice", "sensevoice-small"),
+    ("sensevoice", "sensevoice-small-fp32"),
+    ("paraformer", "paraformer-en"),
+    ("paraformer", "paraformer-zh"),
+    ("dolphin", "dolphin-base"),
+    ("omnilingual", "omnilingual-300m"),
+    ("omnilingual", "omnilingual-large"),
+];
 
 /// The state file's name inside [`Config::state_dir`].
 const STATE_FILE: &str = "model_upgrade.json";
@@ -51,20 +89,24 @@ pub struct UpgradeStatus {
     pub offers: Vec<Offer>,
     pub removal_notice: Option<RemovalNotice>,
     pub cleanup: Option<Cleanup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profile_offers: Vec<ProfileUpgradeOffer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models_dir_artifacts: Vec<LegacyDiskArtifact>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CurrentModel {
     pub engine: String,
     pub model: String,
-    /// `onnx`, `gguf`, `ggml` (Whisper), `openvino` or `remote`.
+    /// `onnx`, `gguf`, `ggml`, `ggml-deprecated`, `openvino`, or `remote`.
     pub format: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
     pub id: String,
-    /// `model` for a different checkpoint, `format` for the same one in GGUF.
+    /// `model` for a different checkpoint, `format` for the closest 2.0 equivalent.
     pub kind: String,
     pub engine: String,
     pub model: String,
@@ -74,6 +116,28 @@ pub struct Offer {
     pub download_bytes: u64,
     pub recommended: bool,
     pub declined: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileUpgradeOffer {
+    pub profile: String,
+    pub current: CurrentModel,
+    pub offers: Vec<Offer>,
+    pub removal_notice: Option<RemovalNotice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyDiskArtifact {
+    /// `onnx_model`, `deprecated_whisper_quant`, `openvino_model`, `utility_onnx`,
+    /// or `legacy_utility_gguf`.
+    pub kind: String,
+    pub engine: String,
+    pub name: String,
+    pub path: PathBuf,
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_engine: Option<String>,
+    pub target_model: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,10 +152,9 @@ pub struct Cleanup {
     /// The model the user switched away from, or the first one to remove
     /// when that is already gone. Kept for clients that show one name.
     pub model: String,
-    /// Total size of every model in `models`.
+    /// Total size of every item in `models`.
     pub bytes: u64,
-    /// Every model `setup migrate --cleanup` removes: the installed ONNX
-    /// models of the upgraded engine, which the model list no longer offers.
+    /// Every legacy artifact `setup migrate --cleanup` removes from `models_dir`.
     #[serde(default)]
     pub models: Vec<String>,
 }
@@ -101,15 +164,30 @@ impl UpgradeStatus {
         self.offers.iter().find(|offer| offer.id == id)
     }
 
+    pub fn profile_offer(&self, profile: &str, id: &str) -> Option<&Offer> {
+        self.profile_offers
+            .iter()
+            .find(|p| p.profile == profile)
+            .and_then(|p| p.offers.iter().find(|o| o.id == id))
+    }
+
     /// Whether the status JSON should carry this object at all. Nothing to
     /// show means `null`, so a frontend hides every upgrade surface.
     pub fn has_anything(&self) -> bool {
-        !self.offers.is_empty() || self.removal_notice.is_some() || self.cleanup.is_some()
+        !self.offers.is_empty()
+            || self.removal_notice.is_some()
+            || self.cleanup.is_some()
+            || !self.profile_offers.is_empty()
+            || !self.models_dir_artifacts.is_empty()
     }
 
     /// An offer the user has not declined. Drives the tooltip line.
     pub fn has_open_offer(&self) -> bool {
         self.offers.iter().any(|offer| !offer.declined)
+            || self
+                .profile_offers
+                .iter()
+                .any(|p| p.offers.iter().any(|o| !o.declined))
     }
 }
 
@@ -197,12 +275,10 @@ pub fn state_path() -> PathBuf {
 pub struct Inputs<'a> {
     pub engine: &'a str,
     pub model: &'a str,
-    /// `[parakeet] streaming`; streaming configs get no offers.
+    /// `[parakeet] streaming`; retained for caller compatibility.
     pub streaming: bool,
     pub capabilities: BackendCapabilities,
-    /// A GGUF worker executable is reachable. The GGUF client can be
-    /// compiled in while the package left the worker out; a GGUF offer would
-    /// then fail on accept, so none is made.
+    /// Retained for caller compatibility; GGUF runs natively in-process.
     pub gguf_worker: bool,
     pub models_dir: &'a Path,
     pub state: &'a UpgradeState,
@@ -223,21 +299,12 @@ impl<'a> Inputs<'a> {
     }
 }
 
-/// Whether this binary can start a GGUF worker. Without any GGUF feature
-/// there is nothing to start, and no GGUF offer is made anyway.
+/// GGUF models run natively in-process via `voxasr`.
 pub fn gguf_worker_available() -> bool {
-    #[cfg(any(feature = "cohere-gguf", feature = "parakeet-gguf", feature = "gguf"))]
-    {
-        crate::transcribe::gguf_subprocess::worker_available()
-    }
-    #[cfg(not(any(feature = "cohere-gguf", feature = "parakeet-gguf", feature = "gguf")))]
-    {
-        false
-    }
+    true
 }
 
-/// The capabilities an offer may rely on: the compiled GGUF backends count
-/// only when a worker is there to run them.
+/// The capabilities an offer may rely on.
 fn reachable(capabilities: BackendCapabilities, gguf_worker: bool) -> BackendCapabilities {
     BackendCapabilities {
         parakeet_gguf: capabilities.parakeet_gguf && gguf_worker,
@@ -247,18 +314,23 @@ fn reachable(capabilities: BackendCapabilities, gguf_worker: bool) -> BackendCap
     }
 }
 
-fn basename(model: &str) -> &str {
+pub(crate) fn basename(model: &str) -> &str {
     Path::new(model)
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(model)
 }
 
-/// Engines whose models run on ONNX Runtime unless the model is a GGUF file.
+/// Format of a configured `(engine, model)` pair.
 pub fn model_format(engine: &str, model: &str) -> &'static str {
     match engine {
         "gguf" => "gguf",
-        "parakeet" | "cohere" if is_gguf(model) => "gguf",
+        "parakeet" | "cohere" | "moonshine" | "sensevoice" | "paraformer" | "dolphin"
+        | "omnilingual"
+            if is_gguf(model) =>
+        {
+            "gguf"
+        }
         "parakeet" | "cohere" | "moonshine" | "sensevoice" | "paraformer" | "dolphin"
         | "omnilingual" => "onnx",
         "whisper" => "ggml",
@@ -267,93 +339,492 @@ pub fn model_format(engine: &str, model: &str) -> &'static str {
     }
 }
 
-/// `(offer id, target model)` pairs for one configuration, Ultra first.
-fn offer_targets(
+/// Check if a Whisper model in `models_dir` uses an unsupported ggml weight
+/// type (`lmgg` header `ftype % 1000` outside [`NATIVE_WHISPER_FTYPES`]).
+pub fn is_deprecated_whisper_quant(models_dir: &Path, model: &str) -> bool {
+    if crate::transcribe::native::strip_deprecated_whisper_quant_name(model).is_some() {
+        return true;
+    }
+    if let Ok(path) = crate::transcribe::whisper::resolve_model_path_in(models_dir, model) {
+        if crate::transcribe::native::deprecated_whisper_quant_ftype(&path).is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Closest supported Whisper checkpoint in `setup::model::MODELS` (`F16` / `Q8_0`)
+/// for a deprecated 1.x Whisper quant name or filename.
+pub fn closest_supported_whisper_model(model: &str) -> &'static str {
+    let stripped = crate::transcribe::native::strip_deprecated_whisper_quant_name(model)
+        .unwrap_or_else(|| {
+            let b = basename(model);
+            b.strip_prefix("ggml-")
+                .unwrap_or(b)
+                .strip_suffix(".bin")
+                .unwrap_or(b)
+                .to_string()
+        });
+    let lower = stripped.to_ascii_lowercase();
+    for candidate in crate::setup::model::valid_model_names() {
+        if lower == *candidate {
+            return candidate;
+        }
+    }
+    // Check substring matches from most specific to least specific.
+    for candidate in [
+        "large-v3-turbo",
+        "large-v3",
+        "medium.en",
+        "medium",
+        "small.en",
+        "small",
+        "base.en",
+        "base",
+        "tiny.en",
+        "tiny",
+    ] {
+        if lower.contains(candidate) {
+            return candidate;
+        }
+    }
+    if lower.ends_with(".en") {
+        "base.en"
+    } else {
+        "base"
+    }
+}
+
+/// Closest supported Whisper checkpoint for an OpenVINO model name (e.g. `base.en-int8`).
+pub fn closest_whisper_for_openvino(model: &str) -> &'static str {
+    let b = basename(model);
+    let trimmed = b
+        .strip_prefix("whisper-")
+        .unwrap_or(b)
+        .trim_end_matches("-int4")
+        .trim_end_matches("-int8")
+        .trim_end_matches("-fp16");
+    closest_supported_whisper_model(trimmed)
+}
+
+#[derive(Debug, Clone)]
+struct OfferTarget {
+    id: &'static str,
+    engine: &'static str,
+    model: &'static str,
+    recommended: bool,
+    kind: &'static str,
+}
+
+/// Deterministic Section 4.2 target `(engine, model)` for any 1.x model or
+/// deprecated Whisper quantization, usable purely without touching `models_dir`.
+pub fn deterministic_migration_target(
     engine: &str,
     model: &str,
-    streaming: bool,
+) -> Option<(&'static str, &'static str)> {
+    let raw_fmt = model_format(engine, model);
+    let is_deprecated_whisper = raw_fmt == "ggml"
+        && crate::transcribe::native::strip_deprecated_whisper_quant_name(model).is_some();
+    if raw_fmt != "onnx" && !is_deprecated_whisper && raw_fmt != "openvino" {
+        return None;
+    }
+    let caps = BackendCapabilities::compiled();
+    let targets = offer_targets_in(engine, model, false, caps, Path::new(""));
+    targets.first().map(|t| (t.engine, t.model))
+}
+
+/// Deterministic Section 4.2 target offers for `(engine, model)`.
+fn offer_targets_in(
+    engine: &str,
+    model: &str,
+    _streaming: bool,
     capabilities: BackendCapabilities,
-) -> Vec<(&'static str, &'static str)> {
+    models_dir: &Path,
+) -> Vec<OfferTarget> {
     let name = basename(model);
+    let lower = name.to_ascii_lowercase();
     match engine {
         "parakeet" => {
-            // Switching a streaming user to batch-only GGUF would take away
-            // the live partials they chose. GGUF streaming lands later.
-            if streaming || name == "parakeet-unified-en-0.6b" || !capabilities.parakeet_gguf {
+            if !capabilities.parakeet_gguf {
                 return Vec::new();
             }
-            match name {
-                "parakeet-tdt-0.6b-v3" | "parakeet-tdt-0.6b-v3-int8" => {
-                    vec![(OFFER_ULTRA, ULTRA_MODEL), (OFFER_FORMAT, PARAKEET_V3_GGUF)]
+            if is_gguf(name) {
+                if name.starts_with("parakeet-tdt-0.6b-v3") {
+                    return vec![OfferTarget {
+                        id: OFFER_ULTRA,
+                        engine: "parakeet",
+                        model: ULTRA_MODEL,
+                        recommended: true,
+                        kind: "model",
+                    }];
                 }
-                // No v2 GGUF is in the catalog, so v2 only gets Ultra.
-                "parakeet-tdt-0.6b-v2" | "parakeet-tdt-0.6b-v2-int8" => {
-                    vec![(OFFER_ULTRA, ULTRA_MODEL)]
+                return Vec::new();
+            }
+            match lower.as_str() {
+                "parakeet-tdt-0.6b-v3" | "parakeet-tdt-0.6b-v3-int8" => vec![
+                    OfferTarget {
+                        id: OFFER_ULTRA,
+                        engine: "parakeet",
+                        model: ULTRA_MODEL,
+                        recommended: true,
+                        kind: "model",
+                    },
+                    OfferTarget {
+                        id: OFFER_FORMAT,
+                        engine: "parakeet",
+                        model: PARAKEET_V3_GGUF,
+                        recommended: false,
+                        kind: "format",
+                    },
+                ],
+                "parakeet-tdt-0.6b-v2" | "parakeet-tdt-0.6b-v2-int8" => vec![
+                    OfferTarget {
+                        id: OFFER_ULTRA,
+                        engine: "parakeet",
+                        model: ULTRA_MODEL,
+                        recommended: true,
+                        kind: "model",
+                    },
+                    OfferTarget {
+                        id: OFFER_FORMAT,
+                        engine: "parakeet",
+                        model: PARAKEET_V3_GGUF,
+                        recommended: false,
+                        kind: "format",
+                    },
+                ],
+                "parakeet-unified-en-0.6b" => {
+                    let mut out = vec![OfferTarget {
+                        id: OFFER_ULTRA,
+                        engine: "parakeet",
+                        model: ULTRA_MODEL,
+                        recommended: true,
+                        kind: "model",
+                    }];
+                    if capabilities.gguf {
+                        out.push(OfferTarget {
+                            id: "nemotron-streaming",
+                            engine: "gguf",
+                            model: NEMOTRON_STREAMING_GGUF,
+                            recommended: false,
+                            kind: "model",
+                        });
+                    }
+                    out
                 }
-                v3 if is_gguf(v3) && v3.starts_with("parakeet-tdt-0.6b-v3") => {
-                    vec![(OFFER_ULTRA, ULTRA_MODEL)]
-                }
-                _ => Vec::new(),
+                _ => vec![OfferTarget {
+                    id: OFFER_ULTRA,
+                    engine: "parakeet",
+                    model: ULTRA_MODEL,
+                    recommended: true,
+                    kind: "model",
+                }],
             }
         }
-        "cohere" if capabilities.cohere_gguf => match name {
-            "cohere-transcribe-q4f16" | "cohere-transcribe-q4" | "cohere-transcribe-int8" => {
-                vec![(OFFER_FORMAT, COHERE_Q4_GGUF)]
+        "cohere" if capabilities.cohere_gguf => {
+            if is_gguf(name) {
+                return Vec::new();
             }
-            "cohere-transcribe-fp16" => vec![(OFFER_FORMAT, COHERE_Q8_GGUF)],
-            _ => Vec::new(),
+            match lower.as_str() {
+                "cohere-transcribe-fp16" => vec![
+                    OfferTarget {
+                        id: OFFER_FORMAT,
+                        engine: "cohere",
+                        model: COHERE_Q8_GGUF,
+                        recommended: true,
+                        kind: "format",
+                    },
+                    OfferTarget {
+                        id: "cohere-2.0",
+                        engine: "cohere",
+                        model: COHERE_2_Q8_GGUF,
+                        recommended: false,
+                        kind: "model",
+                    },
+                ],
+                _ => vec![
+                    OfferTarget {
+                        id: OFFER_FORMAT,
+                        engine: "cohere",
+                        model: COHERE_Q4_GGUF,
+                        recommended: true,
+                        kind: "format",
+                    },
+                    OfferTarget {
+                        id: "cohere-q8",
+                        engine: "cohere",
+                        model: COHERE_Q8_GGUF,
+                        recommended: false,
+                        kind: "format",
+                    },
+                    OfferTarget {
+                        id: "cohere-2.0",
+                        engine: "cohere",
+                        model: COHERE_2_Q8_GGUF,
+                        recommended: false,
+                        kind: "model",
+                    },
+                ],
+            }
+        }
+        "moonshine" if capabilities.gguf && !is_gguf(name) => match lower.as_str() {
+            "tiny" | "moonshine-tiny" => vec![OfferTarget {
+                id: OFFER_FORMAT,
+                engine: "gguf",
+                model: MOONSHINE_TINY_GGUF,
+                recommended: true,
+                kind: "format",
+            }],
+            "base-ja" | "moonshine-base-ja" => vec![OfferTarget {
+                id: OFFER_FORMAT,
+                engine: "gguf",
+                model: MOONSHINE_BASE_JA_GGUF,
+                recommended: true,
+                kind: "format",
+            }],
+            "base-zh" | "moonshine-base-zh" => vec![
+                OfferTarget {
+                    id: OFFER_FORMAT,
+                    engine: "gguf",
+                    model: QWEN3_06B_Q4_GGUF,
+                    recommended: true,
+                    kind: "model",
+                },
+                OfferTarget {
+                    id: "paraformer-zh",
+                    engine: "gguf",
+                    model: PARAFORMER_ZH_GGUF,
+                    recommended: false,
+                    kind: "model",
+                },
+            ],
+            "tiny-ko" | "moonshine-tiny-ko" => vec![OfferTarget {
+                id: OFFER_FORMAT,
+                engine: "gguf",
+                model: SENSEVOICE_SMALL_GGUF,
+                recommended: true,
+                kind: "model",
+            }],
+            "tiny-ar" | "moonshine-tiny-ar" => {
+                let mut out = vec![OfferTarget {
+                    id: OFFER_FORMAT,
+                    engine: "gguf",
+                    model: QWEN3_06B_Q4_GGUF,
+                    recommended: true,
+                    kind: "model",
+                }];
+                if capabilities.cohere_gguf {
+                    out.push(OfferTarget {
+                        id: "cohere-nano",
+                        engine: "cohere",
+                        model: COHERE_2_NANO_GGUF,
+                        recommended: false,
+                        kind: "model",
+                    });
+                }
+                out
+            }
+            _ => vec![OfferTarget {
+                id: OFFER_FORMAT,
+                engine: "gguf",
+                model: MOONSHINE_BASE_GGUF,
+                recommended: true,
+                kind: "format",
+            }],
         },
+        "sensevoice" if capabilities.gguf && !is_gguf(name) => vec![OfferTarget {
+            id: OFFER_FORMAT,
+            engine: "gguf",
+            model: SENSEVOICE_SMALL_GGUF,
+            recommended: true,
+            kind: "format",
+        }],
+        "paraformer" if capabilities.gguf && !is_gguf(name) => match lower.as_str() {
+            "en" | "paraformer-en" => vec![OfferTarget {
+                id: OFFER_FORMAT,
+                engine: "gguf",
+                model: PARAFORMER_EN_GGUF,
+                recommended: true,
+                kind: "format",
+            }],
+            _ => vec![OfferTarget {
+                id: OFFER_FORMAT,
+                engine: "gguf",
+                model: PARAFORMER_ZH_GGUF,
+                recommended: true,
+                kind: "format",
+            }],
+        },
+        "dolphin" if capabilities.gguf && !is_gguf(name) => vec![OfferTarget {
+            id: OFFER_FORMAT,
+            engine: "gguf",
+            model: DOLPHIN_BASE_GGUF,
+            recommended: true,
+            kind: "format",
+        }],
+        "omnilingual" if capabilities.gguf && !is_gguf(name) => vec![OfferTarget {
+            id: OFFER_FORMAT,
+            engine: "gguf",
+            model: OMNILINGUAL_300M_GGUF,
+            recommended: true,
+            kind: "format",
+        }],
+        "openvino" if !cfg!(feature = "openvino-whisper") => vec![OfferTarget {
+            id: OFFER_FORMAT,
+            engine: "whisper",
+            model: closest_whisper_for_openvino(model),
+            recommended: true,
+            kind: "format",
+        }],
+        "whisper" if is_deprecated_whisper_quant(models_dir, model) => {
+            let whisper_target = closest_supported_whisper_model(model);
+            let mut out = Vec::new();
+            if capabilities.parakeet_gguf {
+                out.push(OfferTarget {
+                    id: OFFER_ULTRA,
+                    engine: "parakeet",
+                    model: ULTRA_MODEL,
+                    recommended: true,
+                    kind: "model",
+                });
+            }
+            out.push(OfferTarget {
+                id: OFFER_FORMAT,
+                engine: "whisper",
+                model: whisper_target,
+                recommended: !capabilities.parakeet_gguf,
+                kind: "format",
+            });
+            out
+        }
         _ => Vec::new(),
     }
 }
 
-fn offer_copy(id: &str, current: &str, downloaded: bool) -> (&'static str, String, String) {
-    if id == OFFER_ULTRA {
-        let detail = if basename(current).starts_with("parakeet-tdt-0.6b-v2") {
-            "Parakeet Ultra covers English and 24 more European languages, with automatic language detection.".to_string()
-        } else {
-            "Parakeet Ultra covers the same 25 European languages as Parakeet v3.".to_string()
-        };
-        (
-            "model",
-            "Parakeet Ultra is now available".to_string(),
-            detail,
-        )
+fn target_downloadable_exists(target: &OfferTarget) -> bool {
+    if target.engine == "whisper" {
+        crate::setup::model::is_valid_model(target.model)
     } else {
-        (
-            "format",
-            "Your model format has been updated".to_string(),
-            if downloaded {
-                format!(
-                    "Switch {} to the new format for better performance.",
-                    basename(current)
-                )
-            } else {
-                format!(
-                    "Redownload {} in the new format for better performance.",
-                    basename(current)
-                )
-            },
-        )
+        crate::setup::model::find_gguf_model(target.model).is_some()
     }
 }
 
-/// Bytes still to download for a catalog GGUF, 0 when it is already present.
+fn offer_copy(
+    target: &OfferTarget,
+    current_engine: &str,
+    current_model: &str,
+    downloaded: bool,
+) -> (String, String) {
+    if target.id == OFFER_ULTRA {
+        let detail = if current_engine == "whisper" {
+            format!(
+                "{} uses a deprecated 1.x Whisper quantization. Switch to Parakeet Ultra (GGUF) for fast native 2.0 inference.",
+                basename(current_model)
+            )
+        } else if basename(current_model).starts_with("parakeet-tdt-0.6b-v2") {
+            "Parakeet Ultra covers English and 24 more European languages, with automatic language detection.".to_string()
+        } else if basename(current_model) == "parakeet-unified-en-0.6b" {
+            "Parakeet ONNX streaming was removed in voxtype 2.0. Parakeet Ultra runs natively in GGUF.".to_string()
+        } else {
+            "Parakeet Ultra covers the same 25 European languages as Parakeet v3.".to_string()
+        };
+        return ("Parakeet Ultra is now available".to_string(), detail);
+    }
+
+    let action = if downloaded { "Switch" } else { "Migrate" };
+    let title = if target.engine == "whisper" {
+        format!("Switch to Whisper {}", target.model)
+    } else {
+        "Migrate to 2.0 GGUF model".to_string()
+    };
+    let detail = if current_engine == "whisper" {
+        format!(
+            "{} uses an unsupported Whisper ggml quantization. {action} to standard Whisper {} for voxtype 2.0.",
+            basename(current_model),
+            target.model
+        )
+    } else if current_engine == "openvino" {
+        format!(
+            "OpenVINO is unavailable in this build. {action} {} to standard Whisper {}.",
+            basename(current_model),
+            target.model
+        )
+    } else {
+        format!(
+            "{action} {} (ONNX) to 2.0 native GGUF ({}).",
+            basename(current_model),
+            target.model
+        )
+    };
+    (title, detail)
+}
+
+/// Target `[gguf].language` when migrating from a 1.x engine to `gguf`, if
+/// the 1.x model or config dictates a specific language.
+pub fn migration_target_language(
+    previous_engine: &str,
+    previous_model: &str,
+    target_engine: &str,
+    _target_model: &str,
+    config: &Config,
+) -> Option<String> {
+    if target_engine != "gguf" {
+        return None;
+    }
+    let lower = basename(previous_model).to_ascii_lowercase();
+    match previous_engine {
+        "moonshine" => match lower.as_str() {
+            "tiny" | "moonshine-tiny" | "base" | "moonshine-base" => Some("en".to_string()),
+            "base-ja" | "moonshine-base-ja" => Some("ja".to_string()),
+            "base-zh" | "moonshine-base-zh" => Some("zh".to_string()),
+            "tiny-ko" | "moonshine-tiny-ko" => Some("ko".to_string()),
+            "tiny-ar" | "moonshine-tiny-ar" => Some("ar".to_string()),
+            _ => Some("en".to_string()),
+        },
+        "sensevoice" => Some(
+            config
+                .sensevoice
+                .as_ref()
+                .map(|s| s.language.as_str())
+                .filter(|l| matches!(*l, "auto" | "zh" | "yue" | "en" | "ja" | "ko"))
+                .unwrap_or("auto")
+                .to_string(),
+        ),
+        "paraformer" => match lower.as_str() {
+            "en" | "paraformer-en" => Some("en".to_string()),
+            _ => Some("zh".to_string()),
+        },
+        _ => None,
+    }
+}
+
+/// Bytes still to download for a catalog model, 0 when it is already present.
 fn download_bytes(models_dir: &Path, engine: &str, model: &str) -> u64 {
     if crate::model_catalog::model_health_in(models_dir, engine, model)
         == crate::model_catalog::ModelHealth::Present
     {
         return 0;
     }
+    if engine == "whisper" {
+        return crate::setup::model::whisper_model_size_mb(model)
+            .map_or(0, |mb| u64::from(mb) * 1_000_000);
+    }
     crate::setup::model::find_gguf_model(model)
         .map(|entry| entry.size)
         .unwrap_or(0)
 }
 
-/// Where a model lives on disk: a file for GGUF, a directory for ONNX.
+/// Where a model lives on disk: a file for GGUF/Whisper, a directory for ONNX.
 pub(crate) fn model_location(models_dir: &Path, engine: &str, model: &str) -> PathBuf {
     if is_gguf(model) {
         crate::model_selection::model_path_in(models_dir, model)
+    } else if engine == "whisper" {
+        let p = Path::new(model);
+        if p.is_absolute() || model.contains('/') {
+            p.to_path_buf()
+        } else {
+            models_dir.join(crate::transcribe::whisper::get_model_filename(model))
+        }
     } else {
         models_dir.join(crate::model_catalog::model_dir_name(engine, model))
     }
@@ -411,65 +882,290 @@ pub(crate) fn disk_usage(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-/// Engines whose model list holds both ONNX and GGUF checkpoints. Once a
-/// user is on GGUF there, the ONNX rows are legacy: hidden from the model
-/// list and removed together by cleanup.
+/// Engines that carry GGUF equivalents directly in their own table (`parakeet`, `cohere`).
 pub fn has_gguf_successors(engine: &str) -> bool {
     matches!(engine, "parakeet" | "cohere")
 }
 
-/// Whether a model-list row is a legacy ONNX checkpoint that the list only
-/// shows while it is the configured model.
+/// Whether a model-list row is a legacy 1.x model (retired ONNX or deprecated Whisper quant).
 pub fn is_legacy_model(engine: &str, model: &str) -> bool {
-    has_gguf_successors(engine) && model_format(engine, model) == "onnx"
+    model_format(engine, model) == "onnx"
+        || (engine == "whisper"
+            && crate::transcribe::native::strip_deprecated_whisper_quant_name(model).is_some())
 }
 
-/// What `setup migrate --cleanup` may delete once the accepted model has
-/// transcribed successfully: every installed ONNX model of the upgraded
-/// engine, plus the previous model when it was ONNX under another engine.
-fn cleanup_candidate(inputs: &Inputs) -> Option<(Cleanup, Vec<PathBuf>)> {
-    let accepted = inputs.state.accepted.as_ref()?;
-    if !accepted.first_success || accepted.cleaned || accepted.model != inputs.model {
-        return None;
-    }
-    let mut names: Vec<(String, String)> = Vec::new();
-    if model_format(&accepted.previous_engine, &accepted.previous_model) == "onnx" {
-        names.push((
-            accepted.previous_engine.clone(),
-            accepted.previous_model.clone(),
-        ));
-    }
-    if has_gguf_successors(&accepted.engine) {
-        for name in crate::model_catalog::model_catalog(&accepted.engine) {
-            if model_format(&accepted.engine, name) == "onnx" {
-                names.push((accepted.engine.clone(), name.to_string()));
+/// Scan `models_dir` for leftover 1.x ONNX models, deprecated Whisper quant `.bin`
+/// files, OpenVINO dirs, and utility ONNX / legacy utility GGUF files.
+/// Never follows symlinks or deletes anything.
+pub fn scan_models_dir_legacy(models_dir: &Path) -> Vec<LegacyDiskArtifact> {
+    let mut found = Vec::new();
+    let mut seen_paths = BTreeSet::new();
+    let Ok(entries) = std::fs::read_dir(models_dir) else {
+        return found;
+    };
+    let mut sorted: Vec<_> = entries.flatten().collect();
+    sorted.sort_by_key(|e| e.file_name());
+
+    for entry in sorted {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let bytes = disk_usage(&path);
+
+        // 1. Utility ONNX & legacy utility GGUF names
+        if name == "gtcrn_simple.onnx" && meta.is_file() {
+            seen_paths.insert(path.clone());
+            found.push(LegacyDiskArtifact {
+                kind: "utility_onnx".to_string(),
+                engine: "utility".to_string(),
+                name,
+                path,
+                bytes,
+                target_engine: None,
+                target_model: "gtcrn_simple.gguf".to_string(),
+            });
+            continue;
+        }
+        if (name == "xlm-roberta_punctuation_fullstop_truecase"
+            || (name.starts_with("xlm-roberta") && name.contains("onnx")))
+            || name == "xlm-roberta-punctuation-fullstop-truecase.gguf"
+        {
+            let kind = if name.ends_with(".gguf") {
+                "legacy_utility_gguf"
+            } else {
+                "utility_onnx"
+            };
+            seen_paths.insert(path.clone());
+            found.push(LegacyDiskArtifact {
+                kind: kind.to_string(),
+                engine: "utility".to_string(),
+                name,
+                path,
+                bytes,
+                target_engine: None,
+                target_model: "xlm-roberta-punctuation-fullstop-truecase-Q8_0.gguf".to_string(),
+            });
+            continue;
+        }
+        if (name.starts_with("ecapa") && name.ends_with(".onnx"))
+            || name == "spkrec-ecapa-voxceleb-F16.gguf"
+        {
+            let kind = if name.ends_with(".gguf") {
+                "legacy_utility_gguf"
+            } else {
+                "utility_onnx"
+            };
+            seen_paths.insert(path.clone());
+            found.push(LegacyDiskArtifact {
+                kind: kind.to_string(),
+                engine: "utility".to_string(),
+                name,
+                path,
+                bytes,
+                target_engine: None,
+                target_model: "ecapa-tdnn-f16.gguf".to_string(),
+            });
+            continue;
+        }
+
+        // 2. Deprecated Whisper `.bin` quantizations (and preserved `.1x-deprecated` backups)
+        if meta.is_file() && (name.ends_with(".bin") || name.contains(".bin.1x-deprecated")) {
+            let suffix_deprecated =
+                crate::transcribe::native::strip_deprecated_whisper_quant_name(&name).is_some();
+            let ftype_deprecated =
+                crate::transcribe::native::deprecated_whisper_quant_ftype(&path).is_some();
+            let backup_deprecated = name.contains(".bin.1x-deprecated");
+            if suffix_deprecated || ftype_deprecated || backup_deprecated {
+                let target_hint_name = name.split(".1x-deprecated").next().unwrap_or(&name);
+                let target = closest_supported_whisper_model(target_hint_name);
+                seen_paths.insert(path.clone());
+                found.push(LegacyDiskArtifact {
+                    kind: "deprecated_whisper_quant".to_string(),
+                    engine: "whisper".to_string(),
+                    name,
+                    path,
+                    bytes,
+                    target_engine: Some("whisper".to_string()),
+                    target_model: target.to_string(),
+                });
+                continue;
+            }
+        }
+
+        // 3. Retired 1.x ONNX model directories
+        if meta.is_dir() {
+            if let Some((eng, _)) = LEGACY_ONNX_MODEL_DIRS.iter().find(|(_, d)| *d == name) {
+                let targets = offer_targets_in(
+                    eng,
+                    &name,
+                    false,
+                    BackendCapabilities::compiled(),
+                    models_dir,
+                );
+                let (te, tm) = targets
+                    .first()
+                    .map(|t| (Some(t.engine.to_string()), t.model.to_string()))
+                    .unwrap_or((Some("gguf".to_string()), ULTRA_MODEL.to_string()));
+                seen_paths.insert(path.clone());
+                found.push(LegacyDiskArtifact {
+                    kind: "onnx_model".to_string(),
+                    engine: (*eng).to_string(),
+                    name,
+                    path,
+                    bytes,
+                    target_engine: te,
+                    target_model: tm,
+                });
+                continue;
+            }
+            // OpenVINO Whisper IR directories
+            if !cfg!(feature = "openvino-whisper")
+                && (name.ends_with("-int4") || name.ends_with("-int8") || name.ends_with("-fp16"))
+                && (path.join("openvino_encoder_model.xml").exists()
+                    || path.join("openvino_model.xml").exists())
+            {
+                let target = closest_whisper_for_openvino(&name);
+                seen_paths.insert(path.clone());
+                found.push(LegacyDiskArtifact {
+                    kind: "openvino_model".to_string(),
+                    engine: "openvino".to_string(),
+                    name,
+                    path,
+                    bytes,
+                    target_engine: Some("whisper".to_string()),
+                    target_model: target.to_string(),
+                });
             }
         }
     }
-    let mut models = Vec::new();
-    let mut paths: Vec<PathBuf> = Vec::new();
-    let mut bytes = 0;
-    for (engine, name) in names {
-        if name == inputs.model {
-            continue;
+    found
+}
+
+fn is_valid_2_0_configured_model(engine: &str, model: &str, models_dir: &Path) -> bool {
+    match model_format(engine, model) {
+        "gguf" | "remote" => true,
+        "ggml" => !is_deprecated_whisper_quant(models_dir, model),
+        "openvino" => cfg!(feature = "openvino-whisper"),
+        _ => false,
+    }
+}
+
+/// What `setup migrate --cleanup` may delete:
+/// 1. When an upgrade was accepted via `setup migrate --accept`: waits until
+///    `first_success` is recorded, then offers every legacy ONNX model of that
+///    engine plus the previous model.
+/// 2. When no pending accepted record exists and the currently configured
+///    model is a valid 2.0 model: scans `models_dir` for orphan 1.x artifacts
+///    (ONNX directories, deprecated Whisper `.bin` quants, utility ONNX files)
+///    so users who migrated manually or via `setup model` can still clean up
+///    explicitly with `--cleanup`.
+fn cleanup_candidate(
+    inputs: &Inputs,
+    disk_artifacts: &[LegacyDiskArtifact],
+) -> Option<(Cleanup, Vec<PathBuf>)> {
+    if let Some(accepted) = inputs.state.accepted.as_ref() {
+        if !accepted.cleaned && accepted.model == inputs.model {
+            if !accepted.first_success {
+                return None;
+            }
+            let mut names: Vec<(String, String)> = Vec::new();
+            if model_format(&accepted.previous_engine, &accepted.previous_model) == "onnx"
+                || (accepted.previous_engine == "whisper"
+                    && is_deprecated_whisper_quant(inputs.models_dir, &accepted.previous_model))
+            {
+                names.push((
+                    accepted.previous_engine.clone(),
+                    accepted.previous_model.clone(),
+                ));
+            }
+            for &(eng, dir_name) in LEGACY_ONNX_MODEL_DIRS {
+                if eng == accepted.engine {
+                    names.push((eng.to_string(), dir_name.to_string()));
+                }
+            }
+            let mut models = Vec::new();
+            let mut paths: Vec<PathBuf> = Vec::new();
+            let mut bytes = 0;
+            for (engine, name) in names {
+                if name == inputs.model {
+                    continue;
+                }
+                let location = model_location(inputs.models_dir, &engine, &name);
+                let Ok(path) = contained_model_path(inputs.models_dir, &location) else {
+                    continue;
+                };
+                if paths.contains(&path) {
+                    continue;
+                }
+                bytes += disk_usage(&path);
+                models.push(name);
+                paths.push(path);
+            }
+            for art in disk_artifacts {
+                if !art.name.contains(".bin.1x-deprecated") {
+                    continue;
+                }
+                let Ok(path) = contained_model_path(inputs.models_dir, &art.path) else {
+                    continue;
+                };
+                if paths.contains(&path) {
+                    continue;
+                }
+                bytes += disk_usage(&path);
+                models.push(art.name.clone());
+                paths.push(path);
+            }
+            if let Some(first) = models.first().cloned() {
+                let model = if models.contains(&accepted.previous_model) {
+                    accepted.previous_model.clone()
+                } else {
+                    first
+                };
+                return Some((
+                    Cleanup {
+                        model,
+                        bytes,
+                        models,
+                    },
+                    paths,
+                ));
+            }
+            return None;
         }
-        let location = model_location(inputs.models_dir, &engine, &name);
-        let Ok(path) = contained_model_path(inputs.models_dir, &location) else {
+        // If `accepted.cleaned` is true and the user manually switched later or
+        // still has unrelated orphans, fall through only if not already cleaned
+        // for the exact current model.
+        if accepted.cleaned && accepted.model == inputs.model && disk_artifacts.is_empty() {
+            return None;
+        }
+    }
+
+    if !is_valid_2_0_configured_model(inputs.engine, inputs.model, inputs.models_dir) {
+        return None;
+    }
+
+    let mut models = Vec::new();
+    let mut paths = Vec::new();
+    let mut bytes = 0;
+    for art in disk_artifacts {
+        let Ok(path) = contained_model_path(inputs.models_dir, &art.path) else {
             continue;
         };
         if paths.contains(&path) {
             continue;
         }
         bytes += disk_usage(&path);
-        models.push(name);
+        models.push(art.name.clone());
         paths.push(path);
     }
-    let first = models.first()?.clone();
-    let model = if models.contains(&accepted.previous_model) {
-        accepted.previous_model.clone()
-    } else {
-        first
-    };
+    let model = models.first()?.clone();
     Some((
         Cleanup {
             model,
@@ -480,50 +1176,88 @@ fn cleanup_candidate(inputs: &Inputs) -> Option<(Cleanup, Vec<PathBuf>)> {
     ))
 }
 
-pub(crate) fn removal_message(model: &str, pin_command: &str) -> String {
-    format!(
-        "Support for {} (ONNX) will be removed in voxtype {ONNX_REMOVAL_VERSION}. To keep using it, pin voxtype to this version: {pin_command}",
-        basename(model)
-    )
+fn removal_message_for(format: &str, model: &str, pin_command: &str) -> String {
+    let base = basename(model);
+    match format {
+        "ggml-deprecated" => format!(
+            "Support for unsupported Whisper quantization {base} was removed in voxtype {ONNX_REMOVAL_VERSION} - local dictation with this model will not run until you migrate to a supported Whisper or GGUF model, or downgrade to 1.4.x ({pin_command})."
+        ),
+        "openvino" => format!(
+            "OpenVINO support for {base} is not enabled in this voxtype {ONNX_REMOVAL_VERSION} build - local dictation with this model will not run until you migrate to a Whisper or GGUF model, or downgrade to 1.4.x ({pin_command})."
+        ),
+        _ => format!(
+            "Support for {base} (ONNX) was removed in voxtype {ONNX_REMOVAL_VERSION} - local dictation with this model will not run until you migrate to a 2.0 GGUF/Whisper model, or downgrade to 1.4.x ({pin_command})."
+        ),
+    }
 }
 
-/// Compute the status object. `pin_command` is only called when the current
-/// model is ONNX, since detecting the install method runs a package manager.
+fn build_offers_for(
+    engine: &str,
+    model: &str,
+    streaming: bool,
+    capabilities: BackendCapabilities,
+    models_dir: &Path,
+    state: &UpgradeState,
+) -> (Vec<Offer>, Option<String>, &'static str) {
+    let raw_format = model_format(engine, model);
+    let deprecated_whisper = raw_format == "ggml" && is_deprecated_whisper_quant(models_dir, model);
+    let effective_format = if deprecated_whisper {
+        "ggml-deprecated"
+    } else {
+        raw_format
+    };
+
+    let targets = offer_targets_in(engine, model, streaming, capabilities, models_dir);
+    let offers = targets
+        .into_iter()
+        .filter(target_downloadable_exists)
+        .map(|target| {
+            let bytes = download_bytes(models_dir, target.engine, target.model);
+            let (title, detail) = offer_copy(&target, engine, model, bytes == 0);
+            Offer {
+                id: target.id.to_string(),
+                kind: target.kind.to_string(),
+                engine: target.engine.to_string(),
+                model: target.model.to_string(),
+                title,
+                detail,
+                download_bytes: bytes,
+                recommended: target.recommended,
+                declined: state.is_declined(target.id, model),
+            }
+        })
+        .collect();
+
+    let needs_notice = effective_format == "onnx"
+        || effective_format == "ggml-deprecated"
+        || (effective_format == "openvino" && !cfg!(feature = "openvino-whisper"));
+    let notice_format = needs_notice.then_some(effective_format);
+    (offers, notice_format.map(str::to_string), effective_format)
+}
+
+/// Compute the status object for one `(engine, model)` plus `models_dir` scan.
 pub fn compute(inputs: &Inputs, pin_command: impl FnOnce() -> String) -> UpgradeStatus {
-    let format = model_format(inputs.engine, inputs.model);
-    let offers = offer_targets(
+    let caps = reachable(inputs.capabilities, inputs.gguf_worker);
+    let (offers, notice_fmt, format) = build_offers_for(
         inputs.engine,
         inputs.model,
         inputs.streaming,
-        reachable(inputs.capabilities, inputs.gguf_worker),
-    )
-    .into_iter()
-    .filter(|(_, target)| crate::setup::model::find_gguf_model(target).is_some())
-    .map(|(id, target)| {
-        let bytes = download_bytes(inputs.models_dir, inputs.engine, target);
-        let (kind, title, detail) = offer_copy(id, inputs.model, bytes == 0);
-        Offer {
-            id: id.to_string(),
-            kind: kind.to_string(),
-            engine: inputs.engine.to_string(),
-            model: target.to_string(),
-            title,
-            detail,
-            download_bytes: bytes,
-            recommended: id == OFFER_ULTRA,
-            declined: inputs.state.is_declined(id, inputs.model),
-        }
-    })
-    .collect();
+        caps,
+        inputs.models_dir,
+        inputs.state,
+    );
 
-    let removal_notice = (format == "onnx").then(|| {
-        let pin_command = pin_command();
+    let removal_notice = notice_fmt.map(|fmt| {
+        let pin = pin_command();
         RemovalNotice {
             version: ONNX_REMOVAL_VERSION.to_string(),
-            message: removal_message(inputs.model, &pin_command),
-            pin_command,
+            message: removal_message_for(&fmt, inputs.model, &pin),
+            pin_command: pin,
         }
     });
+
+    let models_dir_artifacts = scan_models_dir_legacy(inputs.models_dir);
+    let cleanup = cleanup_candidate(inputs, &models_dir_artifacts).map(|(c, _)| c);
 
     UpgradeStatus {
         schema: SCHEMA,
@@ -534,18 +1268,154 @@ pub fn compute(inputs: &Inputs, pin_command: impl FnOnce() -> String) -> Upgrade
         },
         offers,
         removal_notice,
-        cleanup: cleanup_candidate(inputs).map(|(cleanup, _)| cleanup),
+        cleanup,
+        profile_offers: Vec::new(),
+        models_dir_artifacts,
     }
 }
 
-/// The status for this machine: the loaded config, this binary's backends,
-/// the real models directory and state file, and the detected install method.
+/// Resolve the effective `(engine, model)` for a named profile against `config`.
+fn resolve_profile_engine_model(
+    config: &Config,
+    profile: &crate::config::Profile,
+) -> (String, String) {
+    let base_local = config.for_source(DictationSource::Local).ok();
+    let mut engine = profile
+        .engine
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(|e| match e.to_ascii_lowercase().as_str() {
+            "local" => base_local
+                .as_ref()
+                .map(|c| c.engine.name().to_string())
+                .unwrap_or_else(|| "whisper".to_string()),
+            "cloud" => config
+                .for_source(DictationSource::Cloud)
+                .map(|c| c.engine.name().to_string())
+                .unwrap_or_else(|_| config.engine.name().to_string()),
+            "remote" => "whisper".to_string(),
+            other => other.to_string(),
+        })
+        .unwrap_or_else(|| {
+            if let Some(ref model) = profile.model {
+                if is_gguf(model) {
+                    if let Some(entry) = crate::setup::model::find_gguf_model(basename(model)) {
+                        return entry.engine.to_string();
+                    }
+                }
+            }
+            config.engine.name().to_string()
+        });
+
+    let model = if let Some(ref m) = profile.model {
+        m.clone()
+    } else if let Ok(parsed) = engine.parse::<TranscriptionEngine>() {
+        let mut probe = config.clone();
+        probe.set_model_for(
+            parsed,
+            config.section(parsed).map(|s| s.model()).unwrap_or(""),
+        );
+        let m = probe
+            .section(parsed)
+            .map(|s| s.model().to_string())
+            .unwrap_or_default();
+        if m.is_empty() {
+            engine = config.engine.name().to_string();
+            config.model_name().to_string()
+        } else {
+            m
+        }
+    } else {
+        String::new()
+    };
+
+    (engine, model)
+}
+
+/// Full config-aware status (inspects top-level `engine`, `[dictation] local_engine`,
+/// all `[profiles.*]`, and `models_dir`).
 pub fn status_for_config(config: &Config) -> UpgradeStatus {
     let models_dir = Config::models_dir();
     let state = UpgradeState::load(&state_path());
-    compute(&Inputs::for_config(config, &models_dir, &state), || {
-        system_pin_command()
-    })
+    status_for_config_in(config, &models_dir, &state, system_pin_command)
+}
+
+pub fn status_for_config_in(
+    config: &Config,
+    models_dir: &Path,
+    state: &UpgradeState,
+    pin_command: impl Fn() -> String,
+) -> UpgradeStatus {
+    let caps = BackendCapabilities::compiled();
+
+    // When dictation.source == "cloud", config.engine is cloud, which would hide
+    // a 1.x ONNX or deprecated Whisper quant in [dictation] local_engine!
+    let primary_local = if config.dictation_source() == DictationSource::Cloud {
+        config.for_source(DictationSource::Local).ok()
+    } else {
+        None
+    };
+
+    let mut status = if let Some(ref local_cfg) = primary_local {
+        let local_inputs = Inputs::for_config(local_cfg, models_dir, state);
+        let local_status = compute(&local_inputs, &pin_command);
+        let pending_local_first_success = state
+            .accepted
+            .as_ref()
+            .is_some_and(|a| !a.cleaned && !a.first_success && a.model == local_inputs.model);
+        if !local_status.offers.is_empty()
+            || local_status.removal_notice.is_some()
+            || local_status.cleanup.is_some()
+            || pending_local_first_success
+        {
+            local_status
+        } else {
+            compute(&Inputs::for_config(config, models_dir, state), &pin_command)
+        }
+    } else {
+        compute(&Inputs::for_config(config, models_dir, state), &pin_command)
+    };
+
+    // Inspect all `[profiles.*]` deterministically.
+    let mut profile_names: Vec<&String> = config.profiles.keys().collect();
+    profile_names.sort();
+    for prof_name in profile_names {
+        let profile = &config.profiles[prof_name];
+        let (eff_engine, eff_model) = resolve_profile_engine_model(config, profile);
+        if eff_model.is_empty() {
+            continue;
+        }
+        let streaming = eff_engine == "parakeet"
+            && profile
+                .streaming
+                .unwrap_or_else(|| config.parakeet.as_ref().is_some_and(|p| p.streaming));
+        let (offers, notice_fmt, format) =
+            build_offers_for(&eff_engine, &eff_model, streaming, caps, models_dir, state);
+        if offers.is_empty() && notice_fmt.is_none() {
+            continue;
+        }
+        let removal_notice = notice_fmt.map(|fmt| {
+            let pin = pin_command();
+            RemovalNotice {
+                version: ONNX_REMOVAL_VERSION.to_string(),
+                message: removal_message_for(&fmt, &eff_model, &pin),
+                pin_command: pin,
+            }
+        });
+        status.profile_offers.push(ProfileUpgradeOffer {
+            profile: prof_name.clone(),
+            current: CurrentModel {
+                engine: eff_engine,
+                model: eff_model,
+                format: format.to_string(),
+            },
+            offers,
+            removal_notice,
+        });
+    }
+
+    status
 }
 
 // ------------------------------------------------------- install method
@@ -627,7 +1497,6 @@ pub fn detect_install_method(exe: &Path, runner: &dyn CommandRunner) -> InstallM
         {
             return InstallMethod::Pacman(package);
         }
-        // `voxtype: /usr/bin/voxtype`, or `voxtype:amd64: ...` on multiarch.
         if let Some(package) = runner
             .output("dpkg", &["-S", path])
             .as_deref()
@@ -650,9 +1519,7 @@ pub fn detect_install_method(exe: &Path, runner: &dyn CommandRunner) -> InstallM
     InstallMethod::Other
 }
 
-/// The pin command for this machine, detected once per process: `status
-/// --follow` asks on every state change, and the answer cannot change while
-/// the process is running.
+/// The pin command for this machine, detected once per process.
 pub fn system_pin_command() -> String {
     static PIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     PIN.get_or_init(|| {

@@ -11,11 +11,12 @@ use voxtype::setup;
 pub(crate) async fn run(
     config: &Config,
     cli_config: Option<PathBuf>,
+    language: Option<&str>,
     json: bool,
     download: bool,
     json_progress: bool,
 ) -> anyhow::Result<()> {
-    let status = first_run::status(config);
+    let status = first_run::status_for_language(config, language);
     if json {
         println!("{}", serde_json::to_string_pretty(&status)?);
         return Ok(());
@@ -51,7 +52,14 @@ pub(crate) async fn run(
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(&path, voxtype::config::new_config_content())?;
+        let (content, portal_configured) =
+            setup::maybe_apply_portal_driver_order(&voxtype::config::new_config_content()).await;
+        std::fs::write(&path, content)?;
+        if portal_configured && !json_progress {
+            setup::print_info(
+                "Configured [output] driver_order = [\"portal\"] (RemoteDesktop portal)",
+            );
+        }
     }
     if !json_progress {
         println!(
@@ -74,6 +82,9 @@ pub(crate) async fn run(
         println!(
             "\n{} is the local setup now. A running daemon uses it for the next dictation.",
             recommended.model
+        );
+        println!(
+            "Optional: run `voxtype setup calibrate` to test models with your voice (or skip to keep this default)."
         );
     }
     Ok(())

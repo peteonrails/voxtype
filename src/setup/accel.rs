@@ -468,6 +468,8 @@ pub(crate) fn native_accel_outcome(
         Some("rocm")
     } else if lower.starts_with("hip") {
         Some("hip")
+    } else if lower.starts_with("hexagon") {
+        Some("hexagon")
     } else {
         None
     };
@@ -871,6 +873,10 @@ fn running_variant(pid: i32) -> (Option<Variant>, Option<String>) {
                     path.display(),
                     v.binary_name().trim_start_matches("voxtype-")
                 ),
+                None if name == "voxtype" => format!(
+                    "binary: {} (unified 2.0 binary; runtime CPU SIMD + Vulkan)",
+                    path.display()
+                ),
                 None => format!(
                     "binary: {} (not a packaged variant; GPU support unknown from the name)",
                     path.display()
@@ -1000,6 +1006,7 @@ pub(crate) fn report_for(pid: Option<i32>, gguf: Option<&ActiveGguf>) -> AccelRe
             Some("metal") => Some("metal"),
             Some("hip") => Some("hip"),
             Some("rocm") => Some("rocm"),
+            Some("hexagon") => Some("hexagon"),
             Some("openvino") => Some("openvino"),
             Some("neon-i8mm") => Some("neon-i8mm"),
             Some("neon-dotprod") => Some("neon-dotprod"),
@@ -1859,6 +1866,13 @@ PID    \tPROCESS NAME   \tGPU(s)\tVRAM USED\tSDMA USED\tCU OCCUPANCY\t
         assert_eq!(state, AccelState::Gpu);
         assert_eq!(backend, Some("metal"));
         assert_eq!(dev.as_deref(), Some("Apple M3 Max"));
+
+        let (state, backend, dev, detail) =
+            native_accel_outcome("Parakeet", "hexagon (Qualcomm Hexagon NPU)", false, false);
+        assert_eq!(state, AccelState::Gpu);
+        assert_eq!(backend, Some("hexagon"));
+        assert_eq!(dev.as_deref(), Some("Qualcomm Hexagon NPU"));
+        assert!(detail.contains("hexagon"));
 
         let (state, backend, dev, detail) =
             native_accel_outcome("Cohere", "cpu (neon-i8mm)", false, false);

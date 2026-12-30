@@ -6,6 +6,8 @@ on:
     paths:
       - 'packaging/**'
       - 'scripts/package.sh'
+      - 'scripts/build-appimage.sh'
+      - 'Dockerfile.companions'
       - 'testing/**'
       - '.github/workflows/test-packages.yml'
   pull_request:
@@ -13,6 +15,8 @@ on:
     paths:
       - 'packaging/**'
       - 'scripts/package.sh'
+      - 'scripts/build-appimage.sh'
+      - 'Dockerfile.companions'
       - 'testing/**'
   workflow_dispatch:
     inputs:
@@ -26,7 +30,9 @@ env:
 
 jobs:
   build-packages:
-    runs-on: ubuntu-latest
+    # Pin ubuntu-24.04 (GLIBC_2.39) instead of ubuntu-latest (GLIBC_2.43+) so
+    # the test binary runs inside the fedora:41 (GLIBC_2.40) test-appimage container.
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -60,24 +66,12 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Build tiered binaries
+      - name: Build unified 2.0 binary
         run: |
-          # Build AVX2 baseline (disable AVX-512 via compiler flags)
-          # Note: WHISPER_NO_AVX512=ON doesn't work with whisper-rs-sys 0.14.1
-          echo "Building AVX2 baseline..."
-          # Release binaries all compile the GGUF client; mirror that here.
-          CMAKE_C_FLAGS="-mno-avx512f" CMAKE_CXX_FLAGS="-mno-avx512f" cargo build --release --features gguf,cohere-gguf,parakeet-gguf
+          echo "Building unified 2.0 binary..."
+          cargo build --release --bin voxtype
           mkdir -p releases/test
-          cp target/release/voxtype releases/test/voxtype-test-linux-x86_64-avx2
-          cargo build --release -p voxtype-gguf-worker
-          cp target/release/voxtype-gguf-worker releases/test/voxtype-test-linux-x86_64-avx2.gguf-worker
-
-          # Build AVX-512 (on CI this produces same as AVX2 since runners lack AVX-512)
-          # Clean build cache to ensure whisper.cpp recompiles with different flags
-          echo "Building AVX-512 optimized..."
-          cargo clean
-          cargo build --release --features gguf,cohere-gguf,parakeet-gguf
-          cp target/release/voxtype releases/test/voxtype-test-linux-x86_64-avx512
+          cp target/release/voxtype releases/test/voxtype-test-linux-x86_64
 
       - name: Build packages with fpm
         run: |
@@ -86,16 +80,11 @@ jobs:
           STAGING="/tmp/voxtype-package"
 
           rm -rf "$STAGING"
-          # Note: Don't create usr/bin - the symlink is created by post-install script
-          # Including usr/bin would make the package "own" /usr/bin, conflicting with filesystem package
-          mkdir -p "$STAGING"/{usr/lib/voxtype,etc/voxtype,usr/lib/systemd/user,usr/share/doc/voxtype}
+          mkdir -p "$STAGING"/{usr/bin,etc/voxtype,usr/lib/systemd/user,usr/share/doc/voxtype}
           mkdir -p "$STAGING"/usr/share/{bash-completion/completions,zsh/site-functions,fish/vendor_completions.d}
 
-          # Copy tiered binaries
-          cp "$RELEASE_DIR/voxtype-test-linux-x86_64-avx2" "$STAGING/usr/lib/voxtype/voxtype-avx2"
-          cp "$RELEASE_DIR/voxtype-test-linux-x86_64-avx512" "$STAGING/usr/lib/voxtype/voxtype-avx512"
-          cp "$RELEASE_DIR/voxtype-test-linux-x86_64-avx2.gguf-worker" "$STAGING/usr/lib/voxtype/voxtype-gguf-worker"
-          chmod 755 "$STAGING/usr/lib/voxtype/"*
+          # Install unified 2.0 binary directly to /usr/bin/voxtype
+          install -Dm755 "$RELEASE_DIR/voxtype-test-linux-x86_64" "$STAGING/usr/bin/voxtype"
 
           # Copy other files
           cp config/default.toml "$STAGING/etc/voxtype/config.toml"
@@ -107,39 +96,41 @@ jobs:
 
           # Create post-install script
           cat > "$STAGING/postinstall.sh" << 'EOF'
-          #!/bin/bash
-          rm -f /usr/bin/voxtype
-          if grep -q avx512f /proc/cpuinfo 2>/dev/null; then
-              ln -sf /usr/lib/voxtype/voxtype-avx512 /usr/bin/voxtype
-          else
-              ln -sf /usr/lib/voxtype/voxtype-avx2 /usr/bin/voxtype
+          #!/bin/sh
+          if command -v restorecon >/dev/null 2>&1; then
+              restorecon /usr/bin/voxtype 2>/dev/null || true
           fi
           EOF
           chmod +x "$STAGING/postinstall.sh"
 
           # Create post-uninstall script
           cat > "$STAGING/postuninstall.sh" << 'EOF'
-          #!/bin/bash
-          rm -f /usr/bin/voxtype
+          #!/bin/sh
+          # Binary is removed with package
           EOF
           chmod +x "$STAGING/postuninstall.sh"
 
-          # Build deb
+          # Build deb (mirrors scripts/package.sh dependencies)
           fpm -s dir -t deb \
             --name voxtype \
             --version "$VERSION" \
-            --architecture x86_64 \
+            --architecture amd64 \
             --maintainer "test" \
             --description "Test build" \
             --after-install "$STAGING/postinstall.sh" \
             --after-remove "$STAGING/postuninstall.sh" \
             --depends "libasound2 | libasound2t64" \
             --depends libc6 \
+            --depends curl \
+            --deb-recommends pipewire-alsa \
+            --deb-recommends libvulkan1 \
+            --deb-recommends "libgtk-4-1" \
+            --deb-recommends libgtk4-layer-shell0 \
             --package "$RELEASE_DIR/voxtype_${VERSION}_amd64.deb" \
             -C "$STAGING" \
             usr etc
 
-          # Build rpm
+          # Build rpm (mirrors scripts/package.sh cross-distro soname + Recommends, #1301)
           fpm -s dir -t rpm \
             --name voxtype \
             --version "$VERSION" \
@@ -148,8 +139,13 @@ jobs:
             --description "Test build" \
             --after-install "$STAGING/postinstall.sh" \
             --after-remove "$STAGING/postuninstall.sh" \
-            --depends "alsa-lib" \
+            --depends "libasound.so.2()(64bit)" \
             --depends "glibc" \
+            --depends "curl" \
+            --rpm-tag "Recommends: pipewire-alsa" \
+            --rpm-tag "Recommends: libvulkan.so.1()(64bit)" \
+            --rpm-tag "Recommends: libgtk-4.so.1()(64bit)" \
+            --rpm-tag "Recommends: libgtk4-layer-shell.so.0()(64bit)" \
             --package "$RELEASE_DIR/voxtype-${VERSION}.x86_64.rpm" \
             -C "$STAGING" \
             usr etc
@@ -191,9 +187,15 @@ jobs:
               /test-install.sh debian
             "
 
-  test-fedora:
+  test-rpm:
     needs: build-packages
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Exercise native package-manager dependency resolution across Fedora,
+        # openSUSE, and RHEL-compatible distros (#1301).
+        image: ['fedora:41', 'opensuse/tumbleweed', 'almalinux:10']
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -204,14 +206,128 @@ jobs:
           name: packages
           path: releases/test/
 
-      - name: Test on Fedora
+      - name: Test on ${{ matrix.image }}
         run: |
           docker run --rm \
             -v ${{ github.workspace }}/releases/test:/packages:ro \
             -v ${{ github.workspace }}/testing/test-install.sh:/test-install.sh:ro \
+            ${{ matrix.image }} \
+            bash /test-install.sh rpm
+
+  build-appimage:
+    needs: build-packages
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Download binary from build-packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: packages
+          path: releases/test/
+
+      - name: Install AppImage build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y patchelf zsync desktop-file-utils binutils file
+
+      - name: Build companions and gtk4-layer-shell in Docker
+        run: |
+          set -euo pipefail
+          VERSION="0.0.0"
+          mkdir -p "releases/${VERSION}"
+          cp releases/test/voxtype-test-linux-x86_64 "releases/${VERSION}/voxtype-${VERSION}-linux-x86_64"
+          chmod 755 "releases/${VERSION}/voxtype-${VERSION}-linux-x86_64"
+          docker build \
+            -f Dockerfile.companions \
+            -t voxtype-companions-test \
+            --build-arg BASE_IMAGE=ubuntu:24.04 \
+            --build-arg ARCH=x86_64 \
+            --build-arg "RUSTFLAGS_VAL=-C target-cpu=x86-64-v2" \
+            --build-arg "VERSION=${VERSION}" \
+            .
+          docker run --rm \
+            -e "VERSION=${VERSION}" \
+            -e ARCH=x86_64 \
+            -v "${PWD}/releases/${VERSION}:/output" \
+            voxtype-companions-test
+          sudo chown -R "$(id -u):$(id -g)" "releases/${VERSION}"
+
+      - name: Build AppImage
+        run: |
+          set -euo pipefail
+          bash scripts/build-appimage.sh --arch x86_64 0.0.0
+
+      - name: Upload AppImage
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: appimage
+          path: releases/0.0.0/voxtype-0.0.0-x86_64.AppImage*
+          if-no-files-found: error
+
+  test-appimage:
+    needs: build-appimage
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download AppImage
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: appimage
+          path: releases/0.0.0/
+
+      - name: Test AppImage on Fedora 41 without fuse-libs
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}/releases/0.0.0:/appimage:ro" \
             fedora:41 \
-            bash -c "
-              dnf install -y alsa-lib
-              chmod +x /test-install.sh
-              /test-install.sh rpm
-            "
+            bash -exc '
+              dnf install -y alsa-lib gtk4 binutils file
+              ! rpm -q fuse-libs
+
+              APPIMAGE=/tmp/voxtype-0.0.0-x86_64.AppImage
+              cp /appimage/voxtype-0.0.0-x86_64.AppImage "$APPIMAGE"
+              chmod +x "$APPIMAGE"
+
+              if readelf -d "$APPIMAGE" 2>/dev/null | grep -q "libfuse\.so\.2"; then
+                echo "FAIL: AppImage links libfuse.so.2"
+                exit 1
+              fi
+
+              "$APPIMAGE" --appimage-extract-and-run --version
+
+              mkdir -p /tmp/extract
+              cd /tmp/extract
+              "$APPIMAGE" --appimage-extract >/dev/null
+              ROOT=/tmp/extract/squashfs-root
+
+              ! grep -qE "LD_LIBRARY_PATH|VOXTYPE_LIB" "$ROOT/AppRun"
+
+              "$ROOT/usr/bin/voxtype" --help >/dev/null
+              "$ROOT/usr/bin/voxtype" setup --help >/dev/null
+              "$ROOT/usr/bin/voxtype" info styles >/dev/null
+
+              for rel in \
+                usr/bin/voxtype \
+                usr/bin/voxtype-configure-launcher \
+                usr/bin/voxtype-audio-bridge \
+                usr/lib/voxtype/voxtype-osd \
+                usr/lib/voxtype/voxtype-osd-gtk4 \
+                usr/lib/voxtype/voxtype-osd-quickshell \
+                usr/lib/voxtype/voxtype-meetings-gtk4 \
+                usr/lib/voxtype/meeting-speaker-host \
+                usr/lib/voxtype/libs/libgtk4-layer-shell.so.0; do
+                test -e "$ROOT/$rel" || { echo "Missing $rel"; exit 1; }
+              done
+
+              readelf -d "$ROOT/usr/lib/voxtype/voxtype-osd-gtk4" | grep -E "\((RPATH|RUNPATH)\)" | grep -q "\$ORIGIN/libs"
+              if readelf -d "$ROOT/usr/bin/voxtype" | grep -E "\((RPATH|RUNPATH)\)" | grep -q "\$ORIGIN/libs"; then
+                echo "FAIL: usr/bin/voxtype should not have \$ORIGIN/libs RPATH"
+                exit 1
+              fi
+
+              RUST_LOG=off "$ROOT/usr/lib/voxtype/voxtype-osd-gtk4" --version
+            '

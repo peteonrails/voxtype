@@ -223,7 +223,7 @@ pub fn open_on_start(view: &str, show_view_on_start: bool) -> String {
             cmd
         }
         StartAction::Terminal(term) => {
-            let Ok(exe) = std::env::current_exe() else {
+            let Ok(exe) = crate::setup::persistent_exe_path() else {
                 return "cannot find the voxtype binary for the terminal view".into();
             };
             let mut cmd = Command::new(term);

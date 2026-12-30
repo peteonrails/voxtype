@@ -204,6 +204,20 @@ pub struct DictationConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_engine: Option<String>,
 
+    /// When true and dictating with any cloud engine (ElevenLabs, Deepgram,
+    /// xAI, AssemblyAI, Soniox, Voxtype Cloud, or Whisper remote), transient
+    /// cloud failures (network errors, timeouts, 408/429/5xx) fall back to
+    /// `local_engine` (defaulting to local Whisper when unset). The local
+    /// model loads lazily on the first outage.
+    #[serde(default)]
+    pub local_fallback: bool,
+
+    /// When `local_fallback` (or `[whisper] remote_fallback`) is enabled and
+    /// the cloud provider returns an empty transcript for non-empty audio,
+    /// retry the recording with the local fallback engine.
+    #[serde(default)]
+    pub fallback_on_empty: bool,
+
     /// The Whisper mode the local setup runs when it is Whisper: the file's
     /// mode, except that remote (the cloud setup's) means local. Recorded by
     /// [`Config::resolve_dictation`] so switching to the remote cloud setup
@@ -310,6 +324,46 @@ impl Config {
     /// Whether `source` has an engine of its own.
     pub fn setup_configured(&self, source: DictationSource) -> bool {
         self.setup_engine(source).is_some()
+    }
+
+    /// Whether the active engine is a cloud engine with local fallback enabled.
+    pub fn cloud_fallback_enabled(&self) -> bool {
+        let is_cloud = self.legacy_setup_engine().source() == DictationSource::Cloud;
+        if !is_cloud {
+            return false;
+        }
+        self.dictation.local_fallback
+            || (self.engine == TranscriptionEngine::Whisper
+                && self.whisper.effective_mode() == WhisperMode::Remote
+                && self.whisper.remote_fallback)
+    }
+
+    /// Build a non-streaming local `Config` for cloud fallback, using
+    /// `[dictation] local_engine` when configured or local Whisper otherwise.
+    pub fn local_fallback_config(&self) -> Config {
+        let mut local = self.clone();
+        let target = self
+            .setup_engine(DictationSource::Local)
+            .unwrap_or(SetupEngine::Engine(TranscriptionEngine::Whisper));
+        local.apply_setup_engine(target);
+        local.dictation.source = Some(DictationSource::Local);
+        local.dictation.local_fallback = false;
+        local.dictation.fallback_on_empty = false;
+        local.whisper.remote_fallback = false;
+        local.whisper.streaming = false;
+        if let Some(ref mut parakeet) = local.parakeet {
+            parakeet.streaming = false;
+        }
+        if let Some(ref mut gguf) = local.gguf {
+            gguf.streaming = false;
+        }
+        if let Some(ref mut openvino) = local.openvino {
+            openvino.streaming = false;
+        }
+        if let Some(ref mut vc) = local.voxtype_cloud {
+            vc.bridge = false;
+        }
+        local
     }
 
     /// Point `engine` (and Whisper's mode) at `setup`, so every code path

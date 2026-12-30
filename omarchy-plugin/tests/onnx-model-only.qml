@@ -30,7 +30,7 @@ Item {
       running: !tc.started
       repeat: true
       onTriggered: {
-        if (!panel.opened || panel.engine !== "parakeet" || panel.activeSection !== "Engine") return
+        if (!panel.opened || panel.engine !== "parakeet" || panel.activeSection !== "Local") return
         tc.started = true
         try {
           if (__SCENARIO__ === "onnx") tc.expectDecoder(true, "ONNX model")

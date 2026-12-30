@@ -1,11 +1,9 @@
 //! Shared inference settings: `[inference]`.
 //!
-//! Settings here apply across engines rather than to one of them. The
-//! section is read and validated today, but no engine acts on it yet: each
-//! keeps using its own per-engine `threads`, `gguf_backend` and
-//! `gpu_isolation`. Every field defaults to "not set", so a config without
-//! the section, or with a value this version does not know, behaves exactly
-//! as before.
+//! Settings here apply across engines in the unified VoxASR runtime
+//! (`transcribe::native`). Every field defaults to "not set", so a config
+//! without the section, or with a value this version does not know, behaves
+//! identically to the defaults.
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -52,11 +50,7 @@ impl EngineRuntime {
     }
 
     pub const fn default_for_build() -> Self {
-        if cfg!(feature = "native-engine") {
-            Self::Native
-        } else {
-            Self::Legacy
-        }
+        Self::Native
     }
 
     /// The runtime for a family: `VOXTYPE_RUNTIME` when set to a known
@@ -132,7 +126,7 @@ fn default_gpu_idle_secs() -> u64 {
 }
 
 /// An unknown `gpu_release` value is logged and treated as unset, so a typo
-/// in a setting no engine reads yet cannot stop the daemon from starting.
+/// cannot stop the daemon from starting.
 fn lenient_gpu_release<'de, D>(deserializer: D) -> Result<Option<GpuRelease>, D::Error>
 where
     D: Deserializer<'de>,

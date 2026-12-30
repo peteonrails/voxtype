@@ -1,7 +1,7 @@
 //! TUI application state.
 
-use crate::setup::binary::{self, InstallKind, Inventory, Variant};
-use crate::setup::variant_check::{self, VariantMismatch};
+use crate::setup::binary::{self, InstallKind, Inventory};
+use crate::setup::legacy_cleanup::{self, LegacyReport, SystemPaths};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
@@ -39,20 +39,17 @@ pub enum Action {
     /// `s` with nothing unsaved, after a save voxtype hasn't picked up yet
     /// (it was busy): try the restart again.
     Apply,
-    /// Switch the installed build via pkexec, then restart voxtype.
-    SwitchVariant(Variant),
     /// Run `voxtype setup --download --model <model>`, then restart voxtype.
     DownloadModel {
         engine: String,
         model: String,
     },
-    /// An engine change needs both a different build and a model download.
-    /// The build switches first so the restart afterwards uses it.
-    SwitchVariantAndDownload {
-        variant: Variant,
-        engine: String,
-        model: String,
-    },
+    /// Run `voxtype setup calibrate` interactively in the terminal.
+    RunCalibrate,
+    /// Run `voxtype setup migrate` interactively in the terminal.
+    RunMigrate,
+    /// Run `voxtype setup migrate --cleanup-binaries` in the terminal.
+    CleanupLegacyBinaries,
 }
 
 pub struct App {
@@ -61,6 +58,12 @@ pub struct App {
     pub build_cursor: usize,
     /// Row under the cursor on the Basics page.
     pub basics_cursor: usize,
+    /// Row under the cursor on the Health page.
+    pub health_cursor: usize,
+    /// Whether the Health page is showing an apply preview for the focused row.
+    pub health_preview: bool,
+    /// Cached advisor report for the Health page.
+    pub health: Option<crate::advisor::AdvisorReport>,
     /// Hidden testing flag: render as Package install even when running from a
     /// source build, so the Build page can be exercised in dev.
     pub force_package_mode: bool,
@@ -91,9 +94,14 @@ pub struct App {
     pub notice: Option<(FeedbackLevel, String)>,
     /// The configured engine's model when it isn't downloaded.
     pub missing_model: Option<MissingModel>,
-    /// `Some` when the installed build can't run the configured engine
-    /// (#450).
-    pub variant_mismatch: Option<VariantMismatch>,
+    /// Leftover 1.x multi-binary / shim / systemd artifacts (R2).
+    pub legacy_report: LegacyReport,
+    /// 1.x model / quantization migration status (R3).
+    pub upgrade_status: Option<crate::model_upgrade::UpgradeStatus>,
+    /// Cached hardware probe for the Build/Runtime page.
+    pub runtime_probe: Option<crate::recommend::HardwareProbe>,
+    /// Cached Vulkan compatibility facts for the Build/Runtime page.
+    pub vulkan_facts: Option<crate::setup::vulkan_check::VulkanFacts>,
     pub hotkey: Option<HotkeyState>,
     pub audio: Option<AudioState>,
     pub engine: Option<EngineState>,
@@ -176,12 +184,13 @@ macro_rules! for_each_loaded {
 impl App {
     pub fn new(force_package_mode: bool) -> Self {
         let inventory = build_inventory(force_package_mode);
-        let build_cursor = super::build::initial_cursor(&inventory);
-        let variant_mismatch = detect_variant_mismatch(&inventory);
         let mut app = Self {
             inventory,
-            build_cursor,
+            build_cursor: 0,
             basics_cursor: 0,
+            health_cursor: 0,
+            health_preview: false,
+            health: None,
             force_package_mode,
             current_section: Section::Basics,
             sidebar_cursor: 0,
@@ -195,7 +204,10 @@ impl App {
             restart_pending: false,
             notice: None,
             missing_model: detect_missing_model(),
-            variant_mismatch,
+            legacy_report: detect_legacy_report(),
+            upgrade_status: detect_upgrade_status(),
+            runtime_probe: None,
+            vulkan_facts: None,
             hotkey: None,
             audio: None,
             engine: None,
@@ -239,7 +251,8 @@ impl App {
             Section::Osd => &[Section::Osd],
             Section::Waybar => &[Section::Waybar],
             Section::Advanced => &[Section::Advanced],
-            Section::Build => &[],
+            Section::Health => &[Section::Health],
+            Section::Build => &[Section::Build, Section::Health],
         };
         for section in wanted {
             self.load_section(*section);
@@ -248,7 +261,17 @@ impl App {
 
     fn load_section(&mut self, section: Section) {
         match section {
+            Section::Build => {
+                if self.runtime_probe.is_none() || self.vulkan_facts.is_none() {
+                    let (probe, vulkan) = super::build::load_runtime_facts();
+                    self.runtime_probe = Some(probe);
+                    self.vulkan_facts = Some(vulkan);
+                }
+            }
             Section::Hotkey if self.hotkey.is_none() => self.hotkey = HotkeyState::load().ok(),
+            Section::Health if self.health.is_none() => {
+                self.health = Some(super::health::load_report())
+            }
             Section::Audio if self.audio.is_none() => self.audio = AudioState::load().ok(),
             Section::Engine if self.engine.is_none() => self.engine = EngineState::load().ok(),
             Section::Cloud if self.cloud.is_none() => {
@@ -338,7 +361,7 @@ impl App {
             ]
             .iter()
             .any(|s| self.section_dirty(*s)),
-            Section::Build => false,
+            Section::Build | Section::Health => false,
             Section::Engine => self.engine.as_ref().is_some_and(|s| s.dirty_since_load),
             Section::Cloud => self.cloud.as_ref().is_some_and(|s| s.dirty_since_load),
             Section::Hotkey => self.hotkey.as_ref().is_some_and(|s| s.dirty_since_load),
@@ -396,8 +419,9 @@ impl App {
         let Some(saved) = baselines.get(section.label()) else {
             return false;
         };
-        rows.len() == saved.len()
-            && rows
+        let tracked: Vec<&FormRowSpec> = rows.iter().filter(|r| !r.ui_only).collect();
+        tracked.len() == saved.len()
+            && tracked
                 .iter()
                 .all(|r| saved.get(&r.label).is_some_and(|v| *v == r.value))
     }
@@ -406,7 +430,8 @@ impl App {
     pub fn section_rows(&self, section: Section) -> Option<Vec<FormRowSpec>> {
         match section {
             Section::Basics => Some(super::basics::rows(self)),
-            Section::Build => None,
+            Section::Build => Some(super::build::rows(self)),
+            Section::Health => None,
             Section::Engine => self.engine.as_ref().map(engine::rows),
             Section::Cloud => self.cloud.as_ref().map(super::cloud::rows),
             Section::Hotkey => self.hotkey.as_ref().map(hotkey::rows),
@@ -436,7 +461,7 @@ impl App {
             };
             let values: HashMap<String, String> = rows
                 .into_iter()
-                .filter(|r| !r.value.contains(CARET))
+                .filter(|r| !r.value.contains(CARET) && !r.ui_only)
                 .map(|r| (r.label, r.value))
                 .collect();
             self.baselines.borrow_mut().insert(section.label(), values);
@@ -455,7 +480,8 @@ impl App {
         let saved = baselines.get(section.label());
         rows.iter()
             .map(|row| {
-                !row.value.contains(CARET)
+                !row.ui_only
+                    && !row.value.contains(CARET)
                     && saved
                         .and_then(|s| s.get(&row.label))
                         .is_some_and(|before| *before != row.value)
@@ -524,7 +550,8 @@ impl App {
     pub fn refresh_inventory(&mut self) {
         self.inventory = build_inventory(self.force_package_mode);
         self.missing_model = detect_missing_model();
-        self.variant_mismatch = detect_variant_mismatch(&self.inventory);
+        self.legacy_report = detect_legacy_report();
+        self.upgrade_status = detect_upgrade_status();
     }
 
     /// Save every page with unsaved edits. Each save reloads the file,
@@ -555,7 +582,7 @@ impl App {
                 Section::Osd => self.osd.as_mut().map(|s| s.save()),
                 Section::Waybar => self.waybar.as_mut().map(|s| s.save()),
                 Section::Advanced => self.advanced.as_mut().map(|s| s.save()),
-                Section::Basics | Section::Build => None,
+                Section::Basics | Section::Health | Section::Build => None,
             };
             if let Some(action) = action.filter(|a| *a != Action::None) {
                 actions.push(action);
@@ -697,20 +724,6 @@ impl App {
         }
     }
 
-    pub fn record_switch_attempt(&mut self, variant: Variant, result: Result<(), String>) {
-        if result.is_ok() {
-            self.restart_pending = true;
-        }
-        self.notice = Some(match result {
-            Ok(()) => (
-                FeedbackLevel::Ok,
-                format!("Switched to {}", super::build::variant_name(variant)),
-            ),
-            Err(e) => (FeedbackLevel::Err, format!("Build not switched: {}", e)),
-        });
-        self.refresh_inventory();
-    }
-
     pub fn record_download_attempt(&mut self, model: &str, result: Result<(), String>) {
         if result.is_ok() {
             self.restart_pending = true;
@@ -721,6 +734,49 @@ impl App {
                 FeedbackLevel::Err,
                 format!("{} not downloaded: {}", model, e),
             ),
+        });
+        self.refresh_inventory();
+    }
+
+    pub fn record_calibrate_attempt(&mut self, result: Result<(), String>) {
+        if result.is_ok() {
+            self.engine = EngineState::load().ok();
+            self.health = Some(super::health::load_report());
+            self.restart_pending = true;
+        }
+        self.notice = Some(match result {
+            Ok(()) => (FeedbackLevel::Ok, "Voice calibration finished".to_string()),
+            Err(e) => (FeedbackLevel::Err, format!("Calibration failed: {}", e)),
+        });
+        self.refresh_inventory();
+        self.capture_baselines();
+    }
+
+    pub fn record_migrate_attempt(&mut self, result: Result<(), String>) {
+        if result.is_ok() {
+            self.engine = EngineState::load().ok();
+            self.health = Some(super::health::load_report());
+            self.restart_pending = true;
+        }
+        self.notice = Some(match result {
+            Ok(()) => (FeedbackLevel::Ok, "Model migration finished".to_string()),
+            Err(e) => (FeedbackLevel::Err, format!("Migration failed: {}", e)),
+        });
+        self.refresh_inventory();
+        self.capture_baselines();
+    }
+
+    pub fn record_legacy_cleanup_attempt(&mut self, result: Result<(), String>) {
+        if result.is_ok() {
+            self.health = Some(super::health::load_report());
+            self.restart_pending = true;
+        }
+        self.notice = Some(match result {
+            Ok(()) => (
+                FeedbackLevel::Ok,
+                "Legacy 1.x artifact cleanup finished".to_string(),
+            ),
+            Err(e) => (FeedbackLevel::Err, format!("Cleanup failed: {}", e)),
         });
         self.refresh_inventory();
     }
@@ -921,13 +977,32 @@ pub fn decide_apply(
     }
 }
 
-/// Compute the engine-vs-installed-build mismatch (see #450). `None` when
-/// the config can't be read: the TUI must still open to fix it.
-fn detect_variant_mismatch(inventory: &Inventory) -> Option<VariantMismatch> {
+/// Detect leftover 1.x multi-binary / shim / systemd artifacts (R2).
+/// Skipped in unit tests so host files don't leak into test fixtures.
+fn detect_legacy_report() -> LegacyReport {
+    if cfg!(test) {
+        LegacyReport::default()
+    } else {
+        legacy_cleanup::inspect(&SystemPaths::live())
+    }
+}
+
+/// Detect 1.x non-GGUF models and deprecated quantizations (R3).
+fn detect_upgrade_status() -> Option<crate::model_upgrade::UpgradeStatus> {
     let cfg = load_edited_config()?;
-    let mut inventory = inventory.clone();
-    inventory.compiled_features = runnable_features(&inventory);
-    variant_check::detect_mismatch(&cfg, &inventory)
+    if cfg!(test) {
+        let empty = Path::new("/nonexistent/voxtype-test-models");
+        let status = crate::model_upgrade::status_for_config_in(
+            &cfg,
+            empty,
+            &crate::model_upgrade::UpgradeState::default(),
+            || "pin voxtype 1.4.x".to_string(),
+        );
+        status.has_anything().then_some(status)
+    } else {
+        let status = crate::model_upgrade::status_for_config(&cfg);
+        status.has_anything().then_some(status)
+    }
 }
 
 /// The engines the voxtype on PATH was built with, when that isn't this
@@ -1029,41 +1104,14 @@ fn detect_missing_model() -> Option<MissingModel> {
                 .map(|c| c.model.clone())
                 .unwrap_or_default(),
         ),
-        config::TranscriptionEngine::Moonshine => (
-            "moonshine",
-            cfg.moonshine
-                .as_ref()
-                .map(|c| c.model.clone())
-                .unwrap_or_default(),
-        ),
-        config::TranscriptionEngine::SenseVoice => (
-            "sensevoice",
-            cfg.sensevoice
-                .as_ref()
-                .map(|c| c.model.clone())
-                .unwrap_or_default(),
-        ),
-        config::TranscriptionEngine::Paraformer => (
-            "paraformer",
-            cfg.paraformer
-                .as_ref()
-                .map(|c| c.model.clone())
-                .unwrap_or_default(),
-        ),
-        config::TranscriptionEngine::Dolphin => (
-            "dolphin",
-            cfg.dolphin
-                .as_ref()
-                .map(|c| c.model.clone())
-                .unwrap_or_default(),
-        ),
-        config::TranscriptionEngine::Omnilingual => (
-            "omnilingual",
-            cfg.omnilingual
-                .as_ref()
-                .map(|c| c.model.clone())
-                .unwrap_or_default(),
-        ),
+        // Retired 1.x ONNX engines and OpenVINO surface via `upgrade_status`
+        // (Row::MigrateModels) rather than legacy `setup --download`.
+        config::TranscriptionEngine::Moonshine
+        | config::TranscriptionEngine::SenseVoice
+        | config::TranscriptionEngine::Paraformer
+        | config::TranscriptionEngine::Dolphin
+        | config::TranscriptionEngine::Omnilingual
+        | config::TranscriptionEngine::OpenVino => return None,
         // Cohere's model layout differs between releases; skip the disk
         // probe rather than warn about a model that is there.
         config::TranscriptionEngine::Cohere => return None,
@@ -1077,9 +1125,6 @@ fn detect_missing_model() -> Option<MissingModel> {
         | config::TranscriptionEngine::AssemblyAi
         | config::TranscriptionEngine::ElevenLabs
         | config::TranscriptionEngine::VoxtypeCloud => return None,
-        // OpenVINO models are stored as multi-file IR directories; skip the
-        // generic probe here until the TUI grows engine-specific validation.
-        config::TranscriptionEngine::OpenVino => return None,
     };
 
     // A remote Whisper has no local model to download.
@@ -1087,6 +1132,9 @@ fn detect_missing_model() -> Option<MissingModel> {
         return None;
     }
     if model.is_empty() {
+        return None;
+    }
+    if crate::model_upgrade::is_legacy_model(engine_name, &model) {
         return None;
     }
 

@@ -11,6 +11,7 @@ Item {
   Plugin.Panel { id: panel; manifest: ({__sourceDir: __PLUGIN__}) }
 
   readonly property string target: __TARGET__
+  readonly property string targetFamily: __FAMILY__
   readonly property string ultra: __MODEL__
 
   TestCase {
@@ -26,7 +27,7 @@ Item {
       running: !tc.started
       repeat: true
       onTriggered: {
-        if (!panel.opened || panel.engine !== __START__ || panel.activeSection !== "Engine") return
+        if (!panel.opened || panel.engine !== __START__ || panel.activeSection !== "Local") return
         if (!panel.engines[host.target]) return
         tc.started = true
         try {
@@ -73,9 +74,9 @@ Item {
     }
 
     function drive() {
-      // The engine dropdown only browses another engine's catalog.
-      panel.formTest.engineChangeRequested(host.target)
-      waitFor(function() { return panel.catalogEngine === host.target }, "browsing " + host.target)
+      // The model family filter narrows the unified VoxASR catalog without changing config.
+      panel.formTest.familyChangeRequested(host.targetFamily)
+      waitFor(function() { return panel.effectiveFamily === host.targetFamily }, "filtering family " + host.targetFamily)
       var use = null
       waitFor(function() {
         use = find(panel.renderTest, "useModel:" + host.ultra)

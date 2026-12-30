@@ -1,20 +1,14 @@
 //! Speech-to-text transcription module
 //!
 //! Provides transcription via:
-//! - Local whisper.cpp inference (whisper-rs crate)
+//! - Native Whisper and GGUF inference in-process via `voxasr` (CPU + Vulkan)
 //! - Remote OpenAI-compatible Whisper API (whisper.cpp server, OpenAI, etc.)
-//! - CLI subprocess using whisper-cli (fallback for glibc 2.42+ compatibility)
+//! - CLI subprocess using whisper-cli
 //! - Subprocess isolation for GPU memory release
 //! - ElevenLabs Scribe cloud transcription, batch or realtime streaming
-//! - Optionally NVIDIA Parakeet via ONNX Runtime (when `parakeet` feature is enabled)
-//!   or transcribe.cpp GGUF in voxtype-gguf-worker (when `parakeet-gguf` is enabled)
-//! - Optionally Moonshine via ONNX Runtime (when `moonshine` feature is enabled)
-//! - Optionally SenseVoice via ONNX Runtime (when `sensevoice` feature is enabled)
-//! - Optionally Paraformer via ONNX Runtime (when `paraformer` feature is enabled)
-//! - Optionally Dolphin via ONNX Runtime (when `dolphin` feature is enabled)
-//! - Optionally Omnilingual via ONNX Runtime (when `omnilingual` feature is enabled)
+//! - Parakeet, Cohere, and curated ASR families via native GGUF (`voxasr`)
 //! - Optionally OpenVINO Whisper for Intel NPU/CPU/GPU (when `openvino-whisper` feature is enabled)
-//! - Deepgram cloud transcription, streamed over WebSocket or sent whole over HTTPS (available in every binary)
+//! - Deepgram, Soniox, xAI, AssemblyAI, and Voxtype Cloud transcription (available in every binary)
 
 pub mod audio;
 pub mod bridge;
@@ -25,8 +19,6 @@ pub mod lines;
 mod metadata;
 pub use metadata::RuntimeMetadata;
 pub mod assemblyai;
-#[cfg(feature = "parakeet")]
-pub mod parakeet_streaming;
 pub mod remote;
 pub mod remote_fallback;
 pub mod sliding_window;
@@ -44,77 +36,12 @@ pub mod xai;
 pub use sliding_window::{SlidingWindowConfig, SlidingWindowStreamingTranscriber};
 pub use streaming::{SegmentId, StreamHandle, StreamingEvent, StreamingTranscriber};
 
-/// Shared log-mel filterbank feature extraction for ONNX-based ASR engines
-#[cfg(any(
-    feature = "sensevoice",
-    feature = "paraformer",
-    feature = "dolphin",
-    feature = "omnilingual",
-    feature = "cohere",
-))]
-pub mod fbank;
-
-/// Shared GPU execution-provider registration for ONNX-based engines.
-#[cfg(feature = "onnx-common")]
-pub mod onnx_ep;
-
-/// Shared CTC greedy decoder for CTC-based ASR engines
-#[cfg(any(
-    feature = "sensevoice",
-    feature = "paraformer",
-    feature = "dolphin",
-    feature = "omnilingual",
-    feature = "cohere",
-))]
-pub mod ctc;
-
-#[cfg(feature = "parakeet")]
-pub mod parakeet;
-
-#[cfg(feature = "moonshine")]
-pub mod moonshine;
-
-#[cfg(feature = "sensevoice")]
-pub mod sensevoice;
-
-#[cfg(feature = "paraformer")]
-pub mod paraformer;
-
-#[cfg(feature = "dolphin")]
-pub mod dolphin;
-
-#[cfg(feature = "omnilingual")]
-pub mod omnilingual;
-
-/// Cohere Transcribe backend (ONNX-based encoder-decoder ASR).
-#[cfg(feature = "cohere")]
-pub mod cohere;
-
-/// Drives voxtype-gguf-worker, which runs the transcribe.cpp GGUF engines out of
-/// process. voxtype never links transcribe.cpp: its ggml collides with
-/// whisper-rs's.
-#[cfg(any(feature = "cohere-gguf", feature = "parakeet-gguf", feature = "gguf"))]
-pub mod gguf_subprocess;
 pub mod guarded;
 
-/// voxtype's own inference engine, in process (Parakeet GGUF today).
-#[cfg(feature = "native-engine")]
+/// voxtype's own inference engine, in process (CPU + Vulkan via voxasr).
 pub mod native;
 
-#[cfg(any(
-    feature = "cohere",
-    feature = "cohere-gguf",
-    feature = "parakeet-gguf",
-    feature = "gguf"
-))]
-// Without the ONNX engine, voxtype only validates the settings; the chunker
-// itself runs in voxtype-gguf-worker, which compiles this same file.
-#[cfg_attr(not(feature = "cohere"), allow(dead_code))]
 mod cohere_chunking;
-
-/// Cohere-specific log-mel feature extractor (NeMo conventions, 128 mels).
-#[cfg(feature = "cohere")]
-pub mod cohere_fbank;
 
 #[cfg(feature = "openvino-whisper")]
 pub mod openvino_whisper;
@@ -287,7 +214,7 @@ pub trait Transcriber: Send + Sync {
     }
 }
 
-/// Append profile vocabulary to an explicitly configured Whisper prompt.
+/// Append the recording's vocabulary to an explicitly configured Whisper prompt.
 /// The configured prompt always remains first and unchanged.
 pub(crate) fn prompt_with_vocabulary(configured: Option<&str>, terms: &[String]) -> Option<String> {
     let configured = configured.filter(|prompt| !prompt.trim().is_empty());
@@ -347,8 +274,18 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
     crate::model_selection::validate_config_backend(config).map_err(TranscribeError::InitFailed)?;
     match config.engine {
         TranscriptionEngine::Whisper => {
-            let transcriber =
-                create_transcriber_with_inference(&config.whisper, None, Some(&config.inference))?;
+            let transcriber: Box<dyn Transcriber> = if config.whisper.effective_mode()
+                == WhisperMode::Remote
+                && config.cloud_fallback_enabled()
+            {
+                Box::new(remote_fallback::RemoteFallbackTranscriber::with_local_config(
+                    &config.whisper,
+                    config.local_fallback_config(),
+                    config.dictation.fallback_on_empty,
+                )?)
+            } else {
+                create_transcriber_with_inference(&config.whisper, None, Some(&config.inference))?
+            };
             if config.streaming_enabled() {
                 Ok(Box::new(SlidingWindowStreamingTranscriber::new(
                     Arc::from(transcriber),
@@ -372,84 +309,63 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
                 )
             })?;
             if is_gguf_model(&parakeet_config.model) {
-                #[cfg(feature = "native-engine")]
-                if crate::config::EngineRuntime::effective(parakeet_config.runtime)
-                    == crate::config::EngineRuntime::Native
-                {
-                    return Ok(Box::new(native::NativeTranscriber::parakeet(
-                        parakeet_config,
-                        &config.inference,
-                    )?));
-                }
-                #[cfg(feature = "parakeet-gguf")]
-                {
-                    return Ok(Box::new(
-                        gguf_subprocess::GgufSubprocessTranscriber::parakeet(parakeet_config)?,
-                    ));
-                }
-                #[cfg(not(feature = "parakeet-gguf"))]
-                {
-                    return Err(TranscribeError::InitFailed(
-                        "Parakeet GGUF requires --features parakeet-gguf (or gpu-vulkan)"
-                            .to_string(),
-                    ));
-                }
+                return Ok(Box::new(native::NativeTranscriber::parakeet(
+                    parakeet_config,
+                    &config.inference,
+                )?));
             }
-            #[cfg(feature = "parakeet")]
-            {
-                if parakeet_config.streaming {
-                    Ok(Box::new(
-                        parakeet_streaming::ParakeetStreamingTranscriber::new(parakeet_config)?,
-                    ))
-                } else {
-                    Ok(Box::new(parakeet::ParakeetTranscriber::new(
-                        parakeet_config,
-                    )?))
-                }
-            }
-            #[cfg(not(feature = "parakeet"))]
-            {
-                Err(TranscribeError::InitFailed(
-                    "Parakeet engine requested but voxtype was not compiled with --features parakeet"
-                        .to_string(),
-                ))
-            }
+            Err(TranscribeError::InitFailed(
+                "Parakeet ONNX models were removed in 2.0; switch to a Parakeet GGUF model (e.g. parakeet-ultra-Q8_0.gguf)"
+                    .to_string(),
+            ))
         }
-        #[cfg(feature = "moonshine")]
         TranscriptionEngine::Moonshine => {
-            let moonshine_config = config.moonshine.as_ref().ok_or_else(|| {
+            let cfg = config.moonshine.as_ref().ok_or_else(|| {
                 TranscribeError::InitFailed(
                     "Moonshine engine selected but [moonshine] config section is missing"
                         .to_string(),
                 )
             })?;
-            Ok(Box::new(moonshine::MoonshineTranscriber::new(
-                moonshine_config,
-            )?))
+            if is_gguf_model(&cfg.model) {
+                let gguf_cfg = crate::config::GgufConfig {
+                    model: cfg.model.clone(),
+                    threads: cfg.threads,
+                    ..Default::default()
+                };
+                return Ok(Box::new(native::NativeTranscriber::gguf(
+                    &gguf_cfg,
+                    &config.inference,
+                )?));
+            }
+            Err(TranscribeError::InitFailed(
+                "Moonshine ONNX models were removed in 2.0; switch to a Moonshine GGUF model"
+                    .to_string(),
+            ))
         }
-        #[cfg(not(feature = "moonshine"))]
-        TranscriptionEngine::Moonshine => Err(TranscribeError::InitFailed(
-            "Moonshine engine requested but voxtype was not compiled with --features moonshine"
-                .to_string(),
-        )),
-        #[cfg(feature = "sensevoice")]
         TranscriptionEngine::SenseVoice => {
-            let sensevoice_config = config.sensevoice.as_ref().ok_or_else(|| {
+            let cfg = config.sensevoice.as_ref().ok_or_else(|| {
                 TranscribeError::InitFailed(
                     "SenseVoice engine selected but [sensevoice] config section is missing"
                         .to_string(),
                 )
             })?;
-            Ok(Box::new(sensevoice::SenseVoiceTranscriber::new(
-                sensevoice_config,
-            )?))
+            if is_gguf_model(&cfg.model) {
+                let gguf_cfg = crate::config::GgufConfig {
+                    model: cfg.model.clone(),
+                    language: cfg.language.clone(),
+                    threads: cfg.threads,
+                    ..Default::default()
+                };
+                return Ok(Box::new(native::NativeTranscriber::gguf(
+                    &gguf_cfg,
+                    &config.inference,
+                )?));
+            }
+            Err(TranscribeError::InitFailed(
+                "SenseVoice ONNX models were removed in 2.0; switch to a SenseVoice GGUF model"
+                    .to_string(),
+            ))
         }
-        #[cfg(not(feature = "sensevoice"))]
-        TranscriptionEngine::SenseVoice => Err(TranscribeError::InitFailed(
-            "SenseVoice engine requested but voxtype was not compiled with --features sensevoice"
-                .to_string(),
-        )),
-        #[cfg(feature = "paraformer")]
         TranscriptionEngine::Paraformer => {
             let cfg = config.paraformer.as_ref().ok_or_else(|| {
                 TranscribeError::InitFailed(
@@ -457,28 +373,44 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
                         .to_string(),
                 )
             })?;
-            Ok(Box::new(paraformer::ParaformerTranscriber::new(cfg)?))
+            if is_gguf_model(&cfg.model) {
+                let gguf_cfg = crate::config::GgufConfig {
+                    model: cfg.model.clone(),
+                    threads: cfg.threads,
+                    ..Default::default()
+                };
+                return Ok(Box::new(native::NativeTranscriber::gguf(
+                    &gguf_cfg,
+                    &config.inference,
+                )?));
+            }
+            Err(TranscribeError::InitFailed(
+                "Paraformer ONNX models were removed in 2.0; switch to a Paraformer GGUF model"
+                    .to_string(),
+            ))
         }
-        #[cfg(not(feature = "paraformer"))]
-        TranscriptionEngine::Paraformer => Err(TranscribeError::InitFailed(
-            "Paraformer engine requested but voxtype was not compiled with --features paraformer"
-                .to_string(),
-        )),
-        #[cfg(feature = "dolphin")]
         TranscriptionEngine::Dolphin => {
             let cfg = config.dolphin.as_ref().ok_or_else(|| {
                 TranscribeError::InitFailed(
                     "Dolphin engine selected but [dolphin] config section is missing".to_string(),
                 )
             })?;
-            Ok(Box::new(dolphin::DolphinTranscriber::new(cfg)?))
+            if is_gguf_model(&cfg.model) {
+                let gguf_cfg = crate::config::GgufConfig {
+                    model: cfg.model.clone(),
+                    threads: cfg.threads,
+                    ..Default::default()
+                };
+                return Ok(Box::new(native::NativeTranscriber::gguf(
+                    &gguf_cfg,
+                    &config.inference,
+                )?));
+            }
+            Err(TranscribeError::InitFailed(
+                "Dolphin ONNX models were removed in 2.0; switch to a Dolphin GGUF model"
+                    .to_string(),
+            ))
         }
-        #[cfg(not(feature = "dolphin"))]
-        TranscriptionEngine::Dolphin => Err(TranscribeError::InitFailed(
-            "Dolphin engine requested but voxtype was not compiled with --features dolphin"
-                .to_string(),
-        )),
-        #[cfg(feature = "omnilingual")]
         TranscriptionEngine::Omnilingual => {
             let cfg = config.omnilingual.as_ref().ok_or_else(|| {
                 TranscribeError::InitFailed(
@@ -486,13 +418,22 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
                         .to_string(),
                 )
             })?;
-            Ok(Box::new(omnilingual::OmnilingualTranscriber::new(cfg)?))
+            if is_gguf_model(&cfg.model) {
+                let gguf_cfg = crate::config::GgufConfig {
+                    model: cfg.model.clone(),
+                    threads: cfg.threads,
+                    ..Default::default()
+                };
+                return Ok(Box::new(native::NativeTranscriber::gguf(
+                    &gguf_cfg,
+                    &config.inference,
+                )?));
+            }
+            Err(TranscribeError::InitFailed(
+                "Omnilingual ONNX models were removed in 2.0; switch to an Omnilingual GGUF model"
+                    .to_string(),
+            ))
         }
-        #[cfg(not(feature = "omnilingual"))]
-        TranscriptionEngine::Omnilingual => Err(TranscribeError::InitFailed(
-            "Omnilingual engine requested but voxtype was not compiled with --features omnilingual"
-                .to_string(),
-        )),
         TranscriptionEngine::Cohere => {
             let cfg = config.cohere.as_ref().ok_or_else(|| {
                 TranscribeError::InitFailed(
@@ -500,24 +441,14 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
                 )
             })?;
             if is_gguf_model(&cfg.model) {
-                #[cfg(feature = "native-engine")]
-                if crate::config::EngineRuntime::effective(cfg.runtime)
-                    == crate::config::EngineRuntime::Native
-                {
-                    return Ok(Box::new(native::NativeTranscriber::cohere(
-                        cfg,
-                        &config.inference,
-                    )?));
-                }
-                #[cfg(feature = "cohere-gguf")]
-                { return Ok(Box::new(gguf_subprocess::GgufSubprocessTranscriber::cohere(cfg)?)); }
-                #[cfg(not(feature = "cohere-gguf"))]
-                { return Err(TranscribeError::InitFailed("Cohere GGUF requires --features cohere-gguf".to_string())); }
+                return Ok(Box::new(native::NativeTranscriber::cohere(
+                    cfg,
+                    &config.inference,
+                )?));
             }
-            #[cfg(feature = "cohere")]
-            { Ok(Box::new(cohere::CohereTranscriber::new(cfg)?)) }
-            #[cfg(not(feature = "cohere"))]
-            { Err(TranscribeError::InitFailed("Cohere ONNX requires --features cohere".to_string())) }
+            Err(TranscribeError::InitFailed(
+                "Cohere ONNX models were removed in 2.0; switch to a Cohere GGUF model".to_string(),
+            ))
         }
         TranscriptionEngine::Gguf => {
             let cfg = config.gguf.as_ref().ok_or_else(|| {
@@ -525,31 +456,10 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
                     "GGUF engine selected but [gguf] config section is missing".to_string(),
                 )
             })?;
-            // voxtype's own engine, for the architectures it has; any other
-            // file keeps going to the GGUF worker.
-            #[cfg(feature = "native-engine")]
-            if crate::config::EngineRuntime::effective(cfg.runtime)
-                == crate::config::EngineRuntime::Native
-                && native::transcribes(&cfg.model)
-            {
-                return Ok(Box::new(native::NativeTranscriber::gguf(
-                    cfg,
-                    &config.inference,
-                )?));
-            }
-            #[cfg(feature = "gguf")]
-            {
-                Ok(Box::new(
-                    gguf_subprocess::GgufSubprocessTranscriber::generic(cfg)?,
-                ))
-            }
-            #[cfg(not(feature = "gguf"))]
-            {
-                let _ = cfg;
-                Err(TranscribeError::InitFailed(
-                    "GGUF engine requires --features gguf (or gpu-vulkan)".to_string(),
-                ))
-            }
+            Ok(Box::new(native::NativeTranscriber::gguf(
+                cfg,
+                &config.inference,
+            )?))
         }
         TranscriptionEngine::Soniox => {
             let cfg = config.soniox.as_ref().ok_or_else(|| {
@@ -557,15 +467,15 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
                     "Soniox engine selected but [soniox] config section is missing".to_string(),
                 )
             })?;
-            Ok(Box::new(soniox::SonioxTranscriber::new(cfg.clone())?))
+            wrap_cloud_fallback(config, Box::new(soniox::SonioxTranscriber::new(cfg.clone())?))
         }
         TranscriptionEngine::Xai => {
             let cfg = config.xai.clone().unwrap_or_default();
-            Ok(Box::new(xai::XaiTranscriber::new(&cfg)?))
+            wrap_cloud_fallback(config, Box::new(xai::XaiTranscriber::new(&cfg)?))
         }
         TranscriptionEngine::AssemblyAi => {
             let cfg = config.assemblyai.clone().unwrap_or_default();
-            Ok(Box::new(assemblyai::AssemblyAiTranscriber::new(&cfg)?))
+            wrap_cloud_fallback(config, Box::new(assemblyai::AssemblyAiTranscriber::new(&cfg)?))
         }
         #[cfg(feature = "openvino-whisper")]
         TranscriptionEngine::OpenVino => {
@@ -588,22 +498,44 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
         )),
         // Every [elevenlabs] field has a default and the key can come from
         // the environment, so a missing table means the defaults.
-        TranscriptionEngine::ElevenLabs => Ok(Box::new(elevenlabs::ElevenLabsTranscriber::new(
-            &config.elevenlabs.clone().unwrap_or_default(),
-        )?)),
+        TranscriptionEngine::ElevenLabs => wrap_cloud_fallback(
+            config,
+            Box::new(elevenlabs::ElevenLabsTranscriber::new(
+                &config.elevenlabs.clone().unwrap_or_default(),
+            )?),
+        ),
         // Every [deepgram] field has a default and the key can come from
         // the environment, so a missing table means the defaults.
-        TranscriptionEngine::Deepgram => Ok(Box::new(deepgram::DeepgramTranscriber::new(
-            config.deepgram.clone().unwrap_or_default(),
-        )?)),
-        TranscriptionEngine::VoxtypeCloud => Ok(Box::new(
-            voxtype_cloud::VoxtypeCloudTranscriber::new(
+        TranscriptionEngine::Deepgram => wrap_cloud_fallback(
+            config,
+            Box::new(deepgram::DeepgramTranscriber::new(
+                config.deepgram.clone().unwrap_or_default(),
+            )?),
+        ),
+        TranscriptionEngine::VoxtypeCloud => wrap_cloud_fallback(
+            config,
+            Box::new(voxtype_cloud::VoxtypeCloudTranscriber::new(
                 config
                     .voxtype_cloud
                     .as_ref()
                     .unwrap_or_else(|| crate::config::VoxtypeCloudConfig::defaults()),
-            )?,
-        )),
+            )?),
+        ),
+    }
+}
+
+fn wrap_cloud_fallback(
+    config: &Config,
+    cloud: Box<dyn Transcriber>,
+) -> Result<Box<dyn Transcriber>, TranscribeError> {
+    if config.cloud_fallback_enabled() {
+        Ok(Box::new(remote_fallback::CloudFallbackTranscriber::new(
+            cloud,
+            config.local_fallback_config(),
+            config.dictation.fallback_on_empty,
+        )))
+    } else {
+        Ok(cloud)
     }
 }
 
@@ -713,59 +645,35 @@ pub fn check_whisper_gpu_at_startup(config: &Config) -> Result<(), TranscribeErr
         return Ok(());
     }
     // The first device listing is the one the backend keeps (#611).
-    if cfg!(any(feature = "gpu-vulkan", feature = "native-engine")) {
-        gpu::wait_for_render_node(Duration::from_secs(whisper.gpu_wait_secs));
-    }
-    #[cfg(feature = "native-engine")]
-    if crate::config::EngineRuntime::effective(whisper.runtime)
-        == crate::config::EngineRuntime::Native
-        && native::NativeWhisper::unsupported(whisper).is_none()
-    {
-        return native::NativeWhisper::check_gpu(whisper, &config.inference);
-    }
-    whisper::WhisperTranscriber::check_gpu(whisper)
+    gpu::wait_for_render_node(Duration::from_secs(whisper.gpu_wait_secs));
+    native::NativeWhisper::check_gpu(whisper, &config.inference)
 }
 
-/// Local Whisper: the native engine (`voxasr`, unless `runtime = "legacy"` or
-/// `VOXTYPE_RUNTIME=native`) when it honours every setting in `config`,
-/// else whisper.cpp through whisper-rs. `inference` gives the native
-/// engine its device and GPU policy (defaults when `None`).
+/// A local Whisper engine running natively in `voxasr`.
 pub(crate) fn local_whisper(
     config: &WhisperConfig,
     inference: Option<&crate::config::InferenceConfig>,
 ) -> Result<Box<dyn Transcriber>, TranscribeError> {
-    #[cfg(feature = "native-engine")]
-    if crate::config::EngineRuntime::effective(config.runtime)
-        == crate::config::EngineRuntime::Native
-    {
-        let defaults = crate::config::InferenceConfig::default();
-        let inference = inference.unwrap_or(&defaults);
-        let decided = match native::NativeWhisper::unsupported(config) {
-            Some(why) => Err(why),
-            None => {
-                let runtime = native::NativeWhisper::runtime(native::NativeWhisper::threads(
-                    config, inference,
-                ))?;
-                // Listing the devices for gpu_device (or VOXTYPE_VULKAN_DEVICE)
-                // and loading share one Vulkan instance.
-                let lists = config.gpu_device.is_some()
-                    || crate::setup::gpu::get_selected_gpu_vendor().is_some();
-                let _hold = lists.then(|| runtime.hold_instance());
-                native::NativeWhisper::device(config, inference, &runtime)
-                    .map(|choice| native::NativeWhisper::new(config, inference, choice))
-            }
-        };
-        match decided {
-            Ok(transcriber) => {
-                tracing::info!("Using the native engine for Whisper");
-                return Ok(Box::new(transcriber?));
-            }
-            Err(why) => tracing::info!("Whisper stays on whisper.cpp: {why}"),
-        }
+    let defaults = crate::config::InferenceConfig::default();
+    let inference = inference.unwrap_or(&defaults);
+    if let Some(why) = native::NativeWhisper::unsupported(config) {
+        return Err(TranscribeError::ConfigError(format!(
+            "Whisper model/setting is not supported by voxasr: {why}"
+        )));
     }
-    #[cfg(not(feature = "native-engine"))]
-    let _ = inference;
-    Ok(Box::new(whisper::WhisperTranscriber::new(config)?))
+    let runtime =
+        native::NativeWhisper::runtime(native::NativeWhisper::threads(config, inference))?;
+    // Listing the devices for gpu_device (or VOXTYPE_VULKAN_DEVICE)
+    // and loading share one Vulkan instance.
+    let lists =
+        config.gpu_device.is_some() || crate::setup::gpu::get_selected_gpu_vendor().is_some();
+    let _hold = lists.then(|| runtime.hold_instance());
+    let choice = native::NativeWhisper::device(config, inference, &runtime)
+        .map_err(TranscribeError::InitFailed)?;
+    tracing::info!("Using the native voxasr engine for Whisper");
+    Ok(Box::new(native::NativeWhisper::new(
+        config, inference, choice,
+    )?))
 }
 
 fn create_transcriber_with_inference(
@@ -782,19 +690,13 @@ fn create_transcriber_with_inference(
         );
     }
 
-    // Before anything touches ggml. Backends are registered once per process
-    // at first model load, so if the graphics driver has not finished binding
-    // its render node yet we are pinned to CPU for the life of the daemon —
-    // and on a login-started service that is the common case, not the rare
-    // one (#611). Costs nothing when the node is already there.
-    if cfg!(feature = "gpu-vulkan") && matches!(config.effective_mode(), WhisperMode::Local) {
+    if matches!(config.effective_mode(), WhisperMode::Local) {
         let waited = gpu::wait_for_render_node(Duration::from_secs(config.gpu_wait_secs));
         if !waited {
             tracing::warn!(
-                "No GPU render node found under /dev/dri after waiting {}s. This \
-                 build has Vulkan support, so transcription will fall back to CPU \
-                 and stay there until the daemon restarts. If your GPU works but \
-                 appears late in boot, raise [whisper] gpu_wait_secs.",
+                "No GPU render node found under /dev/dri after waiting {}s. \
+                 Transcription will fall back to CPU until a GPU is available. \
+                 If your GPU works but appears late in boot, raise [whisper] gpu_wait_secs.",
                 config.gpu_wait_secs
             );
         }
@@ -820,6 +722,7 @@ fn create_transcriber_with_inference(
             Ok(Box::new(remote_fallback::RemoteFallbackTranscriber::new(
                 config,
                 config_path,
+                inference,
             )?))
         }
         WhisperMode::Remote => {
@@ -894,29 +797,22 @@ mod tests {
         }
     }
 
-    /// A `.gguf` Parakeet model goes to transcribe.cpp, which reports the
-    /// missing file by path, or says which feature the build lacks.
+    /// A `.gguf` Parakeet model goes to the native voxasr engine, which reports
+    /// the missing file by path.
     #[test]
-    fn parakeet_gguf_models_dispatch_to_transcribe_cpp() {
+    fn parakeet_gguf_models_dispatch_to_native_engine() {
         let err = init_error(&parakeet_config("/nonexistent/voxtype/parakeet.gguf"));
-        if cfg!(feature = "parakeet-gguf") {
-            assert!(err.contains("/nonexistent/voxtype/parakeet.gguf"), "{err}");
-            assert!(!err.contains("Parakeet model '"), "{err}");
-        } else {
-            assert!(err.contains("parakeet-gguf"), "{err}");
-        }
+        assert!(err.contains("/nonexistent/voxtype/parakeet.gguf"), "{err}");
+        assert!(!err.contains("Parakeet model '"), "{err}");
     }
 
-    /// Anything else stays on the ONNX path, exactly as before GGUF support.
+    /// Legacy ONNX Parakeet models are rejected in 2.0 with a migration hint.
     #[test]
-    fn parakeet_onnx_models_dispatch_to_onnx_runtime() {
+    fn parakeet_onnx_models_are_rejected_in_v2() {
         let err = init_error(&parakeet_config("/nonexistent/voxtype/parakeet-tdt"));
-        if cfg!(feature = "parakeet") {
-            assert!(err.contains("Parakeet model '"), "{err}");
-        } else {
-            assert!(err.contains("--features parakeet"), "{err}");
-            assert!(!err.contains("parakeet-gguf"), "{err}");
-        }
+        assert!(err.contains("removed in voxtype 2.0"), "{err}");
+        assert!(err.contains("voxtype setup migrate"), "{err}");
+        assert!(!err.contains("--features parakeet"), "{err}");
     }
 
     #[test]
@@ -952,20 +848,151 @@ mod tests {
             };
             let err = init_error(&config);
             if gguf {
-                if cfg!(feature = "cohere-gguf") {
-                    assert!(err.contains(model), "{err}");
-                    assert!(!err.contains("--features cohere"), "{err}");
-                } else {
-                    assert!(err.contains("cohere-gguf"), "{err}");
-                }
+                assert!(err.contains(model), "{err}");
+                assert!(!err.contains("--features cohere"), "{err}");
             } else {
-                assert!(!err.contains("cohere-gguf"), "{err}");
-                if cfg!(feature = "cohere") {
-                    assert!(err.contains(model), "{err}");
-                } else {
-                    assert!(err.contains("--features cohere"), "{err}");
-                }
+                assert!(err.contains("removed in voxtype 2.0"), "{err}");
+                assert!(err.contains("voxtype setup migrate"), "{err}");
+                assert!(!err.contains("--features cohere"), "{err}");
             }
+        }
+    }
+
+    #[test]
+    fn new_v2_native_engines_route_gguf_and_reject_legacy_onnx() {
+        let cases: Vec<(TranscriptionEngine, &str, Config, Config)> = vec![
+            (
+                TranscriptionEngine::Moonshine,
+                "Moonshine",
+                Config {
+                    engine: TranscriptionEngine::Moonshine,
+                    moonshine: Some(crate::config::MoonshineConfig {
+                        model: "/nonexistent/voxtype/moonshine.gguf".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+                Config {
+                    engine: TranscriptionEngine::Moonshine,
+                    moonshine: Some(crate::config::MoonshineConfig {
+                        model: "moonshine-base".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+            ),
+            (
+                TranscriptionEngine::SenseVoice,
+                "SenseVoice",
+                Config {
+                    engine: TranscriptionEngine::SenseVoice,
+                    sensevoice: Some(crate::config::SenseVoiceConfig {
+                        model: "/nonexistent/voxtype/sensevoice.gguf".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+                Config {
+                    engine: TranscriptionEngine::SenseVoice,
+                    sensevoice: Some(crate::config::SenseVoiceConfig {
+                        model: "sensevoice-small".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+            ),
+            (
+                TranscriptionEngine::Paraformer,
+                "Paraformer",
+                Config {
+                    engine: TranscriptionEngine::Paraformer,
+                    paraformer: Some(crate::config::ParaformerConfig {
+                        model: "/nonexistent/voxtype/paraformer.gguf".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+                Config {
+                    engine: TranscriptionEngine::Paraformer,
+                    paraformer: Some(crate::config::ParaformerConfig {
+                        model: "paraformer-zh".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+            ),
+            (
+                TranscriptionEngine::Dolphin,
+                "Dolphin",
+                Config {
+                    engine: TranscriptionEngine::Dolphin,
+                    dolphin: Some(crate::config::DolphinConfig {
+                        model: "/nonexistent/voxtype/dolphin.gguf".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+                Config {
+                    engine: TranscriptionEngine::Dolphin,
+                    dolphin: Some(crate::config::DolphinConfig {
+                        model: "dolphin-base".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+            ),
+            (
+                TranscriptionEngine::Omnilingual,
+                "Omnilingual",
+                Config {
+                    engine: TranscriptionEngine::Omnilingual,
+                    omnilingual: Some(crate::config::OmnilingualConfig {
+                        model: "/nonexistent/voxtype/omnilingual.gguf".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+                Config {
+                    engine: TranscriptionEngine::Omnilingual,
+                    omnilingual: Some(crate::config::OmnilingualConfig {
+                        model: "omnilingual-300m".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+            ),
+        ];
+
+        for (engine, label, gguf_cfg, onnx_cfg) in cases {
+            let gguf_err = init_error(&gguf_cfg);
+            assert!(
+                gguf_err.contains(".gguf"),
+                "{engine:?} GGUF should dispatch to native engine and report path, got: {gguf_err}"
+            );
+            assert!(
+                !gguf_err.contains("ONNX models were removed"),
+                "{engine:?} GGUF must not hit ONNX rejection: {gguf_err}"
+            );
+
+            let onnx_err = init_error(&onnx_cfg);
+            assert!(
+                onnx_err.contains(&format!("{label} ONNX models were removed in 2.0")),
+                "{engine:?} ONNX rejection should mention removal: {onnx_err}"
+            );
+            assert!(
+                onnx_err.contains("GGUF"),
+                "{engine:?} ONNX rejection should point to GGUF: {onnx_err}"
+            );
+
+            let missing_section = Config {
+                engine,
+                ..Config::default()
+            };
+            let section_err = init_error(&missing_section);
+            assert!(
+                section_err.contains("config section is missing"),
+                "{engine:?} missing section should report cleanly: {section_err}"
+            );
         }
     }
 

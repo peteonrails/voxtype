@@ -63,20 +63,8 @@ impl Hardware {
     }
 }
 
-/// A GPU build on a machine with a GPU it can run on. A Vulkan build on a
-/// machine without one runs on the CPU, where large-v3-turbo is too slow
-/// for a first model. Metal is every Apple Silicon Mac's GPU.
+/// Whether this machine has a GPU that `voxasr` Vulkan can run on.
 fn usable_whisper_gpu() -> bool {
-    if cfg!(feature = "gpu-metal") {
-        return true;
-    }
-    if !cfg!(any(
-        feature = "gpu-vulkan",
-        feature = "gpu-cuda",
-        feature = "gpu-hipblas"
-    )) {
-        return false;
-    }
     let gpus = crate::setup::binary::detect_gpus();
     gpus.nvidia || gpus.amd || gpus.intel
 }
@@ -148,6 +136,38 @@ pub fn recommend_for(hardware: Hardware, language: Option<&str>) -> Recommendati
 /// [`recommend_for`] on this machine for `config`'s declared language.
 pub fn recommend(config: &Config) -> Recommendation {
     recommend_for(Hardware::detect(), config.text.declared_language())
+}
+
+/// Language- and hardware-aware recommendation backed by the Phase 3
+/// [`crate::recommend`] matrix and unified [`crate::recommend::HardwareProbe`].
+pub fn recommend_with_probe(
+    probe: &crate::recommend::HardwareProbe,
+    language: Option<&str>,
+) -> Recommendation {
+    let rec = crate::recommend::recommend_for_language_and_hardware(language, probe);
+    Recommendation {
+        engine: rec.primary.engine,
+        model: rec.primary.model,
+        download_bytes: rec.primary.download_bytes,
+        reason: rec.explanation,
+    }
+}
+
+/// First-run status using an explicit language override when provided
+/// (`voxtype setup first-run --language <CODE>`).
+pub fn status_for_language(config: &Config, language: Option<&str>) -> FirstRunStatus {
+    let local_model_ready = local_model_ready(config);
+    let cloud_configured = config.setup_configured(DictationSource::Cloud);
+    let recommended = match language {
+        Some(lang) => recommend_with_probe(&crate::recommend::HardwareProbe::detect(), Some(lang)),
+        None => recommend(config),
+    };
+    FirstRunStatus {
+        needs_choice: !local_model_ready && !cloud_configured,
+        local_model_ready,
+        cloud_configured,
+        recommended,
+    }
 }
 
 /// Whether the local setup of `config` has a usable model on disk. A local
@@ -813,7 +833,7 @@ mod tests {
             !local_model_ready_in(&config, models.path()),
             "a damaged download counted as ready"
         );
-        std::fs::write(&file, b"lmgg\x00\x01\x02\x03").unwrap();
+        std::fs::write(&file, [b"lmgg".as_slice(), &[0u8; 44]].concat()).unwrap();
         assert!(local_model_ready_in(&config, models.path()));
     }
 
@@ -826,7 +846,7 @@ mod tests {
         let config = whisper_config("ggml-large-v3-turbo-q5_0.bin");
         assert!(!local_model_ready_in(&config, models.path()));
         let file = models.path().join("ggml-large-v3-turbo-q5_0.bin");
-        std::fs::write(&file, b"lmgg\x00\x01\x02\x03").unwrap();
+        std::fs::write(&file, [b"lmgg".as_slice(), &[0u8; 44]].concat()).unwrap();
         assert!(local_model_ready_in(&config, models.path()));
     }
 

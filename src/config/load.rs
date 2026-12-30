@@ -317,6 +317,10 @@ mod tests {
             Value("VOXTYPE_LOCAL_ENGINE", "parakeet", |c| {
                 c.dictation.local_engine.as_deref() == Some("parakeet")
             }),
+            Flag("VOXTYPE_LOCAL_FALLBACK", |c| c.dictation.local_fallback),
+            Flag("VOXTYPE_FALLBACK_ON_EMPTY", |c| {
+                c.dictation.fallback_on_empty
+            }),
             Value("VOXTYPE_CLOUD_ENGINE", "deepgram", |c| {
                 c.dictation.cloud_engine.as_deref() == Some("deepgram")
             }),
@@ -619,6 +623,10 @@ mod tests {
             }),
             Value("VOXTYPE_ELEVENLABS_LANGUAGE", "de", |c| {
                 c.elevenlabs.as_ref().unwrap().language_code.as_deref() == Some("de")
+            }),
+            Value("VOXTYPE_ELEVENLABS_SECONDARY_LANGUAGES", "ru, fr", |c| {
+                c.elevenlabs.as_ref().unwrap().secondary_language_codes
+                    == vec!["ru".to_string(), "fr".to_string()]
             }),
             Value("VOXTYPE_ELEVENLABS_MODE", "batch", |c| {
                 c.elevenlabs.as_ref().unwrap().mode == ElevenLabsMode::Batch

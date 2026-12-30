@@ -1032,8 +1032,8 @@ mod tests {
             language: crate::config::LanguageConfig::Single("en".into()),
             ..Default::default()
         };
-        let whisper = crate::transcribe::whisper::WhisperTranscriber::new(&config).unwrap();
-        let mut processor = ChunkProcessor::new(ChunkConfig::default(), Arc::new(whisper));
+        let whisper = crate::transcribe::local_whisper(&config, None).unwrap();
+        let mut processor = ChunkProcessor::new(ChunkConfig::default(), Arc::from(whisper));
         let mut buffer = processor.new_buffer(0, AudioSource::Loopback, 0);
         buffer.add_samples(&audio);
         let segments = processor.process_chunk(buffer).unwrap().segments;
@@ -1047,35 +1047,9 @@ mod tests {
         );
     }
 
-    /// Parakeet's own token times, when a model is given:
-    /// `VOXTYPE_TEST_PARAKEET_MODEL=/path/parakeet-tdt-0.6b-v3-int8 cargo test
-    /// --features parakeet parakeet_meeting -- --nocapture`. Two sentences
-    /// 0.3 s apart are one utterance to the pause splitter; they come back as
-    /// two lines, the second at its own start. With
-    /// `VOXTYPE_TEST_MEETING_WAVS=a.wav:b.wav` it also prints, per file,
-    /// the lines with and without the token times, and how much silence each
-    /// line's start runs ahead of its speech.
-    #[cfg(feature = "parakeet")]
-    #[test]
-    fn parakeet_meeting_lines_follow_its_token_times() {
-        let Ok(model) = std::env::var("VOXTYPE_TEST_PARAKEET_MODEL") else {
-            eprintln!("skipping: VOXTYPE_TEST_PARAKEET_MODEL is not set");
-            return;
-        };
-        timed_lines_beat_one_line_per_utterance(Arc::new(
-            crate::transcribe::parakeet::ParakeetTranscriber::new(&crate::config::ParakeetConfig {
-                model,
-                ..Default::default()
-            })
-            .unwrap(),
-        ));
-    }
-
-    /// The same through voxtype-gguf-worker and transcribe.cpp's word times:
-    /// `VOXTYPE_TEST_PARAKEET_GGUF_MODEL=/path/model.gguf
-    /// VOXTYPE_GGUF_WORKER=target/debug/voxtype-gguf-worker cargo test
-    /// --features parakeet-gguf parakeet_gguf_meeting -- --nocapture`.
-    #[cfg(feature = "parakeet-gguf")]
+    /// Native Parakeet word times, when a model is given:
+    /// `VOXTYPE_TEST_PARAKEET_GGUF_MODEL=/path/model.gguf cargo test
+    /// parakeet_gguf_meeting -- --nocapture`.
     #[test]
     fn parakeet_gguf_meeting_lines_follow_its_word_times() {
         let Ok(model) = std::env::var("VOXTYPE_TEST_PARAKEET_GGUF_MODEL") else {
@@ -1083,18 +1057,18 @@ mod tests {
             return;
         };
         timed_lines_beat_one_line_per_utterance(Arc::new(
-            crate::transcribe::gguf_subprocess::GgufSubprocessTranscriber::parakeet(
+            crate::transcribe::native::NativeTranscriber::parakeet(
                 &crate::config::ParakeetConfig {
                     model,
                     gguf_backend: "cpu".into(),
                     ..Default::default()
                 },
+                &crate::config::InferenceConfig::default(),
             )
             .unwrap(),
         ));
     }
 
-    #[cfg(any(feature = "parakeet", feature = "parakeet-gguf"))]
     fn timed_lines_beat_one_line_per_utterance(parakeet: Arc<dyn Transcriber>) {
         let read = |path: &str| -> Vec<f32> {
             hound::WavReader::open(path)

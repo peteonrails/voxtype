@@ -437,54 +437,16 @@ impl PasteOutput {
 
     /// Copy text to clipboard, dispatching by session type.
     ///
-    /// Wayland sessions use `wl-copy`; X11 sessions use `xclip` (preferred)
-    /// or `xsel` (fallback). Without this dispatch, X11 users see voxtype
-    /// silently no-op on the clipboard (GitHub #346).
+    /// Wayland sessions use `wl-copy` (with `--sensitive` when supported, #749);
+    /// X11 sessions use `xclip` (preferred) or `xsel` (fallback). Without this
+    /// dispatch, X11 users see voxtype silently no-op on the clipboard
+    /// (GitHub #346).
     async fn copy_to_clipboard(&self, text: &str) -> Result<(), OutputError> {
         if detect() == DisplaySession::X11 {
             return copy_to_x11_clipboard(text.as_bytes()).await;
         }
 
-        // Spawn wl-copy with stdin pipe
-        let mut child = Command::new("wl-copy")
-            .arg("--type")
-            .arg(super::clipboard::WL_COPY_TEXT_MIME)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    OutputError::WlCopyNotFound
-                } else {
-                    OutputError::InjectionFailed(e.to_string())
-                }
-            })?;
-
-        // Write text to stdin
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(text.as_bytes())
-                .await
-                .map_err(|e| OutputError::InjectionFailed(e.to_string()))?;
-
-            // Close stdin to signal EOF
-            drop(stdin);
-        }
-
-        // Wait for completion
-        let status = child
-            .wait()
-            .await
-            .map_err(|e| OutputError::InjectionFailed(e.to_string()))?;
-
-        if !status.success() {
-            return Err(OutputError::InjectionFailed(
-                "wl-copy exited with error".to_string(),
-            ));
-        }
-
-        Ok(())
+        super::clipboard::copy_text_wl_copy(text).await
     }
 
     /// Check if wtype is available
@@ -1416,10 +1378,12 @@ mod tests {
             crate::test_support::write_script(
                 &bin.join("wl-copy"),
                 &format!(
-                    "#!{sh}\n{file}\nC=\"$HOME/clip\"\nfor x in \"$C\"/data-*; do [ -e \"$x\" ] && rm \"$x\"; done\n\
+                    "#!{sh}\n{file}\nC=\"$HOME/clip\"\n\
+                     if [ \"$1\" = --help ]; then printf '\\t    --sensitive\\t\\tHint that the content is sensitive.\\n'; exit 0; fi\n\
+                     for x in \"$C\"/data-*; do [ -e \"$x\" ] && rm \"$x\"; done\n\
                      cat > \"$(f \"$2\")\"\nprintf '%s' \"$2\" > \"$C/types\"\n\
                      case \"$2\" in 'text/plain;charset=utf-8') ;; text/*) cat \"$(f \"$2\")\" > \"$(f 'text/plain;charset=utf-8')\";; esac\n\
-                     echo \"$2\" >> \"$C/copies\"\n"
+                     echo \"$*\" >> \"$C/copies\"\n"
                 ),
             );
             crate::test_support::write_script(
@@ -1468,6 +1432,18 @@ mod tests {
                 .contains("-k v"));
             assert_eq!(wait_pending().await, Some(RestoreOutcome::Restored));
             assert_eq!(clipboard(&clip, plain), "orig");
+
+            // #749: transcript paste copy passes --sensitive, while restoring
+            // the user's pre-existing clipboard does not.
+            let copies = std::fs::read_to_string(clip.join("copies")).unwrap();
+            let copy_lines: Vec<&str> = copies.lines().collect();
+            assert_eq!(
+                copy_lines,
+                vec![
+                    "--type text/plain;charset=utf-8 --sensitive",
+                    "--type text/plain;charset=utf-8",
+                ]
+            );
 
             // A copy made after the paste wins over the restore.
             set_clipboard(&clip, &[(plain, "orig")]);

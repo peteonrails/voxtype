@@ -7,9 +7,6 @@
 # against main, which only moves at release time; on dev the crate version
 # is bumped before the release exists, so the links would 404 there.
 #
-# AppImage lines are skipped: no release has shipped one since v1.0.0, and
-# the tab's fate is tracked in #622 / #631.
-#
 # Usage:
 #   ./scripts/check-website-versions.sh [version]
 
@@ -27,7 +24,6 @@ FILES=(
 # Pull each pinned version out of each line, so a line that mentions the
 # right version once and a stale one elsewhere still gets caught.
 STALE=$(grep -nE 'releases/download/v|voxtype[_-][0-9]|version-badge">v|peteonrails/voxtype/v[0-9]' "${FILES[@]}" \
-    | grep -v AppImage \
     | grep -oE '^[^:]+:[0-9]+:|(/v|>v|voxtype[_-])[0-9]+\.[0-9]+\.[0-9]+' \
     | awk -v want="$VERSION" '
         /:$/ { loc = $0; next }

@@ -215,7 +215,6 @@ pub struct MeetingDaemon {
     current_meeting: Option<MeetingData>,
     transcriber: Option<Arc<dyn Transcriber>>,
     /// Keeps GPU models resident (no `gpu_release`) for the meeting's life.
-    #[cfg(feature = "native-engine")]
     _resident: crate::transcribe::native::ResidentHold,
     diarizer: Option<Box<dyn diarization::Diarizer>>,
     /// Why the configured diarization backend was replaced, for the user
@@ -398,7 +397,6 @@ impl MeetingDaemon {
             storage,
             current_meeting: None,
             transcriber: Some(transcriber),
-            #[cfg(feature = "native-engine")]
             _resident: crate::transcribe::native::ResidentHold::new(),
             diarizer,
             diarization_notice,
@@ -451,7 +449,6 @@ impl MeetingDaemon {
             state: MeetingState::Idle,
             current_meeting: None,
             transcriber: Some(transcriber),
-            #[cfg(feature = "native-engine")]
             _resident: crate::transcribe::native::ResidentHold::new(),
             diarizer,
             diarization_notice: None,
@@ -706,12 +703,11 @@ impl MeetingDaemon {
     /// actually runs (Sortformer under hybrid, say).
     pub fn diarization_backend(&self) -> Option<String> {
         let configured = self.config.diarization.as_ref().map(|c| c.backend.clone());
-        #[cfg(feature = "native-engine")]
         if self
             .config
             .diarization
             .as_ref()
-            .is_some_and(|c| c.native.sortformer)
+            .is_some_and(|c| c.native.remote_diarizer().is_some())
         {
             if let Some(running) = self.diarizer.as_ref().map(|d| d.describe()) {
                 return Some(running);
@@ -4388,10 +4384,8 @@ mod tests {
     }
 
     /// Says it is Sortformer until its third chunk, then ECAPA.
-    #[cfg(feature = "native-engine")]
     struct SwitchesAtThree(AtomicU32);
 
-    #[cfg(feature = "native-engine")]
     impl diarization::Diarizer for SwitchesAtThree {
         fn diarize(
             &self,
@@ -4428,7 +4422,6 @@ mod tests {
 
     /// Status and meeting.json follow the diarizer when a crowded meeting
     /// hands its labels to ECAPA mid-meeting, reported once.
-    #[cfg(feature = "native-engine")]
     #[tokio::test]
     async fn a_mid_meeting_diarizer_switch_reaches_status_and_the_record() {
         let mut h = harness_with(|c| {

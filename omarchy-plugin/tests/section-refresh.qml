@@ -104,7 +104,7 @@ Item {
       waitFor(function() { return tc.allAtLeast(1) }, "first read of everything: " + JSON.stringify(tc.loads))
       check(panel.modelValue === "parakeet-tdt-0.6b-v3", "model before: " + panel.modelValue)
       check(panel.upgradeStatus !== null && panel.upgradeStatus.offers.length === 0, "no offers before")
-      check(panel.activeSection === "Engine", "opened on Engine")
+      check(panel.activeSection === "Local", "opened on Local")
 
       // Behind the panel's back: the configured model changes and an offer
       // appears, as after an upgrade with the panel left open.

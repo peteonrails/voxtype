@@ -58,6 +58,9 @@ pub struct ExtendedStatusInfo {
     pub dictation: Option<DictationStatus>,
     /// Why the GPU is off after a crash, when it is (`null` otherwise)
     pub gpu_quarantine: Option<String>,
+    /// Consolidated, low-nag tray guidance summary. `None` leaves the key out
+    /// (preserves the older byte-exact shape when no guidance is active).
+    pub tray_guidance: Option<crate::advisor::TrayGuidance>,
 }
 
 /// A report from a daemon that predates `ready` made no claim either way.
@@ -343,11 +346,18 @@ impl ExtendedStatusInfo {
                 .unwrap_or_else(|| install_backend_label(info.active_variant))
             });
 
+        let model_upgrade = model_upgrade_for(config);
+        let config_path = config::Config::resolve_existing_path();
+        let tray_guidance = crate::advisor::tray_guidance_for_config(
+            config,
+            config_path.as_deref(),
+            model_upgrade.as_ref(),
+        );
         Self {
             model: config.model_name().to_string(),
             device: config.audio.device.clone(),
             backend,
-            model_upgrade: model_upgrade_for(config),
+            model_upgrade,
             osd_frontend_active: osd_frontend_active(config, info.daemon_pid.is_some()),
             dictation: Some(DictationStatus::current(
                 config,
@@ -355,6 +365,7 @@ impl ExtendedStatusInfo {
                 info.daemon_pid.is_some(),
             )),
             gpu_quarantine: crate::gpu_quarantine::cpu_reason(),
+            tray_guidance,
         }
     }
 
@@ -365,6 +376,12 @@ impl ExtendedStatusInfo {
         self.model_upgrade = model_upgrade_for(config);
         self.osd_frontend_active = osd_frontend_active(config, alive);
         self.gpu_quarantine = crate::gpu_quarantine::cpu_reason();
+        let config_path = config::Config::resolve_existing_path();
+        self.tray_guidance = crate::advisor::tray_guidance_for_config(
+            config,
+            config_path.as_deref(),
+            self.model_upgrade.as_ref(),
+        );
         self.refresh_dictation(config, alive);
     }
 
@@ -477,9 +494,6 @@ fn native_backend_label(
                 return Some(native_label(device));
             }
         }
-    }
-    if !cfg!(feature = "native-engine") {
-        return None;
     }
     let runtime = match active.section {
         "parakeet" => config.parakeet.as_ref().and_then(|p| p.runtime),
@@ -784,6 +798,11 @@ fn format_state_json_with(
                     out.push_str(&format!(r#", "dictation": {json}"#));
                 }
             }
+            if let Some(guidance) = &info.tray_guidance {
+                if let Ok(json) = serde_json::to_string(guidance) {
+                    out.push_str(&format!(r#", "tray_guidance": {json}"#));
+                }
+            }
             if let Some(m) = meeting {
                 out.push_str(&format!(
                     r#", "meeting_active": {}, "meeting_status": {}"#,
@@ -972,6 +991,7 @@ mod tests {
             osd_frontend_active: "gtk4".to_string(),
             dictation: None,
             gpu_quarantine: None,
+            tray_guidance: None,
         };
         assert_eq!(
             format_state_json_with("recording", &icons, Some(&ext), None, None, false),
@@ -1000,6 +1020,7 @@ mod tests {
             osd_frontend_active: "none".to_string(),
             dictation: None,
             gpu_quarantine: Some("GPU paused after a crash".to_string()),
+            tray_guidance: None,
         };
         let json: serde_json::Value = serde_json::from_str(&format_state_json_with(
             "idle",
@@ -1064,6 +1085,7 @@ mod tests {
             osd_frontend_active: "none".to_string(),
             dictation: Some(dictation),
             gpu_quarantine: None,
+            tray_guidance: None,
         };
         let json: serde_json::Value = serde_json::from_str(&format_state_json_with(
             "idle",
@@ -1218,6 +1240,7 @@ mod tests {
             osd_frontend_active: "none".to_string(),
             dictation: Some(status("cloud", "soniox", false)),
             gpu_quarantine: None,
+            tray_guidance: None,
         };
         let json: serde_json::Value = serde_json::from_str(&format_state_json_with(
             "idle",
@@ -1313,6 +1336,7 @@ mod tests {
             osd_frontend_active: "gtk4".to_string(),
             dictation: None,
             gpu_quarantine: None,
+            tray_guidance: None,
         };
 
         // A meeting in progress: meeting_id is present.
@@ -1365,6 +1389,7 @@ mod tests {
             osd_frontend_active: "gtk4".to_string(),
             dictation: None,
             gpu_quarantine: None,
+            tray_guidance: None,
         };
 
         let json = format_state_json_with("recording", &icons, Some(&ext), None, None, false);
@@ -1413,6 +1438,8 @@ mod tests {
                 pin_command: "p".into(),
             }),
             cleanup: None,
+            profile_offers: Vec::new(),
+            models_dir_artifacts: Vec::new(),
         }
     }
 
@@ -1435,6 +1462,7 @@ mod tests {
             osd_frontend_active: "quickshell".to_string(),
             dictation: None,
             gpu_quarantine: None,
+            tray_guidance: None,
         };
         let json = format_state_json_with("idle", &icons, Some(&ext), None, None, false);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -1548,7 +1576,6 @@ mod tests {
         assert_eq!(native_label("cpu (portable)"), "Native CPU (portable)");
     }
 
-    #[cfg(feature = "native-engine")]
     #[test]
     fn native_runtime_from_config_without_a_daemon() {
         if std::env::var(config::EngineRuntime::ENV).is_ok() {
@@ -1566,5 +1593,77 @@ mod tests {
             native_backend_label(&config, None, runtime.path()).as_deref(),
             Some("Native CPU")
         );
+    }
+
+    #[test]
+    fn format_state_json_serializes_tray_guidance_when_present() {
+        use crate::advisor::{TrayGuidance, TrayGuidanceTarget, TRAY_NUDGE_ADVISOR};
+
+        let icons = config::ResolvedIcons {
+            idle: "I".to_string(),
+            recording: "R".to_string(),
+            streaming: "S".to_string(),
+            transcribing: "T".to_string(),
+            stopped: "X".to_string(),
+        };
+        let guidance = TrayGuidance {
+            label: "Review 2 suggestions...".to_string(),
+            tooltip_summary: "2 suggestions available".to_string(),
+            badge: true,
+            target: TrayGuidanceTarget::Health,
+            fingerprint: "deadbeef01234567".to_string(),
+            nudge_id: TRAY_NUDGE_ADVISOR.to_string(),
+            urgent: false,
+            details: vec![
+                "Use 'kwin-type' as the primary output driver".to_string(),
+                "Switch to multilingual whisper".to_string(),
+            ],
+        };
+        let ext = ExtendedStatusInfo {
+            model: "parakeet-ultra-Q8_0.gguf".to_string(),
+            device: "default".to_string(),
+            backend: "Native Vulkan".to_string(),
+            model_upgrade: None,
+            osd_frontend_active: "quickshell".to_string(),
+            dictation: None,
+            gpu_quarantine: None,
+            tray_guidance: Some(guidance),
+        };
+        let json = format_state_json_with("idle", &icons, Some(&ext), None, None, false);
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let tg = &parsed["tray_guidance"];
+        assert_eq!(tg["label"], "Review 2 suggestions...");
+        assert_eq!(tg["tooltip_summary"], "2 suggestions available");
+        assert_eq!(tg["badge"], true);
+        assert_eq!(tg["target"], "health");
+        assert_eq!(tg["fingerprint"], "deadbeef01234567");
+        assert_eq!(tg["nudge_id"], TRAY_NUDGE_ADVISOR);
+        assert_eq!(tg["urgent"], false);
+        assert_eq!(tg["details"].as_array().unwrap().len(), 2);
+
+        // Urgent breakage serializes with urgent = true and target = "model_upgrade"
+        let mut ext_urgent = ext.clone();
+        ext_urgent.tray_guidance = Some(TrayGuidance {
+            label: "Finish 2.0 upgrade...".to_string(),
+            tooltip_summary: "finish 2.0 upgrade".to_string(),
+            badge: true,
+            target: TrayGuidanceTarget::ModelUpgrade,
+            fingerprint: "1122334455667788".to_string(),
+            nudge_id: crate::advisor::TRAY_NUDGE_UPGRADE_URGENT.to_string(),
+            urgent: true,
+            details: Vec::new(),
+        });
+        let urgent_json =
+            format_state_json_with("idle", &icons, Some(&ext_urgent), None, None, false);
+        let urgent_parsed: serde_json::Value = serde_json::from_str(&urgent_json).unwrap();
+        assert_eq!(urgent_parsed["tray_guidance"]["urgent"], true);
+        assert_eq!(urgent_parsed["tray_guidance"]["target"], "model_upgrade");
+
+        // When None, tray_guidance key is omitted to keep the base extended shape intact.
+        let mut ext_none = ext;
+        ext_none.tray_guidance = None;
+        let none_json = format_state_json_with("idle", &icons, Some(&ext_none), None, None, false);
+        let none_parsed: serde_json::Value = serde_json::from_str(&none_json).unwrap();
+        assert!(none_parsed.get("tray_guidance").is_none());
     }
 }

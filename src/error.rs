@@ -149,6 +149,9 @@ pub enum OutputError {
     #[error("kwtype not found in PATH. Install it from https://github.com/Sporif/KWtype (Arch: kwtype-git from the AUR)")]
     KwtypeNotFound,
 
+    #[error("kwin-type not found in PATH. Install it from https://git.zx2c4.com/kwin-type/")]
+    KwinTypeNotFound,
+
     #[error("wtype not found in PATH. Install via your package manager.")]
     WtypeNotFound,
 

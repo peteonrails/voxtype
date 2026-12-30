@@ -272,9 +272,9 @@ Item {
       settle()
       check(panel.dictationSource === "cloud", "a model change on the same engine leaves Cloud in use")
 
-      panel.formTest.engineChangeRequested("whisper")
+      panel.formTest.familyChangeRequested("whisper")
       waitFor(function() { return byName("useModel:small.en") !== null && shown(byName("useModel:small.en")) },
-              "browsing whisper")
+              "filtering whisper family")
       byName("useModel:small.en").clicked()
       waitFor(function() { return panel.localSetupEngine === "whisper" }, "local engine whisper")
       settle()
@@ -704,8 +704,8 @@ Item {
       click("source:local")
       waitFor(function() { return panel.dictationSource === "local" }, "local")
       settle()
-      panel.formTest.engineChangeRequested("whisper")
-      waitFor(function() { return byName("useModel:small.en") !== null && shown(byName("useModel:small.en")) }, "browsing whisper")
+      panel.formTest.familyChangeRequested("whisper")
+      waitFor(function() { return byName("useModel:small.en") !== null && shown(byName("useModel:small.en")) }, "filtering whisper family")
       byName("useModel:small.en").clicked()
       waitFor(function() { return panel.localSetupEngine === "whisper" }, "local engine whisper")
       settle()

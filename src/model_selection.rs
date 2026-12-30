@@ -16,11 +16,11 @@ pub struct BackendCapabilities {
 impl BackendCapabilities {
     pub const fn compiled() -> Self {
         Self {
-            parakeet_onnx: cfg!(feature = "parakeet"),
-            parakeet_gguf: cfg!(feature = "parakeet-gguf"),
-            cohere_onnx: cfg!(feature = "cohere"),
-            cohere_gguf: cfg!(feature = "cohere-gguf"),
-            gguf: cfg!(feature = "gguf"),
+            parakeet_onnx: false,
+            parakeet_gguf: true,
+            cohere_onnx: false,
+            cohere_gguf: true,
+            gguf: true,
         }
     }
 
@@ -41,10 +41,7 @@ pub fn is_gguf(model: &str) -> bool {
 }
 
 /// Do not silently turn an explicit streaming request into batch inference.
-pub fn validate_mode(engine: &str, model: &str, streaming: bool) -> Result<(), String> {
-    if engine == "parakeet" && is_gguf(model) && streaming {
-        return Err("Parakeet GGUF (including Ultra) is batch-only; streaming = true requires a supported legacy streaming checkpoint. Keep that selection, or explicitly disable parakeet.streaming before choosing GGUF. Config unchanged.".into());
-    }
+pub fn validate_mode(engine: &str, _model: &str, streaming: bool) -> Result<(), String> {
     if engine == "gguf" && streaming {
         return Err("Generic GGUF checkpoints run offline only; streaming = true is not implemented. Set gguf.streaming = false or keep the existing engine. Config unchanged.".into());
     }
@@ -77,7 +74,7 @@ pub fn validate_gguf_choice(
             checkpoint.name, checkpoint.arch, architecture
         ));
     }
-    if !checkpoint.languages.contains(&language) {
+    if !checkpoint.languages.contains(&"*") && !checkpoint.languages.contains(&language) {
         return Err(unsupported_language_message(checkpoint, language));
     }
     Ok(())
@@ -161,16 +158,19 @@ pub fn validate_backend(engine: &str, model: &str) -> Result<(), String> {
         return Ok(());
     }
     let format = if is_gguf(model) { "GGUF" } else { "ONNX" };
-    let feature = if engine == "gguf" {
-        "gguf".to_string()
-    } else if is_gguf(model) {
-        format!("{engine}-gguf")
-    } else {
-        engine.to_string()
-    };
     let default = crate::model_catalog::default_model(engine);
+    if !is_gguf(model) {
+        if default.is_empty() {
+            return Err(format!(
+                "{engine} ONNX model '{model}' was removed in voxtype 2.0. Run `voxtype setup migrate` to switch to its 2.0 GGUF equivalent under [gguf]. Config unchanged."
+            ));
+        }
+        return Err(format!(
+            "{engine} ONNX model '{model}' was removed in voxtype 2.0. Switch to a GGUF checkpoint with `voxtype setup migrate` or `voxtype config set {engine}.model {default}` (download first with `voxtype setup --download --model {default}`). Config unchanged."
+        ));
+    }
     Err(format!(
-        "{engine} model '{model}' selects the {format} backend, which is not compiled into this binary (requires --features {feature}). GGUF and ONNX require different backend features. Choose a compatible model with `voxtype config set {engine}.model {default}` (download first with `voxtype setup --download --model {default}`), or install a build supporting this explicit {format} model. Config unchanged."
+        "{engine} model '{model}' selects the {format} backend, which is unavailable for '{engine}'. Choose a compatible GGUF model with `voxtype setup migrate` or `voxtype config set {engine}.model {default}`. Config unchanged."
     ))
 }
 
@@ -223,26 +223,8 @@ pub fn validate_ready(engine: &str, model: &str) -> Result<(), String> {
     validate_worker(engine, model)
 }
 
-/// A GGUF checkpoint runs in the companion worker unless the native engine
-/// handles it in-process, so selecting one without the worker installed would
-/// leave the daemon unable to load it.
-pub fn validate_worker(engine: &str, model: &str) -> Result<(), String> {
-    #[cfg(feature = "native-engine")]
-    if matches!(engine, "parakeet" | "cohere" | "gguf")
-        && is_gguf(model)
-        && crate::config::EngineRuntime::effective(None) == crate::config::EngineRuntime::Native
-    {
-        return Ok(());
-    }
-    #[cfg(any(feature = "parakeet-gguf", feature = "cohere-gguf", feature = "gguf"))]
-    if matches!(engine, "parakeet" | "cohere" | "gguf") && is_gguf(model) {
-        let worker = crate::transcribe::gguf_subprocess::worker_path();
-        if which::which(&worker).is_err() {
-            return Err(format!("Matching GGUF worker '{}' is missing or not executable. Install the worker packaged with this application, or set VOXTYPE_GGUF_WORKER to a compatible executable. Config unchanged.", worker.display()));
-        }
-    }
-    #[cfg(not(any(feature = "parakeet-gguf", feature = "cohere-gguf", feature = "gguf")))]
-    let _ = (engine, model);
+/// GGUF checkpoints run in-process via `voxasr`, so no external worker is needed.
+pub fn validate_worker(_engine: &str, _model: &str) -> Result<(), String> {
     Ok(())
 }
 
