@@ -152,6 +152,9 @@ pub enum OutputError {
     #[error("kwin-type not found in PATH. Install it from https://git.zx2c4.com/kwin-type/")]
     KwinTypeNotFound,
 
+    #[error("wl-ime-type not found in PATH. Install it from https://gitlab.freedesktop.org/emersion/wl-ime-type (Arch: wl-ime-type-git from the AUR)")]
+    WlImeTypeNotFound,
+
     #[error("wtype not found in PATH. Install via your package manager.")]
     WtypeNotFound,
 

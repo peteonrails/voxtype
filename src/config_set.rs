@@ -1518,6 +1518,28 @@ gguf_backend = "cpu"
     }
 
     #[test]
+    fn set_key_sets_wl_ime_type_driver_and_timeout() {
+        let (_dir, path) = full_config();
+        set_key(
+            path.clone(),
+            "output.driver_order",
+            "wl-ime-type, clipboard",
+        )
+        .unwrap();
+        set_key(path.clone(), "output.wl_ime_type_timeout_ms", "1500").unwrap();
+
+        let cfg = reload(&path);
+        assert_eq!(
+            cfg.output.driver_order,
+            Some(vec![
+                crate::config::OutputDriver::WlImeType,
+                crate::config::OutputDriver::Clipboard,
+            ])
+        );
+        assert_eq!(cfg.output.wl_ime_type_timeout_ms, 1500);
+    }
+
+    #[test]
     fn set_key_writes_each_scalar_type() {
         let (_dir, path) = full_config();
 

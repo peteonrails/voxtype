@@ -57,6 +57,7 @@ pub mod streaming;
 pub mod uinput;
 #[cfg(target_os = "linux")]
 pub mod wayland_clipboard;
+pub mod wl_ime_type;
 pub mod wtype;
 pub mod xclip;
 pub mod xdotool;
@@ -431,6 +432,12 @@ fn create_driver_output(
         OutputDriver::Fcitx5 => Box::new(fcitx5::Fcitx5Output::new(
             config.auto_submit,
             config.append_text.clone(),
+        )),
+        OutputDriver::WlImeType => Box::new(wl_ime_type::WlImeTypeOutput::new(
+            pre_type_delay_ms,
+            config.auto_submit,
+            config.append_text.clone(),
+            config.wl_ime_type_timeout_ms,
         )),
         // Paste-only; type_mode_driver_order drops it before this point.
         OutputDriver::Hyprland => return None,
@@ -905,16 +912,15 @@ pub async fn output_with_fallback(
 }
 
 /// Whether streaming output can use this output config. Streaming types
-/// partial text and corrects it with BackSpace key presses, which the fcitx5
-/// driver can't do: it never presses keys, and with no text field focused
-/// each partial would land on the clipboard by itself. With fcitx5 in the
-/// driver order, dictation runs in batch mode instead.
+/// partial text and corrects it with BackSpace key presses, which input-method
+/// drivers (`fcitx5`, `wl-ime-type`) can't do: they never press keys, and with
+/// no text field focused each partial would land on the clipboard by itself.
+/// With either in the driver order, dictation runs in batch mode instead.
 pub fn supports_streaming(config: &OutputConfig) -> bool {
     !(config.mode == crate::config::OutputMode::Type
-        && config
-            .driver_order
-            .as_deref()
-            .is_some_and(|order| order.contains(&OutputDriver::Fcitx5)))
+        && config.driver_order.as_deref().is_some_and(|order| {
+            order.contains(&OutputDriver::Fcitx5) || order.contains(&OutputDriver::WlImeType)
+        }))
 }
 
 /// Output methods that only put the text on the clipboard.
@@ -1346,6 +1352,8 @@ mod tests {
         assert!(!DEFAULT_DRIVER_ORDER.contains(&OutputDriver::Xdotool));
         assert!(!DEFAULT_DRIVER_ORDER.contains(&OutputDriver::Kwtype));
         assert!(!DEFAULT_DRIVER_ORDER.contains(&OutputDriver::KwinType));
+        assert!(!DEFAULT_DRIVER_ORDER.contains(&OutputDriver::Fcitx5));
+        assert!(!DEFAULT_DRIVER_ORDER.contains(&OutputDriver::WlImeType));
         assert_eq!(
             DEFAULT_DRIVER_ORDER,
             &[
@@ -1375,6 +1383,8 @@ mod tests {
         assert!(!is_keystroke_method("clipboard (wl-copy)"));
         assert!(!is_keystroke_method("clipboard (xclip/xsel)"));
         assert!(!is_keystroke_method("clipboard (pbcopy)"));
+        assert!(!is_keystroke_method("fcitx5"));
+        assert!(!is_keystroke_method("wl-ime-type"));
     }
 
     #[test]
@@ -1518,15 +1528,33 @@ mod tests {
     }
 
     #[test]
-    fn fcitx5_turns_streaming_off() {
+    fn fcitx5_and_wl_ime_type_turn_streaming_off() {
         let mut config = OutputConfig::default();
         assert!(supports_streaming(&config));
         config.driver_order = Some(vec![OutputDriver::Wtype, OutputDriver::Clipboard]);
         assert!(supports_streaming(&config));
         config.driver_order = Some(vec![OutputDriver::Fcitx5, OutputDriver::Clipboard]);
         assert!(!supports_streaming(&config));
+        config.driver_order = Some(vec![OutputDriver::WlImeType, OutputDriver::Clipboard]);
+        assert!(!supports_streaming(&config));
         config.mode = crate::config::OutputMode::Clipboard;
         assert!(supports_streaming(&config));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn wl_ime_type_driver_order_skips_implicit_paste_fallback() {
+        let config = OutputConfig {
+            mode: crate::config::OutputMode::Type,
+            driver_order: Some(vec![OutputDriver::WlImeType, OutputDriver::Clipboard]),
+            fallback_to_clipboard: true,
+            ..Default::default()
+        };
+        let names: Vec<&str> = create_output_chain(&config)
+            .iter()
+            .map(|o| o.name())
+            .collect();
+        assert_eq!(names, vec!["wl-ime-type", "clipboard (wl-copy)"]);
     }
 
     #[tokio::test]
@@ -1602,5 +1630,21 @@ mod tests {
             .1
             .unwrap();
         assert_eq!(delivered.delivery, Delivery::Delivered);
+
+        let chain: Vec<Box<dyn TextOutput>> = vec![
+            Box::new(Fake {
+                name: "wl-ime-type",
+                result: || Err(OutputError::NoTextField),
+            }),
+            Box::new(Fake {
+                name: "clipboard (wl-copy)",
+                result: || Ok(()),
+            }),
+        ];
+        let delivered = output_with_fallback_report(&chain, "hello", no_hooks())
+            .await
+            .1
+            .unwrap();
+        assert_eq!(delivered.delivery, Delivery::CopiedNoTextField);
     }
 }

@@ -298,6 +298,11 @@ paste_keys = "auto"
 # Only applied when a start window was actually re-focused.
 # focus_restore_delay_ms = 50
 
+# Opt-in Wayland input-method-v2 driver (no IME daemon or clipboard):
+# driver_order = ["wl-ime-type", "clipboard"]
+# Per-chunk timeout before treating focus as missing (ms, default: 2000)
+# wl_ime_type_timeout_ms = 2000
+
 # Compositor integration hooks
 # Use `voxtype setup compositor hyprland|sway|river` for automatic setup.
 #

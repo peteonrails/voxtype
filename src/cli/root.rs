@@ -1007,7 +1007,7 @@ pub struct Cli {
         value_name = "DRIVERS",
         help_heading = "Output",
         long_help = "Output driver order (comma-separated).\n\
-        Available: uinput, wtype, eitype, portal, dotool, xdotool, kwtype, kwin-type, ydotool, clipboard, xclip, hyprland, fcitx5.\n\
+        Available: uinput, wtype, eitype, portal, dotool, xdotool, kwtype, kwin-type, ydotool, clipboard, xclip, hyprland, fcitx5, wl-ime-type.\n\
         Paste mode uses the keystroke drivers in this order (wtype, eitype,\n\
         ydotool, hyprland). hyprland sends the paste keystroke through\n\
         Hyprland's own dispatcher; it is paste-only and opt-in.\n\
@@ -1241,6 +1241,15 @@ pub struct Cli {
         hide_short_help = true
     )]
     pub modifier_release_timeout_ms: Option<u64>,
+
+    /// Maximum milliseconds to wait for wl-ime-type to commit each chunk (default: 2000)
+    #[arg(
+        long,
+        value_name = "MS",
+        help_heading = "Output",
+        hide_short_help = true
+    )]
+    pub wl_ime_type_timeout_ms: Option<u64>,
 
     // -- Text Processing --
     /// Enable English-only trained disfluency cleanup (local model required)

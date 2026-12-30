@@ -855,6 +855,9 @@ fn apply_output_overrides(config: &mut config::Config, cli: &Cli) {
     if let Some(ms) = cli.modifier_release_timeout_ms {
         config.output.modifier_release_timeout_ms = ms;
     }
+    if let Some(ms) = cli.wl_ime_type_timeout_ms {
+        config.output.wl_ime_type_timeout_ms = ms;
+    }
 }
 
 /// VAD overrides.

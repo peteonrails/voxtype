@@ -538,6 +538,9 @@ mod tests {
             Value("VOXTYPE_RESTORE_CLIPBOARD_DELAY_MS", "555", |c| {
                 c.output.restore_clipboard_delay_ms == 555
             }),
+            Value("VOXTYPE_WL_IME_TYPE_TIMEOUT_MS", "1500", |c| {
+                c.output.wl_ime_type_timeout_ms == 1500
+            }),
             Flag("VOXTYPE_SPOKEN_PUNCTUATION", |c| c.text.spoken_punctuation),
             Flag("VOXTYPE_STRIP_MODEL_PUNCTUATION", |c| {
                 c.text.strip_model_punctuation

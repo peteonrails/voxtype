@@ -2871,6 +2871,18 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Milliseconds to wait for held modifiers before falling back to the clipboard.",
     ),
     spec(
+        "output.wl_ime_type_timeout_ms",
+        "output",
+        "wl_ime_type_timeout_ms",
+        KeyType::Int {
+            min: 100,
+            max: 30_000,
+        },
+        "Output",
+        "wl-ime-type timeout",
+        "Milliseconds to wait for wl-ime-type to commit each chunk before treating focus as missing.",
+    ),
+    spec(
         "output.wtype_shift_prefix",
         "output",
         "wtype_shift_prefix",
@@ -4955,6 +4967,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "output.restore_clipboard_delay_ms" => json!(cfg.output.restore_clipboard_delay_ms),
         "output.wait_for_modifier_release" => json!(cfg.output.wait_for_modifier_release),
         "output.modifier_release_timeout_ms" => json!(cfg.output.modifier_release_timeout_ms),
+        "output.wl_ime_type_timeout_ms" => json!(cfg.output.wl_ime_type_timeout_ms),
         "output.wtype_shift_prefix" => json!(cfg.output.wtype_shift_prefix),
         "output.dotool_xkb_layout" => opt_str(cfg.output.dotool_xkb_layout.as_ref()),
         "output.dotool_xkb_variant" => opt_str(cfg.output.dotool_xkb_variant.as_ref()),
@@ -5622,6 +5635,22 @@ mod tests {
             Some(vec![
                 crate::config::OutputDriver::KwinType,
                 crate::config::OutputDriver::Wtype,
+            ])
+        );
+
+        let written = config_set::set_key(
+            path.clone(),
+            "output.driver_order",
+            "wl-ime-type, clipboard",
+        )
+        .unwrap();
+        assert_eq!(written.value.to_json(), json!(["wl-ime-type", "clipboard"]));
+        let cfg = load_config(Some(&path)).unwrap();
+        assert_eq!(
+            cfg.output.driver_order,
+            Some(vec![
+                crate::config::OutputDriver::WlImeType,
+                crate::config::OutputDriver::Clipboard,
             ])
         );
 

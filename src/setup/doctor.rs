@@ -1633,6 +1633,44 @@ pub fn kwin_type_check(
     })
 }
 
+/// Check `wl-ime-type` readiness when configured or installed on Wayland.
+pub fn wl_ime_type_check(
+    config: &Config,
+    is_wayland: bool,
+    wl_ime_type_installed: bool,
+) -> Option<Check> {
+    const ID: &str = "output.wl_ime_type";
+    if config.output.mode == OutputMode::File {
+        return None;
+    }
+    let configured = config
+        .output
+        .driver_order
+        .as_ref()
+        .is_some_and(|list| list.contains(&crate::config::OutputDriver::WlImeType));
+    match (configured, is_wayland, wl_ime_type_installed) {
+        (true, false, _) => Some(Check::error(
+            ID,
+            "driver_order configures wl-ime-type, which requires a Wayland session",
+            "Use wl-ime-type on Wayland, or choose another driver: voxtype config set output.driver_order \"dotool, ydotool, xclip\"",
+        )),
+        (true, true, true) => Some(Check::ok(
+            ID,
+            "Wayland: wl-ime-type is configured and installed (input-method-v2)",
+        )),
+        (true, true, false) => Some(Check::error(
+            ID,
+            "driver_order configures wl-ime-type, but `wl-ime-type` was not found on PATH",
+            "Install wl-ime-type (https://gitlab.freedesktop.org/emersion/wl-ime-type; Arch AUR: wl-ime-type-git), or choose another driver: voxtype config set output.driver_order \"wtype, clipboard\"",
+        )),
+        (false, true, true) => Some(Check::ok(
+            ID,
+            "Wayland: `wl-ime-type` is installed (opt in via `voxtype config set output.driver_order \"wl-ime-type, clipboard\"`)",
+        )),
+        (false, _, _) => None,
+    }
+}
+
 /// Check configured engines, profiles, and `models_dir` for retired 1.x ONNX
 /// models, deprecated Whisper quantizations, and utility ONNX artifacts.
 pub fn model_upgrade_checks(config: &Config, models_dir: &Path) -> Vec<Check> {
@@ -1991,6 +2029,13 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
                 status.kwin_type.installed,
             ) {
                 checks.push(kwin_check);
+            }
+            if let Some(wl_ime_check) = wl_ime_type_check(
+                config,
+                status.display_server == DisplayServer::Wayland,
+                status.wl_ime_type.installed,
+            ) {
+                checks.push(wl_ime_check);
             }
         }
     }
@@ -3614,6 +3659,34 @@ mod tests {
         cfg.output.driver_order = Some(vec![crate::config::OutputDriver::KwinType]);
         let err = kwin_type_check(&cfg, true, false).unwrap();
         assert_eq!(err.severity, Severity::Error);
+    }
+
+    #[test]
+    fn wl_ime_type_check_reports_installed_and_configured_states() {
+        let mut cfg = Config::default();
+        assert!(wl_ime_type_check(&cfg, true, false).is_none());
+        assert!(wl_ime_type_check(&cfg, false, true).is_none());
+
+        let installed = wl_ime_type_check(&cfg, true, true).unwrap();
+        assert_eq!(installed.severity, Severity::Ok);
+        assert!(installed.message.contains("opt in"));
+
+        cfg.output.driver_order = Some(vec![
+            crate::config::OutputDriver::WlImeType,
+            crate::config::OutputDriver::Clipboard,
+        ]);
+        assert_eq!(
+            wl_ime_type_check(&cfg, true, true).unwrap().severity,
+            Severity::Ok
+        );
+        assert_eq!(
+            wl_ime_type_check(&cfg, true, false).unwrap().severity,
+            Severity::Error
+        );
+        assert_eq!(
+            wl_ime_type_check(&cfg, false, true).unwrap().severity,
+            Severity::Error
+        );
     }
 
     #[test]

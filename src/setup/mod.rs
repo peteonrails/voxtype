@@ -97,6 +97,8 @@ pub struct OutputChainStatus {
     /// Opt-in only, never in the default chain; reported when installed.
     pub kwtype: OutputToolStatus,
     pub kwin_type: OutputToolStatus,
+    /// Opt-in only, never in the default chain; Wayland input-method-v2.
+    pub wl_ime_type: OutputToolStatus,
     pub ydotool: OutputToolStatus,
     pub ydotool_daemon: bool,
     pub wl_copy: OutputToolStatus,
@@ -345,6 +347,7 @@ const OUTPUT_CHAIN_TOOLS: &[&str] = &[
     "xdotool",
     "kwtype",
     "kwin-type",
+    "wl-ime-type",
     "ydotool",
     "wl-copy",
     "xclip",
@@ -479,6 +482,13 @@ pub fn build_output_chain(
     let kwin_type_note =
         (kwin_type_installed && !on_kde_wayland).then(|| "KDE Plasma Wayland only".to_string());
 
+    // Check wl-ime-type: opt-in Wayland input-method-v2 driver.
+    let wl_ime_type_path = lookup("wl-ime-type");
+    let wl_ime_type_installed = wl_ime_type_path.is_some();
+    let wl_ime_type_available = wl_ime_type_installed && display_server == DisplayServer::Wayland;
+    let wl_ime_type_note = (wl_ime_type_installed && display_server != DisplayServer::Wayland)
+        .then(|| "Wayland only".to_string());
+
     // Check ydotool
     let ydotool_path = lookup("ydotool");
     let ydotool_installed = ydotool_path.is_some();
@@ -609,6 +619,13 @@ pub fn build_output_chain(
             path: kwin_type_path,
             note: kwin_type_note,
         },
+        wl_ime_type: OutputToolStatus {
+            name: "wl-ime-type",
+            installed: wl_ime_type_installed,
+            available: wl_ime_type_available,
+            path: wl_ime_type_path,
+            note: wl_ime_type_note,
+        },
         ydotool: OutputToolStatus {
             name: "ydotool",
             installed: ydotool_installed,
@@ -709,6 +726,7 @@ pub fn configured_primary_method(
             OutputDriver::Xdotool => status.xdotool.available,
             OutputDriver::Kwtype => status.kwtype.available,
             OutputDriver::KwinType => status.kwin_type.available,
+            OutputDriver::WlImeType => status.wl_ime_type.available,
             OutputDriver::Ydotool => status.ydotool.available,
             OutputDriver::Clipboard => status.wl_copy.available,
             OutputDriver::Xclip => status.xclip.available,
@@ -792,6 +810,11 @@ pub fn print_output_chain_status(status: &OutputChainStatus) {
             print_tool_status(&status.kwin_type, true);
         }
 
+        // wl-ime-type: opt-in through driver_order, so shown only when installed.
+        if status.wl_ime_type.installed {
+            print_tool_status(&status.wl_ime_type, true);
+        }
+
         // portal (compiled-in feature, opt-in through driver_order)
         {
             let pad = " ".repeat(14 - "portal".len());
@@ -870,6 +893,7 @@ pub fn print_output_chain_status(status: &OutputChainStatus) {
             "xdotool" => "xdotool (X11 via XTEST)",
             "kwtype" => "kwtype (KDE Plasma Wayland via KWin)",
             "kwin-type" => "kwin-type (KDE Plasma Wayland via KWin >= 6.8)",
+            "wl-ime-type" => "wl-ime-type (Wayland input-method-v2, no key presses)",
             "ydotool" => "ydotool (CJK not supported)",
             "clipboard" => "clipboard (requires manual paste)",
             "fcitx5" => "fcitx5 (input method, no key presses)",
@@ -1891,6 +1915,7 @@ mod tests {
             xdotool: tool("xdotool", false),
             kwtype: tool("kwtype", false),
             kwin_type: tool("kwin-type", false),
+            wl_ime_type: tool("wl-ime-type", false),
             ydotool: tool("ydotool", false),
             ydotool_daemon: false,
             wl_copy: tool("wl-copy", true),
@@ -1935,6 +1960,43 @@ mod tests {
             configured_primary_method(&wayland_status(false), &cfg).as_deref(),
             Some("dotool")
         );
+    }
+
+    #[test]
+    fn wl_ime_type_is_detected_but_never_becomes_default_primary() {
+        let wayland = build_output_chain(
+            DisplayServer::Wayland,
+            true,
+            |tool| match tool {
+                "wl-ime-type" => Some("/usr/bin/wl-ime-type".to_string()),
+                "wl-copy" => Some("/usr/bin/wl-copy".to_string()),
+                _ => None,
+            },
+            false,
+        );
+        assert!(wayland.wl_ime_type.installed);
+        assert!(wayland.wl_ime_type.available);
+        // Never selected unless explicitly opted in via driver_order.
+        assert_eq!(wayland.primary_method.as_deref(), Some("clipboard"));
+
+        let opt_in = output(
+            OutputMode::Type,
+            Some(vec![OutputDriver::WlImeType, OutputDriver::Clipboard]),
+        );
+        assert_eq!(
+            configured_primary_method(&wayland, &opt_in).as_deref(),
+            Some("wl-ime-type")
+        );
+
+        let x11 = build_output_chain(
+            DisplayServer::X11,
+            false,
+            |tool| (tool == "wl-ime-type").then(|| "/usr/bin/wl-ime-type".to_string()),
+            false,
+        );
+        assert!(x11.wl_ime_type.installed);
+        assert!(!x11.wl_ime_type.available);
+        assert_eq!(x11.wl_ime_type.note.as_deref(), Some("Wayland only"));
     }
 
     #[cfg(target_os = "linux")]

@@ -1782,8 +1782,9 @@ impl Daemon {
 
         if config.streaming_active() && !output::supports_streaming(&config.output) {
             tracing::warn!(
-                "Streaming is enabled, but the fcitx5 output driver can't stream. \
-                 Dictation runs in batch mode: text is committed when you finish."
+                "Streaming is enabled, but the configured input-method output driver \
+                 (fcitx5 / wl-ime-type) can't stream. Dictation runs in batch mode: \
+                 text is committed when you finish."
             );
         }
 

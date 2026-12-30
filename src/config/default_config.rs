@@ -390,11 +390,15 @@ fallback_to_clipboard = true
 # Custom driver order for type mode (optional)
 # Default order: wtype -> dotool -> ydotool -> clipboard
 # Customize to prefer a specific driver or change the fallback order.
-# Available drivers: wtype, eitype, portal, dotool, xdotool, kwtype, kwin-type, ydotool, clipboard, xclip, fcitx5
+# Available drivers: wtype, eitype, portal, dotool, xdotool, kwtype, kwin-type, ydotool, clipboard, xclip, fcitx5, wl-ime-type
 # fcitx5 (opt-in) commits text through the fcitx5 input method and the
 # separate fcitx5-dictation add-on, without key presses; with no text field
 # focused, the next driver (clipboard) takes the text:
 #   driver_order = ["fcitx5", "clipboard"]
+# wl-ime-type (opt-in) commits text on Wayland via zwp_input_method_v2 without
+# a running IME daemon or clipboard; with no text-input-v3 field focused, it
+# times out (wl_ime_type_timeout_ms) and falls through to the next driver:
+#   driver_order = ["wl-ime-type", "clipboard"]
 # Example: prefer ydotool over dotool:
 #   driver_order = ["wtype", "ydotool", "dotool", "clipboard"]
 # Example: use only ydotool, no fallback:
@@ -475,6 +479,10 @@ type_delay_ms = 0
 # clipboard output. Prevents a stuck modifier from indefinitely blocking
 # transcription delivery. (default: 750)
 # modifier_release_timeout_ms = 750
+
+# Maximum milliseconds to wait for wl-ime-type to commit each chunk before
+# treating focus as missing and falling back to the next driver (default: 2000)
+# wl_ime_type_timeout_ms = 2000
 
 # Pre/post output hooks (optional)
 # Commands to run before and after typing output. Useful for compositor integration.

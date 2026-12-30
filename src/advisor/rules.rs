@@ -96,6 +96,7 @@ fn active_typing_driver(input: &AdvisorInput) -> Option<&'static str> {
                 OutputDriver::KwinType => "kwin-type",
                 OutputDriver::Ydotool => "ydotool",
                 OutputDriver::Fcitx5 => "fcitx5",
+                OutputDriver::WlImeType => "wl-ime-type",
                 OutputDriver::Uinput
                 | OutputDriver::Clipboard
                 | OutputDriver::Xclip

@@ -3792,12 +3792,13 @@ Custom order of output drivers to try when `mode = "type"`. Each driver is tried
 - `clipboard` - Wayland clipboard via wl-copy
 - `xclip` - X11 clipboard via xclip
 - `fcitx5` - Commits text into the focused text field through the fcitx5 input method, using the separate [fcitx5-dictation](https://github.com/charlielockyer-rice/fcitx5-dictation) add-on, which serves D-Bus `org.fcitx.Fcitx5.Dictation1` at `/dictation`. No key presses and no clipboard, so modifier keys and keyboard layouts don't matter. Not in the default order; add it yourself. It needs Hyprland, Sway or niri to confirm which window has focus; on other compositors it fails like any unavailable driver and the next driver takes the text. When no text field has focus, or it's a password field, it types nothing and the next driver (normally `clipboard`) takes the text. The session then ends with a `copied_no_text_field` or `copied_password_field` outcome, which the Quickshell OSD shows as "Copied to clipboard". A "Copied to clipboard" notification is sent instead only when the OSD can't show it. Ignores `auto_submit` (it can't press Enter). With `fcitx5` in the order, streaming engines run in batch mode. See [Typing Through fcitx5](USER_MANUAL.md#typing-through-fcitx5-no-key-presses).
+- `wl-ime-type` - Commits text directly into the focused `text-input-v3` field on Wayland via [wl-ime-type](https://gitlab.freedesktop.org/emersion/wl-ime-type) (`zwp_input_method_v2`), without a running IME daemon, synthesized key presses, or touching the clipboard. Opt-in only; never in the default order (for example `driver_order = ["wl-ime-type", "clipboard"]`). Long text is split on UTF-8 boundaries to stay under Wayland's 4096-byte message limit. Because `wl-ime-type` waits indefinitely when no `text-input-v3` field has focus (such as XWayland windows), each call is bounded by [`wl_ime_type_timeout_ms`](#wl_ime_type_timeout_ms); a timeout on the first chunk maps to `NoTextField` so the fallback chain advances and reports `copied_no_text_field` when `clipboard` catches it. Because `input-method-v2` cannot synthesize keys, `wl-ime-type` steps aside when `auto_submit = true` or when the text contains line breaks (`\n`/`\r`), and streaming engines fall back to batch mode when `wl-ime-type` is in `driver_order`.
 - `hyprland` - Hyprland's own shortcut dispatcher, through `hyprctl`. **Paste mode only, opt-in.** See [Hyprland-native paste](#hyprland-native-paste) below.
 
 **Default behavior (no driver_order set):**
 The default chain is: wtype → eitype → dotool → ydotool → clipboard → xclip
 
-New drivers such as `xdotool`, `kwin-type`, and `kwtype` are opt-in and are never added to the default chain, so upgrading never changes which driver types your text.
+New drivers such as `xdotool`, `kwin-type`, `kwtype`, `fcitx5`, and `wl-ime-type` are opt-in and are never added to the default chain, so upgrading never changes which driver types your text.
 
 **Examples:**
 
@@ -3825,7 +3826,28 @@ driver_order = ["kwin-type", "eitype", "clipboard"]
 
 # KDE Plasma Wayland: kwtype, then dotool, then the clipboard
 driver_order = ["kwtype", "dotool", "clipboard"]
+
+# Wayland without an IME daemon: wl-ime-type (input-method-v2), then clipboard
+driver_order = ["wl-ime-type", "clipboard"]
 ```
+
+### wl_ime_type_timeout_ms
+
+**Type:** Integer (milliseconds)
+**Default:** `2000`
+**Required:** No
+**Applies to:** `wl-ime-type` output driver
+
+Maximum time to wait for each `wl-ime-type` call to commit text before giving up. When no `text-input-v3` field has focus (such as an unfocused desktop or an XWayland window), `wl-ime-type` waits indefinitely for compositor activation; timing out on the first chunk returns `NoTextField` so the fallback chain advances to the next driver (typically `clipboard`).
+
+**Example:**
+```toml
+[output]
+driver_order = ["wl-ime-type", "clipboard"]
+wl_ime_type_timeout_ms = 1000
+```
+
+Also available as `--wl-ime-type-timeout-ms 1000`, `VOXTYPE_WL_IME_TYPE_TIMEOUT_MS=1000`, or `voxtype config set output.wl_ime_type_timeout_ms 1000`.
 
 **CLI override:**
 ```bash
