@@ -1,6 +1,6 @@
 #!/bin/bash
 # Package voxtype 2.0 for distribution
-# Creates .deb and .rpm packages from the unified single binary
+# Creates .deb, .rpm and .pkg.tar.zst packages from the unified single binary
 #
 # ============================================================================
 # BUILD STRATEGY (2.0 single-binary architecture)
@@ -16,9 +16,8 @@
 # /usr/bin/voxtype with no wrapper script or post-install symlink switching.
 #
 # Requirements:
-#   - fpm: gem install fpm
-#   - rpmbuild (for rpm): sudo dnf install rpm-build
-#   - ar, tar (for deb validation)
+#   - nfpm: https://nfpm.goreleaser.com/docs/install/ (metadata in nfpm.yaml)
+#   - ar, tar, zstd, rpm (for package validation)
 #   - cargo (renders the man pages via `cargo xtask man`; no voxtype build)
 #
 # Usage:
@@ -27,8 +26,11 @@
 #   ./scripts/package.sh --deb-only 2.0.0-rc.1
 #   ./scripts/package.sh --skip-build 2.0.0-rc.1
 #   ./scripts/package.sh --arch aarch64 --skip-build 2.0.0-rc.1
+#   ./scripts/package.sh --formats "deb rpm archlinux" --skip-build 2.0.0-rc.1
 #
 # Options:
+#   --formats F   Space-separated list of deb, rpm, archlinux
+#                 (default: "deb rpm")
 #   --deb-only    Build only the Debian package
 #   --rpm-only    Build only the RPM package
 #   --skip-build  Skip building the binary (use existing release asset)
@@ -39,8 +41,7 @@
 set -e
 
 # Parse options
-BUILD_DEB=true
-BUILD_RPM=true
+FORMATS="deb rpm"
 SKIP_BUILD=false
 VALIDATE=true
 RELEASE="1"
@@ -48,12 +49,16 @@ TARGET_ARCH="${TARGET_ARCH:-x86_64}"  # Default to x86_64, allow env override
 
 while [[ "${1:-}" == --* ]]; do
     case "$1" in
+        --formats)
+            FORMATS="$2"
+            shift 2
+            ;;
         --deb-only)
-            BUILD_RPM=false
+            FORMATS="deb"
             shift
             ;;
         --rpm-only)
-            BUILD_DEB=false
+            FORMATS="rpm"
             shift
             ;;
         --skip-build)
@@ -95,6 +100,17 @@ case "$TARGET_ARCH" in
         exit 1
         ;;
 esac
+
+for format in $FORMATS; do
+    case "$format" in
+        deb|rpm|archlinux) ;;
+        *)
+            echo "Error: Unknown package format: $format"
+            echo "Supported: deb, rpm, archlinux"
+            exit 1
+            ;;
+    esac
+done
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
@@ -248,6 +264,23 @@ validate_rpm() {
     return 0
 }
 
+# Validate a pacman package: architecture, and /usr/bin/voxtype left to the
+# install script (see packaging/scripts/postinstall.sh)
+validate_archlinux() {
+    local file="$1" list
+    echo "  Validating $file..."
+    if ! tar --zstd -xOf "$file" .PKGINFO | grep -qx "arch = ${TARGET_ARCH}"; then
+        echo "  ERROR: Package architecture is not ${TARGET_ARCH}"
+        return 1
+    fi
+    list=$(tar --zstd -tf "$file")
+    if ! grep -qx 'usr/lib/voxtype/voxtype' <<< "$list" || grep -qx 'usr/bin/voxtype' <<< "$list"; then
+        echo "  ERROR: Binary must be packaged as /usr/lib/voxtype/voxtype only"
+        return 1
+    fi
+    echo "  Validation passed"
+}
+
 # Validate the unified 2.0 binary before staging
 validate_binary() {
     local binary="$1"
@@ -305,10 +338,11 @@ validate_binary() {
 echo "=== Packaging voxtype v${VERSION} (${TARGET_ARCH}) ==="
 echo ""
 
-# Check for fpm
-if ! command -v fpm &> /dev/null; then
-    echo "Error: fpm is required but not installed."
-    echo "Install with: gem install fpm"
+# Check for nfpm
+if ! command -v nfpm &> /dev/null; then
+    echo "Error: nfpm is required but not installed."
+    echo "Install with: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest"
+    echo "or see https://nfpm.goreleaser.com/docs/install/"
     exit 1
 fi
 
@@ -552,175 +586,42 @@ fi
 chmod 644 "$STAGING/usr/share/man/man1/"*.1
 echo "  Included ${MAN_COUNT} man pages"
 
-# Post-install script (identical for x86_64 and aarch64: single binary,
-# runtime CPU SIMD dispatch and dlopen Vulkan GPU acceleration).
-cat > "$STAGING/postinstall.sh" << 'POSTINST'
-#!/bin/sh
-# Voxtype post-installation script
+export VERSION RELEASE STAGING
+export NFPM_ARCH="$DEB_ARCH"
 
-# Remove obsolete 1.x multi-binary/worker/ONNX artifacts left from earlier
-# packages while preserving all 2.0 companion binaries (voxtype-osd*,
-# voxtype-audio-bridge, voxtype-meetings-gtk4, meeting-speaker-host).
-for dir in /usr/lib/voxtype /usr/lib64/voxtype; do
-    [ -d "$dir" ] || continue
-    for name in voxtype-avx2 voxtype-avx512 voxtype-vulkan voxtype-rocm voxtype-baseline \
-        voxtype-native voxtype-cpu voxtype-wrapper.sh; do
-        rm -f "$dir/$name"
-    done
-    for path in "$dir"/voxtype-cuda* "$dir"/voxtype-rocm* "$dir"/voxtype-onnx* \
-        "$dir"/voxtype-parakeet* "$dir"/voxtype-gguf-worker* "$dir"/voxtype-aarch64-*; do
-        [ -e "$path" ] || [ -L "$path" ] || continue
-        rm -f "$path"
-    done
-    for subdir in cuda-12 cuda-13 migraphx package-variants; do
-        if [ -L "$dir/$subdir" ] || [ -f "$dir/$subdir" ]; then
-            rm -f "$dir/$subdir"
-        elif [ -d "$dir/$subdir" ]; then
-            rm -rf "$dir/$subdir"
-        fi
-    done
+package_file() {
+    case "$1" in
+        deb)       echo "${RELEASE_DIR}/voxtype_${VERSION}-${RELEASE}_${DEB_ARCH}.deb" ;;
+        rpm)       echo "${RELEASE_DIR}/voxtype-${VERSION}-${RELEASE}.${TARGET_ARCH}.rpm" ;;
+        archlinux) echo "${RELEASE_DIR}/voxtype-${VERSION}-${RELEASE}-${TARGET_ARCH}.pkg.tar.zst" ;;
+    esac
+}
+
+build_package() {
+    local format="$1" file
+    file="$(package_file "$format")"
+    echo ""
+    echo "Building ${format} package (${TARGET_ARCH})..."
+    rm -f "$file"
+    if [[ "$format" == "archlinux" ]]; then
+        mv "$STAGING/usr/bin/voxtype" "$STAGING/usr/lib/voxtype/voxtype"
+    fi
+    nfpm package --config nfpm.yaml --packager "$format" --target "$file"
+    if [[ "$format" == "archlinux" ]]; then
+        mv "$STAGING/usr/lib/voxtype/voxtype" "$STAGING/usr/bin/voxtype"
+    fi
+
+    if [[ "$VALIDATE" == "true" ]] && ! "validate_${format}" "$file"; then
+        echo ""
+        echo "ERROR: ${format} package validation failed!"
+        rm -f "$file"
+        exit 1
+    fi
+}
+
+for format in $FORMATS; do
+    build_package "$format"
 done
-rm -f /run/voxtype-backend-upgrade
-
-# Restore SELinux context if available (for Fedora/RHEL)
-if command -v restorecon >/dev/null 2>&1; then
-    restorecon /usr/bin/voxtype 2>/dev/null || true
-fi
-
-echo ""
-echo "=== Voxtype Post-Installation ==="
-echo ""
-echo "To complete setup:"
-echo ""
-echo "  1. Bind push-to-talk in your compositor (no special permissions):"
-echo "       voxtype setup compositor hyprland   (or sway, river)"
-echo "     or bind 'voxtype record toggle' in your desktop's keyboard shortcuts,"
-echo "     then set enabled = false under [hotkey] in ~/.config/voxtype/config.toml"
-echo ""
-echo "     If you can't bind keys in your desktop, the built-in hotkey can"
-echo "     read the keyboard instead if you join the 'input' group, but that"
-echo "     lets every program read every keystroke:"
-echo "       sudo usermod -aG input \$USER   (then log out and back in)"
-echo ""
-echo "  2. Start voxtype:"
-echo "     systemctl --user enable --now voxtype"
-echo ""
-echo "     With no model yet, voxtype offers to download one for this machine or to use the cloud."
-echo "     To download the recommended model now: voxtype setup first-run --download"
-echo ""
-echo "Using a coding agent (Claude Code, Codex, Gemini CLI, ...)? Run"
-echo "  voxtype setup skill"
-echo "to teach it to configure voxtype for this machine."
-echo ""
-POSTINST
-chmod +x "$STAGING/postinstall.sh"
-
-# Post-uninstall script - minimal for package manager compatibility
-cat > "$STAGING/postuninstall.sh" << 'POSTRM'
-#!/bin/sh
-# Voxtype post-uninstall script
-# Nothing to do - binary is removed with package
-POSTRM
-chmod +x "$STAGING/postuninstall.sh"
-
-DESCRIPTION="Push-to-talk voice-to-text for Linux. Optimized for Wayland, works on X11 too."
-
-# Common fpm options (architecture is set per package format below)
-FPM_OPTS=(
-    --name voxtype
-    --version "$VERSION"
-    --iteration "$RELEASE"
-    --maintainer "Peter Jackson <pete@peteonrails.com>"
-    --url "https://voxtype.io"
-    --license "MIT"
-    --description "$DESCRIPTION"
-    --after-install "$STAGING/postinstall.sh"
-    --after-remove "$STAGING/postuninstall.sh"
-    --config-files /etc/voxtype/config.toml
-    -C "$STAGING"
-)
-
-# voxtype-osd-gtk4 links libgtk-4 and libgtk4-layer-shell; without them the
-# loader exits 127 and the OSD never starts (#857). Recommends keeps headless
-# installs lean and lets the rpm install where gtk4-layer-shell is not packaged
-# (AlmaLinux/RHEL, openSUSE Leap, ALT; #1301). fpm has no rpm weak-dependency
-# flag, so we pass --rpm-tag "Recommends: ...".
-# Ubuntu 24.04 does not package libgtk4-layer-shell0 (25.04+ and Debian
-# trixie+ do), so apt skips that Recommends there.
-# Vulkan is dlopened at runtime by voxasr-vk when libvulkan.so.1 is present,
-# so it is recommended rather than required on both deb and rpm.
-# On rpm, library dependencies use ELF sonames ("()(64bit)" is identical on
-# x86_64 and aarch64) instead of Fedora package names, so dnf, zypper, and
-# apt-rpm each resolve their own distro package (#1301).
-
-# Build deb
-DEB_FILE="${RELEASE_DIR}/voxtype_${VERSION}-${RELEASE}_${DEB_ARCH}.deb"
-if [[ "$BUILD_DEB" == "true" ]]; then
-    echo ""
-    echo "Building deb package (${DEB_ARCH})..."
-    rm -f "$DEB_FILE"
-    fpm -s dir -t deb \
-        "${FPM_OPTS[@]}" \
-        --architecture "$DEB_ARCH" \
-        --depends "libasound2 | libasound2t64" \
-        --depends libc6 \
-        --depends curl \
-        --deb-recommends pipewire-alsa \
-        --deb-recommends wtype \
-        --deb-recommends wl-clipboard \
-        --deb-recommends libvulkan1 \
-        --deb-recommends "libgtk-4-1" \
-        --deb-recommends libgtk4-layer-shell0 \
-        --deb-suggests ydotool \
-        --deb-suggests libnotify-bin \
-        --package "$DEB_FILE" \
-        usr etc
-
-    echo "  Created: $DEB_FILE"
-
-    # Validate the deb package
-    if [[ "$VALIDATE" == "true" ]]; then
-        if ! validate_deb "$DEB_FILE"; then
-            echo ""
-            echo "ERROR: Debian package validation failed!"
-            rm -f "$DEB_FILE"
-            exit 1
-        fi
-    fi
-fi
-
-# Build rpm
-RPM_FILE="${RELEASE_DIR}/voxtype-${VERSION}-${RELEASE}.${TARGET_ARCH}.rpm"
-if [[ "$BUILD_RPM" == "true" ]]; then
-    echo ""
-    echo "Building rpm package (${TARGET_ARCH})..."
-    rm -f "$RPM_FILE"
-    fpm -s dir -t rpm \
-        "${FPM_OPTS[@]}" \
-        --architecture "$TARGET_ARCH" \
-        --depends "libasound.so.2()(64bit)" \
-        --depends "glibc" \
-        --depends "curl" \
-        --rpm-tag "Recommends: pipewire-alsa" \
-        --rpm-tag "Recommends: libvulkan.so.1()(64bit)" \
-        --rpm-tag "Recommends: libgtk-4.so.1()(64bit)" \
-        --rpm-tag "Recommends: libgtk4-layer-shell.so.0()(64bit)" \
-        --rpm-summary "$DESCRIPTION" \
-        --package "$RPM_FILE" \
-        usr etc
-
-    echo "  Created: $RPM_FILE"
-
-    # Validate the rpm package
-    if [[ "$VALIDATE" == "true" ]]; then
-        if ! validate_rpm "$RPM_FILE"; then
-            echo ""
-            echo "ERROR: RPM package validation failed!"
-            rm -f "$RPM_FILE"
-            exit 1
-        fi
-    fi
-fi
 
 # Cleanup handled by trap
 
@@ -728,18 +629,6 @@ echo ""
 echo "=== Packaging complete ==="
 echo ""
 
-# Show summary
-if [[ "$BUILD_DEB" == "true" && -f "$DEB_FILE" ]]; then
-    echo "Debian package: $DEB_FILE"
-    echo "  Install: sudo dpkg -i $DEB_FILE"
-    echo "  Test:    dpkg-deb --info $DEB_FILE"
-fi
-
-if [[ "$BUILD_RPM" == "true" && -f "$RPM_FILE" ]]; then
-    echo ""
-    echo "RPM package: $RPM_FILE"
-    echo "  Install: sudo rpm -i $RPM_FILE"
-fi
-
-echo ""
-ls -lh "$RELEASE_DIR"/*.{deb,rpm} 2>/dev/null || true
+for format in $FORMATS; do
+    ls -lh "$(package_file "$format")"
+done

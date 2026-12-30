@@ -201,6 +201,9 @@ sudo dnf install ./voxtype-2.0.0-1.x86_64.rpm
 # x86_64 (openSUSE Tumbleweed / Leap)
 sudo zypper install --allow-unsigned-rpm ./voxtype-2.0.0-1.x86_64.rpm
 
+# x86_64 (ALT Linux; the path must be absolute)
+sudo apt-get update && sudo apt-get install "$PWD/voxtype-2.0.0-1.x86_64.rpm"
+
 # ARM64 / Snapdragon X
 wget https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-1.aarch64.rpm
 sudo dnf install ./voxtype-2.0.0-1.aarch64.rpm
