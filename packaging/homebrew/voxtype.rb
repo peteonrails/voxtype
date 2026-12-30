@@ -1,38 +1,37 @@
 class Voxtype < Formula
   desc "Push-to-talk voice-to-text for Linux and macOS"
   homepage "https://voxtype.io"
-  version "1.4.5"
+  version "2.0.0"
   license "MIT"
   head "https://github.com/peteonrails/voxtype.git", branch: "main"
 
-  conflicts_with "voxtype-rc", because: "both install the voxtype binary"
+  conflicts_with "voxtype-rc", because: "both install a `voxtype` binary"
 
   on_linux do
     on_intel do
-      url "https://github.com/peteonrails/voxtype/releases/download/v1.4.5/voxtype-1.4.5-linux-x86_64-avx2"
-      sha256 "35f3b942da26d7e4f0b2a069fae5a74de2ccff8571678205994f951f64c3ce0c"
+      url "https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-linux-x86_64"
+      sha256 "34e097e00f46ffc45d16fbbd5511cf931986159349102cecc4c90f6782ba91de"
     end
 
     on_arm do
-      url "https://github.com/peteonrails/voxtype/releases/download/v1.4.5/voxtype-1.4.5-linux-aarch64-cpu"
-      sha256 "a36b8b515b3fe95aa0f08bfbb9e13bc1e55e356e82556ad6061fcdb49f974160"
+      url "https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-linux-aarch64"
+      sha256 "7f820d448fd50e603751a5ae7bc6c52dedde3b2ea82817991b0c9e552e8243b4"
     end
 
     depends_on "alsa-lib"
   end
 
   on_macos do
-    url "https://github.com/peteonrails/voxtype/archive/refs/tags/v1.4.5.tar.gz"
-    sha256 "c76f2032f0a7af089a52ba966b91667297552f61eaf07b49e19ba30a09627e4d"
+    url "https://github.com/peteonrails/voxtype/archive/refs/tags/v2.0.0.tar.gz"
+    sha256 "9362ca5f6870f6ce2dc68041c471ebce458007f065f69a03e0f3d331e9c5c677"
 
-    depends_on "cmake" => :build
     depends_on "pkg-config" => :build
     depends_on "rust" => :build
   end
 
   def install
     if OS.linux?
-      binary = Hardware::CPU.arm? ? "voxtype-1.4.5-linux-aarch64-cpu" : "voxtype-1.4.5-linux-x86_64-avx2"
+      binary = Hardware::CPU.arm? ? "voxtype-2.0.0-linux-aarch64" : "voxtype-2.0.0-linux-x86_64"
       bin.install binary => "voxtype"
     else
       system "cargo", "install", *std_cargo_args
@@ -46,20 +45,23 @@ class Voxtype < Formula
   def caveats
     if OS.linux?
       <<~EOS
-        Voxtype stable (#{version}) installed.
-        To test 2.0 release candidates instead, install `peteonrails/voxtype/voxtype-rc`.
+        Voxtype 2.0 unified binary installed (runtime CPU SIMD + Vulkan GPU via VoxASR).
 
         Get started:
-          1. Download a speech model:
-               voxtype setup --download
+          1. Download a recommended model:
+               voxtype setup first-run --download
           2. Configure your compositor hotkey (recommended, no input group needed):
                voxtype setup compositor hyprland   # or sway, river
              Or add yourself to the input group for evdev hotkeys:
                sudo usermod -aG input $USER
-          3. Start the daemon:
+          3. Start the daemon (or use zero-daemon one-shot mode with 0 MB idle RAM):
                voxtype daemon
+               # or: voxtype --oneshot record toggle
              Or install the systemd user service:
                voxtype setup systemd
+
+        Upgrading from 1.x? Check for retired ONNX models or old shims with:
+          voxtype setup migrate
 
         Install a typing driver for your desktop (e.g. wtype on Wayland, dotool, or ydotool).
         Check setup health anytime with: voxtype doctor
