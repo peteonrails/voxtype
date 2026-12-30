@@ -1,5 +1,5 @@
 Name:           voxtype
-Version:        2.0.0
+Version:        2.0.1
 Release:        1%{?dist}
 Summary:        Push-to-talk voice-to-text for Linux
 
@@ -334,6 +334,19 @@ fi
 %{vt_libdir}/voxtype-meetings-gtk4
 
 %changelog
+* Wed Dec 30 2026 Peter Jackson <pete@peteonrails.com> - 2.0.1-1
+- Default new installs and `setup --download` to `parakeet-ultra-Q4_K_M.gguf`
+  while preserving existing configurations.
+- Pipe `wtype` text via stdin (`#1306`), harden `wtype 0.5` and Hyprland
+  XWayland handling (`#1307`), and keep type-mode clipboard fallback from
+  auto-pasting (`#1308`).
+- Fix Linux tray deadlock on "Dismiss reminder" (`#1309`) and name desktop
+  entries after their window app IDs (`#1318`).
+- Bump `voxasr` for Handy Qwen3-ASR 0.6B/1.7B Q8_0 GGUF loading (`#1310`).
+- macOS: native paste output and Accessibility checks (`#1315`), `flock`
+  instance locks and child zombie reaping (`#1316`), and unusable hotkey
+  warnings (`#1317`).
+
 * Tue Dec 29 2026 Peter Jackson <pete@peteonrails.com> - 2.0.0-1
 - Unified single-binary 2.0 release backed by voxasr (native GGUF engines,
   runtime CPU SIMD dispatch, dlopen Vulkan GPU acceleration, and cross-distro

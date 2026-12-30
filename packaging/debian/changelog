@@ -1,3 +1,19 @@
+voxtype (2.0.1-1) unstable; urgency=medium
+
+  * Default new installs and setup --download to parakeet-ultra-Q4_K_M.gguf
+    while preserving existing configurations.
+  * Pipe wtype text over stdin with LC_ALL=C.UTF-8, harden wtype 0.5 and
+    Hyprland XWayland handling (#1306, #1307), and keep type-mode clipboard
+    fallback from auto-pasting (#1308).
+  * Fix Linux tray deadlock on "Dismiss reminder" (#1309) and rename desktop
+    entries to match window app IDs for KDE Plasma taskbar icons (#1318).
+  * Bump voxasr for Handy Qwen3-ASR 0.6B/1.7B Q8_0 GGUF loading (#1310).
+  * macOS: native paste output and Accessibility doctor checks (#1315),
+    flock locking and child zombie reaping (#1316), and unusable hotkey
+    warnings (#1317).
+
+ -- Peter Jackson <pete@peteonrails.com>  Wed, 30 Dec 2026 15:15:00 -0500
+
 voxtype (2.0.0-1) unstable; urgency=medium
 
   * Unified single-binary 2.0 release backed by voxasr (native GGUF engines,
