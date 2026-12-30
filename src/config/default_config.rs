@@ -671,6 +671,9 @@ enabled = true
 backend = "energy"
 threshold = 0.5      # 0.0 = sensitive, 1.0 = aggressive
 min_speech_duration_ms = 100  # Minimum speech required
+# Score Silero VAD incrementally during batch recording to reduce stop latency
+# (applies only to the whisper/Silero backend; default: false).
+# streaming_check = false
 
 [meeting]
 # Meeting mode: record and transcribe calls and long sessions with

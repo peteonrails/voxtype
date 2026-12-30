@@ -1456,6 +1456,20 @@ pub struct Cli {
     #[arg(long, value_name = "MS", help_heading = "VAD", hide_short_help = true)]
     pub vad_min_speech_ms: Option<u32>,
 
+    /// Score Silero VAD incrementally during batch recording to reduce stop latency
+    #[arg(
+        long,
+        help_heading = "VAD",
+        hide_short_help = true,
+        long_help = "Score Silero VAD incrementally on live capture chunks during normal batch\n\
+        recording so stop-time VAD only needs to finish the trailing tail.\n\
+        Applies only when the Whisper/Silero VAD backend is active; falls back\n\
+        transparently to a full VAD pass if chunks are dropped or the audio\n\
+        prefix does not match.\n\
+        Env: VOXTYPE_VAD_STREAMING_CHECK"
+    )]
+    pub vad_streaming_check: bool,
+
     // -- Local LLM --
     /// Dictation cleanup backend: command, omarchy or openai (models add ~2-6 s per dictation)
     #[arg(

@@ -5793,6 +5793,30 @@ enabled = true
 min_speech_duration_ms = 200  # Require at least 200ms of speech
 ```
 
+### streaming_check
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+
+Score Silero VAD incrementally on live audio chunks during normal batch recording so stop-time VAD only has to finish the trailing tail instead of running over the full recording after you stop speaking.
+
+- Applies only when the Whisper/Silero VAD backend is active (`backend = "whisper"`, or `backend = "auto"` with the Whisper engine) during normal batch recording.
+- Ignored by Energy VAD, native streaming, eager processing, and meetings.
+- Before reusing live probabilities, Voxtype verifies that the scored audio prefix matches the finalized capture buffer exactly; if chunks were dropped or the prefix differs, it transparently falls back to a full `detect()` pass.
+- ASR still receives the full original recording (with existing trailing-silence trimming unchanged).
+
+**Example:**
+```toml
+[vad]
+enabled = true
+backend = "whisper"
+streaming_check = true
+```
+
+**CLI override:** `--vad-streaming-check`
+**Environment variable:** `VOXTYPE_VAD_STREAMING_CHECK`
+
 ---
 
 ## [meeting]

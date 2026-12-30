@@ -887,6 +887,9 @@ fn apply_vad_overrides(config: &mut config::Config, cli: &Cli) {
     if let Some(min_speech) = cli.vad_min_speech_ms {
         config.vad.min_speech_duration_ms = min_speech;
     }
+    if cli.vad_streaming_check {
+        config.vad.streaming_check = true;
+    }
 }
 
 /// `--post-process-*` and `--summary-*` (and their VOXTYPE_ variables).
@@ -1454,5 +1457,19 @@ mod dictation_flag_tests {
         let cli = Cli::parse_from(["voxtype", "--additional-hotkey", ""]);
         apply_cli_overrides(&mut config, &cli);
         assert!(config.hotkey.additional_keys.is_empty());
+    }
+
+    #[test]
+    fn vad_streaming_check_flag_enables_incremental_vad() {
+        let mut config = config::Config::default();
+        assert!(!config.vad.streaming_check);
+
+        let cli = Cli::parse_from(["voxtype"]);
+        apply_cli_overrides(&mut config, &cli);
+        assert!(!config.vad.streaming_check);
+
+        let cli = Cli::parse_from(["voxtype", "--vad-streaming-check"]);
+        apply_cli_overrides(&mut config, &cli);
+        assert!(config.vad.streaming_check);
     }
 }

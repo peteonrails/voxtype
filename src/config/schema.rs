@@ -3036,6 +3036,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Model file for the Whisper VAD backend. Unset uses the default models directory.",
     ),
     spec(
+        "vad.streaming_check",
+        "vad",
+        "streaming_check",
+        KeyType::Bool,
+        "Voice detection",
+        "Incremental Silero VAD",
+        "Score Silero VAD incrementally during batch recording so stop-time VAD only finishes the trailing tail.",
+    ),
+    spec(
         "whisper.eager_chunk_secs",
         "whisper",
         "eager_chunk_secs",
@@ -5002,6 +5011,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         }
         "vad.min_speech_duration_ms" => json!(cfg.vad.min_speech_duration_ms),
         "vad.model" => opt_str(cfg.vad.model.as_ref()),
+        "vad.streaming_check" => json!(cfg.vad.streaming_check),
         "whisper.eager_chunk_secs" => json!(cfg.whisper.eager_chunk_secs),
         "whisper.streaming" => json!(cfg.whisper.streaming),
         "whisper.remote_timeout_secs" => json!(cfg.whisper.remote_timeout_secs),

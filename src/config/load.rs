@@ -87,6 +87,7 @@ fn apply_env_overrides(config: &mut Config, env: &Env) {
     config.audio.apply_env(env);
     config.output.apply_env(env);
     config.text.apply_env(env);
+    config.vad.apply_env(env);
     config.meeting.apply_env(env);
     SonioxConfig::apply_env(&mut config.soniox, env);
     DeepgramConfig::apply_env(&mut config.deepgram, env);
@@ -572,6 +573,7 @@ mod tests {
                 c.text.repair_sentence_breaks
             }),
             Flag("VOXTYPE_FORMAT_NUMBERS", |c| c.text.format_numbers),
+            Flag("VOXTYPE_VAD_STREAMING_CHECK", |c| c.vad.streaming_check),
             Flag("VOXTYPE_MEETING_ANNOUNCE_RECORDING", |c| {
                 c.meeting.announce_recording
             }),
@@ -736,6 +738,7 @@ mod tests {
             include_str!("audio.rs"),
             include_str!("output.rs"),
             include_str!("text.rs"),
+            include_str!("vad.rs"),
             include_str!("meeting.rs"),
         ];
         let mut read = std::collections::BTreeSet::new();

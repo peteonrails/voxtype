@@ -436,6 +436,9 @@ enabled = true
 backend = "energy"
 threshold = 0.5
 min_speech_duration_ms = 100
+# Score Silero VAD incrementally during batch recording to reduce stop latency
+# (applies only to the whisper/Silero backend; default: false).
+# streaming_check = false
 
 [status]
 # Status display icons for Waybar/tray integrations

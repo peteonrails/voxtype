@@ -1553,6 +1553,14 @@ gguf_backend = "cpu"
     }
 
     #[test]
+    fn set_key_sets_vad_streaming_check() {
+        let (_dir, path) = full_config();
+        assert!(!reload(&path).vad.streaming_check);
+        set_key(path.clone(), "vad.streaming_check", "true").unwrap();
+        assert!(reload(&path).vad.streaming_check);
+    }
+
+    #[test]
     fn set_key_writes_each_scalar_type() {
         let (_dir, path) = full_config();
 

@@ -1621,6 +1621,8 @@ pub struct Daemon {
     eager_decoded: Arc<std::sync::atomic::AtomicBool>,
     // Voice Activity Detection (filters silence-only recordings)
     vad: Option<Arc<dyn crate::vad::VoiceActivityDetector>>,
+    // Active opt-in incremental Silero VAD worker for normal batch capture (#1276)
+    streaming_vad: Option<crate::vad::StreamingVadSession>,
     // Meeting mode daemon (optional, created when meeting starts)
     /// The running meeting, its chunks processed on the worker's thread
     meeting_daemon: Option<MeetingWorker>,
@@ -1951,6 +1953,7 @@ impl Daemon {
             eager_chunk_tasks: Vec::new(),
             eager_decoded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             vad,
+            streaming_vad: None,
             meeting_daemon: None,
             meeting_resume: None,
             meeting_spool: None,
@@ -2525,6 +2528,14 @@ impl Daemon {
         self.dead_input_rx = None;
     }
 
+    /// Whether the current batch capture should run incremental Silero VAD (#1276).
+    fn should_use_streaming_vad(&self) -> bool {
+        self.config.vad.enabled
+            && self.config.vad.streaming_check
+            && !self.config.whisper.eager_processing
+            && self.vad.is_some()
+    }
+
     /// Hold the "listening" cues until the device delivers real samples
     /// (see [`audio::wait_for_signal`]). Returns the chunk that proved the
     /// device warm, which the caller must hand to the chunk pump.
@@ -2536,6 +2547,19 @@ impl Daemon {
             return None;
         }
         audio::wait_for_signal(chunk_rx, DEVICE_WARMUP_TIMEOUT).await
+    }
+
+    /// Like [`Self::await_device_warmup`], also collecting any leading
+    /// all-zero chunks skipped during warm-up so incremental VAD observes the
+    /// exact prefix stored in the capture buffer.
+    async fn await_device_warmup_with_skipped(
+        &self,
+        chunk_rx: &mut tokio::sync::mpsc::Receiver<Vec<f32>>,
+    ) -> (Option<Vec<f32>>, Vec<Vec<f32>>) {
+        if !self.config.audio.wait_for_device {
+            return (None, Vec::new());
+        }
+        audio::wait_for_signal_with_skipped(chunk_rx, DEVICE_WARMUP_TIMEOUT).await
     }
 
     /// Start a batch (non-streaming) audio capture. `track_silence` arms
@@ -2574,32 +2598,54 @@ impl Daemon {
                     // independently of this channel. The warm chunk goes to
                     // the chunk pump below, so the OSD, the silence tracker
                     // and the dead-input guard see the first real samples.
-                    let warm_chunk = self.await_device_warmup(&mut chunk_rx).await;
+                    let (warm_chunk, skipped_zero_chunks) =
+                        self.await_device_warmup_with_skipped(&mut chunk_rx).await;
                     self.is_external_trigger = track_silence;
                     let speech_tracker = self.new_speech_tracker(track_silence);
                     self.silence_tracker = speech_tracker.clone();
                     let guard = self.start_dead_input_guard();
                     let sink = self.level_hub.as_ref().map(|hub| hub.frame_sink());
 
-                    // Cancel any prior emitter (defensive; should be idle).
+                    // Cancel any prior emitter and incremental VAD session (defensive).
                     if let Some(handle) = self.level_emitter_task.take() {
                         handle.abort();
                     }
+                    self.streaming_vad = None;
+                    let mut vad_tap = None;
+                    if self.should_use_streaming_vad() {
+                        if let Some(mut session) = self
+                            .vad
+                            .as_ref()
+                            .and_then(|vad| vad.start_streaming_session())
+                        {
+                            if let Some(tap) = session.take_tap() {
+                                for zeros in skipped_zero_chunks {
+                                    tap.try_send(zeros);
+                                }
+                                vad_tap = Some(tap);
+                                self.streaming_vad = Some(session);
+                            }
+                        }
+                    }
+
                     // With no consumer, chunk_rx is dropped, as it was before
                     // silence tracking and the dead-input guard existed.
                     if audio::levels::needs_chunk_pump(
                         sink.is_some(),
                         speech_tracker.is_some(),
                         guard.is_some(),
+                        vad_tap.is_some(),
                     ) {
-                        self.level_emitter_task = Some(audio::levels::spawn_chunk_pump(
-                            chunk_rx,
-                            warm_chunk,
-                            sink,
-                            None,
-                            speech_tracker,
-                            guard,
-                        ));
+                        self.level_emitter_task =
+                            Some(audio::levels::spawn_chunk_pump_with_vad_tap(
+                                chunk_rx,
+                                warm_chunk,
+                                sink,
+                                None,
+                                speech_tracker,
+                                guard,
+                                vad_tap,
+                            ));
                     }
                     self.capture_notices.clear();
                     Ok(capture)
@@ -4025,6 +4071,9 @@ impl Daemon {
         if state.is_recording() {
             tracing::info!("Recording cancelled");
 
+            self.stop_level_emitter();
+            self.streaming_vad = None;
+
             // Stop recording and discard audio
             if let Some(mut capture) = audio_capture.take() {
                 let _ = capture.stop().await;
@@ -4281,6 +4330,7 @@ impl Daemon {
             }
         } else {
             self.stop_level_emitter();
+            self.streaming_vad = None;
             if let Some(mut capture) = audio_capture.take() {
                 let _ = capture.stop().await;
             }
@@ -6980,6 +7030,9 @@ impl Daemon {
         // its finished JoinHandle does not keep the model resident while idle (#796).
         self.model_load_task = None;
         self.dictation_timing = None;
+        if self.standby_capture.is_none() {
+            self.streaming_vad = None;
+        }
 
         self.discard_recording_overrides();
         // The recording is over and no output will be delivered; drop the
@@ -7323,6 +7376,7 @@ impl Daemon {
             tracing::debug!("Closing the standby capture");
             let _ = capture.stop().await;
             self.stop_level_emitter();
+            self.streaming_vad = None;
         }
     }
 
@@ -7491,8 +7545,10 @@ impl Daemon {
         let duration = state.recording_duration().unwrap_or_default();
         tracing::info!("Recording stopped ({:.1}s)", duration.as_secs_f32());
 
-        // Tear down the OSD audio-frame emitter for this session.
+        // Tear down the OSD audio-frame emitter for this session (which also
+        // closes the incremental Silero VAD tap so the worker can finish draining).
         self.stop_level_emitter();
+        let streaming_vad = self.streaming_vad.take();
 
         // Stop recording before waiting on model loading or doing any
         // transcription work, then restore media immediately.
@@ -7534,7 +7590,12 @@ impl Daemon {
                     // Voice Activity Detection: skip if no speech detected
                     let mut speech_secs: Option<f32> = None;
                     if let Some(ref vad) = self.vad {
-                        match vad.detect(&samples) {
+                        let vad_result = if let Some(session) = streaming_vad {
+                            session.finish(&samples)
+                        } else {
+                            vad.detect(&samples)
+                        };
+                        match vad_result {
                             Ok(result) if !result.has_speech => {
                                 self.report_no_speech(&result).await;
                                 self.publish_empty_outcome();
@@ -15924,6 +15985,43 @@ mod tests {
         assert_eq!(
             typed, "First segment. Second segment. Third segment. Tail.",
             "each streamed segment must be typed exactly once"
+        );
+    }
+
+    #[test]
+    fn streaming_vad_is_opt_in_and_gated_off_for_eager_and_disabled_vad() {
+        let mut cfg = Config::default();
+        cfg.vad.enabled = true;
+        cfg.vad.backend = crate::config::VadBackend::Energy;
+        cfg.vad.streaming_check = false;
+        let mut daemon = Daemon::new(cfg, None);
+        assert!(
+            !daemon.should_use_streaming_vad(),
+            "off by default when streaming_check = false"
+        );
+
+        daemon.config.vad.streaming_check = true;
+        assert!(daemon.should_use_streaming_vad());
+        assert!(
+            daemon
+                .vad
+                .as_ref()
+                .and_then(|v| v.start_streaming_session())
+                .is_none(),
+            "Energy VAD must not spawn an incremental Silero session"
+        );
+
+        daemon.config.whisper.eager_processing = true;
+        assert!(
+            !daemon.should_use_streaming_vad(),
+            "eager processing must not start incremental batch VAD"
+        );
+
+        daemon.config.whisper.eager_processing = false;
+        daemon.config.vad.enabled = false;
+        assert!(
+            !daemon.should_use_streaming_vad(),
+            "disabled VAD must not start incremental VAD"
         );
     }
 
