@@ -83,7 +83,7 @@
                 <h2>v2.0.0: One Unified Binary, Zero-Daemon Mode, Native GGUF Engines</h2>
                 <div class="article-body">
                     <p>Voxtype 2.0.0 is out. It replaces the 1.x multi-variant binary matrix with one unified binary per architecture backed by <a href="https://github.com/peteonrails/voxasr">voxasr</a>, adds zero-daemon one-shot dictation, pure-Rust ELECTRA disfluency cleanup, 8-speaker Nemotron-3 meeting diarization, FUSE3 AppImages for atomic desktops, cross-distro RPM packages, a NixOS Cachix cache, and a Linux Homebrew tap.</p>
-                    <p>Grab <code>voxtype-2.0.0-linux-x86_64</code>, <code>voxtype-2.0.0-linux-aarch64</code>, <code>voxtype_2.0.0-1_amd64.deb</code>, <code>voxtype_2.0.0-1_arm64.deb</code>, <code>voxtype-2.0.0-1.x86_64.rpm</code>, <code>voxtype-2.0.0-1.aarch64.rpm</code>, or the FUSE3 AppImages on <a href="https://github.com/peteonrails/voxtype/releases/tag/v2.0.0">GitHub Releases</a>.</p>
+                    <p>Grab <code>voxtype-2.0.0-linux-x86_64</code>, <code>voxtype-2.0.0-linux-aarch64</code>, <code>voxtype_2.0.0-1_amd64.deb</code>, <code>voxtype_2.0.0-1_arm64.deb</code>, <code>voxtype-2.0.0-1.x86_64.rpm</code>, <code>voxtype-2.0.0-1.aarch64.rpm</code>, the FUSE3 AppImages, or <code>voxtype-2.0.0-macos-universal.dmg</code> on <a href="https://github.com/peteonrails/voxtype/releases/tag/v2.0.0">GitHub Releases</a>.</p>
 
                     <h3>One unified binary</h3>
                     <p>No more picking between <code>avx2</code>, <code>avx512</code>, <code>vulkan</code>, <code>onnx-cuda</code>, or <code>onnx-migraphx</code>. No more <code>voxtype-gguf-worker</code> helper process. No ONNX Runtime, CUDA, or ROCm companion libraries. The core binary links only glibc 2.34+, so it runs on Ubuntu 22.04+, Debian 12+, AlmaLinux 9+, openSUSE, Fedora, Arch, and Omarchy.</p>
@@ -119,6 +119,117 @@
 
                     <h3>Voxtype Cloud plans</h3>
                     <p>The Free / Early Tester tier (160 min/month, 60 min/day, no account) is active today via <code>voxtype cloud trial</code>. Voxtype Cloud Pro and Voxtype Enterprise are coming soon. Run <code>voxtype cloud plans</code> to inspect the lineup and configure an issued early-tester license key.</p>
+                </div>
+            </article>
+
+            <article class="news-article" id="v145">
+                <div class="article-meta">
+                    <time datetime="2026-12-27">December 27, 2026</time>
+                    <span class="article-tag">Release</span>
+                </div>
+                <h2>v1.4.5: Preserve Systemd Runtime Directory for GPU Crash Quarantine</h2>
+                <div class="article-body">
+                    <p>Voxtype 1.4.5 fixes a systemd unit bug where GPU crash quarantine could never trigger under systemd because the runtime directory was wiped before every automatic restart.</p>
+                    <p>Linux x86_64 and aarch64 binaries, DEB/RPM packages, macOS universal DMG, and GPG-signed checksums are attached on <a href="https://github.com/peteonrails/voxtype/releases/tag/v1.4.5">GitHub Releases</a>.</p>
+
+                    <h3>Bug fix</h3>
+                    <ul>
+                        <li><strong>GPU crash quarantine under systemd (#1294):</strong> Added <code>RuntimeDirectoryPreserve=restart</code> to both the packaged <code>voxtype.service</code> unit and <code>voxtype setup systemd</code>. Previously, systemd removed <code>$XDG_RUNTIME_DIR/voxtype</code> (including <code>gpu-inflight</code>) before each restart, so the restarted daemon saw no crash breadcrumb and kept retrying the failing GPU driver instead of falling back to CPU.</li>
+                    </ul>
+
+                    <p>Thanks to @tyanochkuby (#1294) for the clear diagnosis and verification.</p>
+                </div>
+            </article>
+
+            <article class="news-article" id="v144">
+                <div class="article-meta">
+                    <time datetime="2026-12-27">December 27, 2026</time>
+                    <span class="article-tag">Release</span>
+                </div>
+                <h2>v1.4.4: Cohere 2.0 Auto Language Detection and Four Bug Fixes</h2>
+                <div class="article-body">
+                    <p>Voxtype 1.4.4 adds native automatic language detection for Cohere Transcribe 2.0 and 2.0 Nano and fixes four user-reported regressions and bugs across push-to-talk capture, <code>dotool</code> keyboard layouts, and remote API key handling.</p>
+                    <p>Linux x86_64 and aarch64 binaries, DEB/RPM packages, macOS universal DMG, and GPG-signed checksums are attached on <a href="https://github.com/peteonrails/voxtype/releases/tag/v1.4.4">GitHub Releases</a>.</p>
+
+                    <h3>Cohere Transcribe 2.0 automatic language detection (#1284)</h3>
+                    <p>Cohere Transcribe 2.0 and 2.0 Nano (<code>cohere_v2</code>) now accept <code>language = "auto"</code> in <code>[cohere]</code>, via <code>--language auto</code> / <code>voxtype record start --language auto</code>, and in the tray and settings language picker, using the model's native auto-language prompt token. Cohere 1.0 checkpoints continue to require an explicit language code.</p>
+
+                    <h3>Bug fixes</h3>
+                    <ul>
+                        <li><strong>Push-to-talk mic and GTK4 OSD during transcription (#1285):</strong> Queued push-to-talk standby capture now opens on demand when you press the hotkey again during transcription instead of eagerly on release, so the microphone closes and the GTK4 OSD hides immediately on hotkey release.</li>
+                        <li><strong>Restore <code>dotool</code> for non-ASCII XKB layouts (#1290):</strong> Removed <code>dotool</code> from the unconditional non-ASCII skip introduced in 1.4.2 so European and other XKB layouts configured with <code>DOTOOL_XKB_LAYOUT</code> type accented characters through <code>dotool</code> instead of bouncing to <code>eitype</code> and triggering KDE portal popups.</li>
+                        <li><strong>Fix <code>voxtype keys check</code> doubled URL (#1287, #1289):</strong> Hosted preset checks for Groq, OpenAI, Together, and Mistral now route through <code>remote_provider</code> instead of duplicating <code>/v1/audio/transcriptions</code>.</li>
+                        <li><strong>Send saved <code>custom</code> keys during dictation (#1288):</strong> Custom OpenAI-compatible remote endpoints now fall back to <code>~/.config/voxtype/keys/custom</code> saved by <code>voxtype keys set custom</code> when no explicit key, env var, or key file is configured.</li>
+                        <li><strong>macOS CI tests:</strong> Gated Linux-only <code>fcitx5</code> and <code>uinput</code> unit tests on <code>target_os = "linux"</code>.</li>
+                    </ul>
+
+                    <p>Thanks to @gysi (#1284), @STRRL (#1285), @yigitcanozdemir (#1287, #1288, and PR #1289), and @materemias (#1290) for the detailed bug reports, diagnosis, and fixes.</p>
+                </div>
+            </article>
+
+            <article class="news-article" id="v143">
+                <div class="article-meta">
+                    <time datetime="2026-12-26">December 26, 2026</time>
+                    <span class="article-tag">Release</span>
+                </div>
+                <h2>v1.4.3: Quickshell OSD Wayland Guard and macOS Build Fix</h2>
+                <div class="article-body">
+                    <p>Voxtype 1.4.3 is a fast follow-up patch release for 1.4.2. It prevents the Quickshell OSD supervisor from relaunching in a tight crash loop when the Wayland display is unavailable and restores the macOS universal build.</p>
+                    <p>Linux x86_64 and aarch64 binaries, DEB/RPM packages, macOS universal DMG, and GPG-signed checksums are attached on <a href="https://github.com/peteonrails/voxtype/releases/tag/v1.4.3">GitHub Releases</a>.</p>
+
+                    <h3>Stop Quickshell OSD crash loop when Wayland is unavailable (#1282)</h3>
+                    <p>When a Wayland compositor crashed or exited while leaving a stale <code>wayland-N</code> socket file in <code>XDG_RUNTIME_DIR</code>, the OSD supervisor saw the file on disk and kept relaunching <code>voxtype-osd-quickshell</code> every 30 seconds, where Qt aborted at startup.</p>
+                    <ul>
+                        <li><strong>Live socket probing:</strong> The supervisor now verifies that a candidate <code>wayland-N</code> socket actually accepts Unix connections before spawning a Wayland OSD frontend, skipping stale socket files left behind by crashed compositors.</li>
+                        <li><strong>Consecutive crash cap:</strong> Immediate startup exits (under 10 seconds) are counted across backoff sleeps and stop respawning after 5 consecutive failures instead of looping indefinitely.</li>
+                    </ul>
+
+                    <h3>macOS build and documentation fixes</h3>
+                    <ul>
+                        <li><strong>macOS build restored:</strong> Added <code>HotkeyEvent::TooShort</code> to the macOS hotkey enum, gated Linux-only window parser tests, and cleaned up a macOS clippy lint in <code>focused_window</code>.</li>
+                        <li><strong>Docs build:</strong> Fixed an unescaped angle-bracket placeholder in <code>docs/TROUBLESHOOTING.md</code> that broke the VitePress documentation build.</li>
+                    </ul>
+                </div>
+            </article>
+
+            <article class="news-article" id="v142">
+                <div class="article-meta">
+                    <time datetime="2026-12-26">December 26, 2026</time>
+                    <span class="article-tag">Release</span>
+                </div>
+                <h2>v1.4.2: GigaAM-v4, Cohere Transcribe 2.0, voxtype learn, and New Linux Output Drivers</h2>
+                <div class="article-body">
+                    <p>Voxtype 1.4.2 adds native <code>voxasr</code> support for GigaAM-v4 and Cohere Transcribe 2.0 / 2.0 Nano, fixes Intel Vulkan SIMD8 transcription in <code>voxasr</code>, stops Linux <code>rtkit</code> SIGKILL crashes, adds <code>voxtype learn</code>, brings three new opt-in Linux output drivers (<code>portal</code>, <code>fcitx5</code>, <code>uinput</code>), and lands 34 contributor PRs and 32 bug fixes and enhancements across dictation, streaming, OSD, macOS, and Nix.</p>
+                    <p>Linux x86_64 and aarch64 binaries, DEB/RPM packages, AppImages, and GPG-signed checksums are attached on <a href="https://github.com/peteonrails/voxtype/releases/tag/v1.4.2">GitHub Releases</a>.</p>
+
+                    <h3>New native models in voxasr: GigaAM-v4 and Cohere Transcribe 2.0 / 2.0 Nano</h3>
+                    <p>Both new architectures run natively inside <code>voxasr</code> on CPU SIMD (AVX-512 / AVX2 / NEON) and Vulkan GPUs with zero external dependencies, and all three GGUF checkpoints are mirrored on <code>models.voxtype.io</code> with SHA-256 verification:</p>
+                    <ul>
+                        <li><strong>GigaAM-v4 (<code>gigaam-v4-e2e-rnnt-Q8_0.gguf</code>, 243 MB):</strong> Adds the ZapFormer encoder for fast Russian and English transcription under <code>[gguf]</code>.</li>
+                        <li><strong>Cohere Transcribe 2.0 Nano (<code>cohere-transcribe-2.0-nano-Q8_0.gguf</code>, 503 MB) and Cohere Transcribe 2.0 (<code>cohere-transcribe-2.0-Q8_0.gguf</code>, 2.2 GB):</strong> Adds the <code>cohere_v2</code> FastConformer architecture with 14-language support under <code>[cohere]</code>.</li>
+                    </ul>
+                    <p>Download any of them with <code>voxtype setup model</code> or <code>voxtype setup --download --model &lt;name&gt;</code>.</p>
+
+                    <h3>Intel Vulkan SIMD8 fix</h3>
+                    <p>On Intel Mesa ANV GPUs (such as Iris Xe and Iris Plus), shaders compiling at subgroup size 8 produced empty transcripts in 1.4.0 and 1.4.1. <code>voxasr</code> now pins <code>requiredSubgroupSize &gt;= 16</code> via <code>VK_EXT_subgroup_size_control</code> and falls back cleanly to CPU SIMD if a driver lacks subgroup size control.</p>
+
+                    <h3>Teach replacements with voxtype learn</h3>
+                    <p>Dictate a phrase, fix a misheard word in your editor, select the corrected sentence, and run <code>voxtype learn</code>. Voxtype diffs your edit against the last transcript and merges the replacement into <code>[text.replacements]</code> without stripping comments in your <code>config.toml</code>. Supports <code>--from-selection</code>, <code>--from-clipboard</code>, and <code>--from-stdin</code>.</p>
+
+                    <h3>Hotkeys, language switching, and start-cue warm-up</h3>
+                    <ul>
+                        <li><strong>Discard accidental short taps + evdev hotplug:</strong> <code>[hotkey] min_hold_ms</code> drops sub-threshold taps while working alongside <code>double_tap_latch</code>, and the evdev listener reopens keyboards on <code>/dev/input</code> changes.</li>
+                        <li><strong>Per-recording language override:</strong> Run <code>voxtype record start --language de</code> or hold a configured <code>[hotkey.language_modifiers]</code> key during push-to-talk.</li>
+                        <li><strong>Stop clipping the first word:</strong> Waits for the first non-zero audio frame after PipeWire mic suspend before firing the start beep, OSD, and notification (<code>[audio] wait_for_device = true</code>).</li>
+                    </ul>
+
+                    <h3>New opt-in Linux output drivers and stability fixes</h3>
+                    <ul>
+                        <li><strong>Three new opt-in drivers:</strong> XDG RemoteDesktop portal (<code>portal</code>), <code>fcitx5</code>, and clipboard-free <code>uinput</code>, plus per-app auto-submit rules in <code>[output.auto_submit_apps]</code>.</li>
+                        <li><strong>Stop rtkit SIGKILL crashes:</strong> Sets <code>DISABLE_RTKIT=1</code> and <code>RLIMIT_RTPRIO=0</code> at startup so PipeWire cannot trigger kernel <code>RLIMIT_RTTIME</code> kills under memory or swap pressure.</li>
+                        <li><strong>Spoken punctuation and quality:</strong> Adds <code>[text] strip_model_punctuation</code>, <code>[whisper] gpu_required</code>, Whisper trailing silence trimming before batch transcription, Parakeet repeated-word fix, and ONNX Cohere Slaney mel fix.</li>
+                        <li><strong>OSD, macOS, and Nix:</strong> Fixes GTK4 OSD backdrop-filter on glassy windows, compositor restart recovery, macOS <code>append_text</code> and ad-hoc DMG signing, SF Symbols menu bar icon, and a Nix consumer overlay (<code>overlays.default</code>).</li>
+                    </ul>
                 </div>
             </article>
 
