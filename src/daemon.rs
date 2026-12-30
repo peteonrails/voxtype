@@ -34,8 +34,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::signal::unix::{signal, SignalKind};
 
+mod cancel_recovery;
 mod first_run;
 mod setups;
+
+pub use cancel_recovery::{RECOVER_RESULT_FILE, RECOVER_TRIGGER_FILE};
 
 /// Runtime-directory marker holding the last model-load failure notified at
 /// startup, so restarting into the same failure doesn't repeat the notice.
@@ -560,29 +563,8 @@ fn peek_file_output_path(config: &Config) -> Option<PathBuf> {
     }
 }
 
-/// Read and consume the output mode override file
-/// Format: "type", "clipboard", "paste", "file", or "file:/path/to/file.txt"
-fn read_output_mode_override() -> Option<OutputOverride> {
-    let override_file = Config::runtime_dir().join("output_mode_override");
-    if !override_file.exists() {
-        return None;
-    }
-
-    let content = match std::fs::read_to_string(&override_file) {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::warn!("Failed to read output mode override file: {}", e);
-            return None;
-        }
-    };
-
-    // Consume the file (delete it after reading)
-    if let Err(e) = std::fs::remove_file(&override_file) {
-        tracing::warn!("Failed to remove output mode override file: {}", e);
-    }
-
-    let trimmed = content.trim();
-
+/// Parse the trimmed body of an `output_mode_override` value.
+fn parse_output_mode_override_value(trimmed: &str) -> Option<OutputOverride> {
     // Check for file mode with path: "file:/path/to/file.txt"
     if let Some(path) = trimmed.strip_prefix("file:") {
         let path = path.trim();
@@ -616,6 +598,30 @@ fn read_output_mode_override() -> Option<OutputOverride> {
             None
         }
     }
+}
+
+/// Read and consume the output mode override file
+/// Format: "type", "clipboard", "paste", "file", or "file:/path/to/file.txt"
+fn read_output_mode_override() -> Option<OutputOverride> {
+    let override_file = Config::runtime_dir().join("output_mode_override");
+    if !override_file.exists() {
+        return None;
+    }
+
+    let content = match std::fs::read_to_string(&override_file) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!("Failed to read output mode override file: {}", e);
+            return None;
+        }
+    };
+
+    // Consume the file (delete it after reading)
+    if let Err(e) = std::fs::remove_file(&override_file) {
+        tracing::warn!("Failed to remove output mode override file: {}", e);
+    }
+
+    parse_output_mode_override_value(content.trim())
 }
 
 /// The settings a profile's `post_process_command` runs with: the profile's
@@ -706,6 +712,8 @@ fn clear_previous_daemon_files(runtime_dir: &Path, state_file: Option<&Path>) {
         "no_osd_override",
         "no_feedback_override",
         "cancel",
+        RECOVER_TRIGGER_FILE,
+        RECOVER_RESULT_FILE,
         START_REQUEST_FILE,
     ] {
         let _ = std::fs::remove_file(runtime_dir.join(name));
@@ -1461,10 +1469,22 @@ fn read_language_override() -> Option<String> {
     })
 }
 
+/// Whether a `voxtype record recover` trigger is waiting in the runtime dir.
+fn check_recover_requested() -> bool {
+    Config::runtime_dir().join(RECOVER_TRIGGER_FILE).exists()
+}
+
+/// Remove the `voxtype record recover` trigger file once the daemon has acted
+/// on it (after writing `recover_result` on immediate rejection, or once
+/// recovery transcription has been queued).
+fn remove_recover_trigger() {
+    let _ = std::fs::remove_file(Config::runtime_dir().join(RECOVER_TRIGGER_FILE));
+}
+
 /// The transcriber configuration a `record start --language` recording
 /// runs with, and the name its transcriber is cached under.
-#[derive(Clone)]
-struct LanguageOverride {
+#[derive(Debug, Clone)]
+pub(crate) struct LanguageOverride {
     /// Model and language, e.g. "large-v3-turbo (language de)". Keys the
     /// override cache and names the transcriber in messages.
     key: String,
@@ -1599,6 +1619,20 @@ pub struct Daemon {
     /// Pre-roll sample count at the front of `State::Transcribing { audio }`,
     /// stripped before writing failed recordings (#1191).
     transcribing_pre_roll_samples: usize,
+    /// Model override of the in-flight `State::Transcribing` take, preserved
+    /// if the user cancels during transcription and later recovers (#1193).
+    transcribing_model_override: Option<String>,
+    /// Single-slot in-memory buffer for `voxtype record recover` (#1193).
+    cancelled_take: cancel_recovery::CancelledTakeBuffer,
+    /// In-memory output overrides restored from a recovered cancelled take,
+    /// consulted before runtime override files so recovered takes never write
+    /// anything back to disk (#1193).
+    pending_output_overrides: Option<cancel_recovery::PendingOutputOverrides>,
+    /// True while transcribing/delivering a take started by `record recover`
+    /// so every exit path writes `recover_result` and `--wait` never hangs.
+    recovering_cancelled_take: bool,
+    #[cfg(test)]
+    test_focused_app: Option<String>,
     /// Deadline armed when the microphone stops while the backend drains.
     /// An absolute deadline survives unrelated select! iterations.
     streaming_stop_deadline: Option<tokio::time::Instant>,
@@ -2014,6 +2048,12 @@ impl Daemon {
             warm_capture: None,
             current_take_pre_roll_samples: 0,
             transcribing_pre_roll_samples: 0,
+            transcribing_model_override: None,
+            cancelled_take: cancel_recovery::CancelledTakeBuffer::new(),
+            pending_output_overrides: None,
+            recovering_cancelled_take: false,
+            #[cfg(test)]
+            test_focused_app: None,
             streaming_stop_deadline: None,
             streaming_recovery_file_output_path: None,
             disowned_streaming_chain: None,
@@ -4363,6 +4403,286 @@ impl Daemon {
         .await;
     }
 
+    /// Current `[history]` settings refreshed from disk (so `voxtype history pause`
+    /// takes effect immediately on the next cancel/recover check).
+    fn current_history_config(&self) -> crate::config::HistoryConfig {
+        let mut recorder = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        recorder.refresh().clone()
+    }
+
+    /// Whether the current take is private (history paused or focused in an
+    /// excluded app such as a password manager) and must not be buffered in
+    /// [`CancelledTakeBuffer`] (#1193).
+    async fn is_current_take_private(&self) -> bool {
+        let history = self.current_history_config();
+        #[cfg(test)]
+        {
+            let apps: Vec<&str> = self.test_focused_app.as_deref().into_iter().collect();
+            cancel_recovery::is_private_take(&history, &apps)
+        }
+        #[cfg(not(test))]
+        {
+            let focused = crate::history::focus::focused_window().await;
+            let apps: Vec<&str> = focused
+                .as_ref()
+                .map(|w| w.app.as_str())
+                .into_iter()
+                .collect();
+            cancel_recovery::is_private_take(&history, &apps)
+        }
+    }
+
+    /// Snapshot pending per-recording output overrides without deleting the
+    /// runtime files (used before `discard_recording_overrides` on cancel).
+    fn snapshot_output_overrides(
+        &self,
+        file_output_path: Option<&Path>,
+    ) -> cancel_recovery::PendingOutputOverrides {
+        let mut overrides = self.pending_output_overrides.clone().unwrap_or_else(|| {
+            cancel_recovery::PendingOutputOverrides::peek_from_dir(&Config::runtime_dir())
+        });
+        if overrides.output_mode_raw.is_none() {
+            if let Some(path) = file_output_path {
+                overrides.output_mode_raw = Some(format!("file:{}", path.display()));
+            }
+        }
+        overrides
+    }
+
+    /// Publish `recover_result` if the current dictation was started by
+    /// `voxtype record recover`, so `--wait` never hangs on any exit path.
+    fn finish_recover_result(&mut self, status: &str, chars: usize, message: Option<&str>) {
+        if std::mem::take(&mut self.recovering_cancelled_take) {
+            cancel_recovery::write_recover_result(&Config::runtime_dir(), status, chars, message);
+        }
+    }
+
+    /// Evaluate a cancelled take and hold it in memory if it meets the
+    /// privacy, duration (>= 2.0 s live), and speech (>= 1.0 s) criteria (#1193).
+    async fn consider_buffer_cancelled_take(
+        &mut self,
+        samples: Vec<f32>,
+        pre_roll_samples: usize,
+        context: cancel_recovery::CancelledTakeContext,
+    ) {
+        if samples.is_empty() {
+            return;
+        }
+        let is_private = self.is_current_take_private().await;
+        let live_secs =
+            audio::pre_roll::live_sample_count(samples.len(), pre_roll_samples) as f32 / 16_000.0;
+        let decision = self.cancelled_take.consider_store(
+            cancel_recovery::CancelledTake {
+                samples,
+                pre_roll_samples,
+                context,
+            },
+            self.vad.as_deref(),
+            &self.config.vad,
+            is_private,
+            Instant::now(),
+        );
+        match decision {
+            cancel_recovery::StoreDecision::Stored => tracing::info!(
+                "Kept cancelled dictation in memory ({:.1}s live audio; run `voxtype record recover` within 10 minutes)",
+                live_secs
+            ),
+            cancel_recovery::StoreDecision::SkippedPrivate => tracing::debug!(
+                "Cancelled dictation not buffered for recovery (private session or excluded app)"
+            ),
+            cancel_recovery::StoreDecision::SkippedTooShort => tracing::debug!(
+                "Cancelled dictation not buffered for recovery ({:.2}s live < {:.1}s)",
+                live_secs,
+                cancel_recovery::MIN_TOTAL_DURATION_SECS
+            ),
+            cancel_recovery::StoreDecision::SkippedInsufficientSpeech => tracing::debug!(
+                "Cancelled dictation not buffered for recovery (less than {:.1}s of speech)",
+                cancel_recovery::MIN_SPEECH_DURATION_SECS
+            ),
+        }
+    }
+
+    /// Prepare the configured transcriber for a recovered cancelled take when
+    /// `on_demand_loading` is enabled and no language/separate-model/setup load
+    /// is already handling it (#1193).
+    fn prepare_model_for_recovery(&mut self, model_override: Option<&str>) {
+        if self.recording_language.is_some() || self.setup_loading() {
+            return;
+        }
+        if let Some(name) = model_override {
+            if matches!(
+                model_catalog::override_route(&self.config, name),
+                Ok(model_catalog::OverrideRoute::Separate { .. })
+            ) {
+                return;
+            }
+        }
+        if !self.config.on_demand_loading() || self.model_load_task.is_some() {
+            return;
+        }
+        let vocabulary = self.recording_vocabulary_terms();
+        self.model_load_error = None;
+        match self.dispatch_engine() {
+            crate::config::TranscriptionEngine::Whisper => {
+                let config = self.config.whisper.clone();
+                let inference = self.config.inference.clone();
+                let config_path = self.config_path.clone();
+                let model_to_load = model_override.map(str::to_string);
+                self.model_load_task = Some(tokio::task::spawn_blocking(move || {
+                    let mut temp_manager =
+                        ModelManager::new(&config, config_path).with_inference(&inference);
+                    let transcriber = temp_manager.get_transcriber(model_to_load.as_deref())?;
+                    transcriber.set_vocabulary(&vocabulary);
+                    Ok(transcriber)
+                }));
+            }
+            _ => {
+                let config = self.config.clone();
+                self.model_load_task = Some(tokio::task::spawn_blocking(move || {
+                    let transcriber: Arc<dyn Transcriber> =
+                        Arc::from(crate::transcribe::create_transcriber(&config)?);
+                    transcriber.set_vocabulary(&vocabulary);
+                    Ok(transcriber)
+                }));
+            }
+        }
+    }
+
+    /// Handle a `voxtype record recover` trigger: restore the buffered
+    /// cancelled take (if any, not expired, and not paused) and transcribe +
+    /// deliver it with its original context (#1193).
+    async fn recover_cancelled_take(&mut self, state: &mut State) {
+        if !state.is_idle() {
+            let msg = format!(
+                "Cannot recover cancelled dictation while daemon is {} (stop or cancel it first).",
+                state
+            );
+            tracing::info!("{msg}");
+            cancel_recovery::write_recover_result(&Config::runtime_dir(), "error", 0, Some(&msg));
+            remove_recover_trigger();
+            notification::send_status(
+                "Nothing recovered",
+                &msg,
+                &self.config.output.notification.urgency,
+                Lifetime::Millis(4000),
+            )
+            .await;
+            return;
+        }
+
+        // If the user paused history after cancelling, drop any buffered take
+        // rather than surfacing it.
+        if self.current_history_config().paused {
+            self.cancelled_take.clear();
+        }
+
+        let Some(take) = self.cancelled_take.take() else {
+            let msg = "No recoverable cancelled dictation is available (nothing was cancelled, \
+                       it was too short or private, or the 10-minute recovery window expired).";
+            tracing::info!("{msg}");
+            cancel_recovery::write_recover_result(&Config::runtime_dir(), "empty", 0, Some(msg));
+            remove_recover_trigger();
+            self.play_feedback(SoundEvent::Error);
+            notification::send_status(
+                "Nothing to recover",
+                "No recent cancelled dictation is available to recover.",
+                &self.config.output.notification.urgency,
+                Lifetime::Millis(4000),
+            )
+            .await;
+            return;
+        };
+
+        // Trigger acknowledged: `recover_result` will be published once
+        // transcription and delivery finish (or fail).
+        remove_recover_trigger();
+
+        let cancel_recovery::CancelledTake {
+            mut samples,
+            pre_roll_samples,
+            context,
+        } = take;
+
+        self.select_setup_for_recording(context.profile.as_deref())
+            .await;
+        self.recording_profile = context.profile;
+        self.vocabularies
+            .refresh_for_profile(self.recording_profile.as_deref());
+        self.recording_language = context.language_override;
+        self.recording_post_process = context.post_process_override;
+        self.pending_output_overrides =
+            (!context.output_overrides.is_empty()).then_some(context.output_overrides);
+        self.pinned_start_window = context.start_window;
+        self.session_text_is_english = match &self.recording_language {
+            Some(language) => crate::setup::lard::is_english(language.config.text_language()),
+            None => self.override_text_is_english(context.model_override.as_deref()),
+        };
+        self.recovering_cancelled_take = true;
+
+        let mut speech_secs: Option<f32> = None;
+        if let Some(ref vad) = self.vad {
+            match vad.detect(&samples) {
+                Ok(result) if result.has_speech => {
+                    speech_secs = Some(result.speech_duration_secs);
+                    let _ = crate::vad::trim_trailing_silence(&mut samples, &result);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        "VAD trim failed on recovered cancelled take, proceeding anyway: {error}"
+                    );
+                }
+            }
+        }
+
+        let live_samples = audio::pre_roll::live_sample_count(samples.len(), pre_roll_samples);
+        let audio_duration = samples.len() as f32 / 16_000.0;
+        tracing::info!(
+            "Recovering cancelled dictation ({:.1}s of audio)...",
+            audio_duration
+        );
+
+        let model_override = context.model_override;
+        self.prepare_model_for_recovery(model_override.as_deref());
+
+        self.dictation_timing = Some(DictationTiming {
+            audio_secs: audio_duration,
+            speech_secs,
+        });
+        self.transcribing_pre_roll_samples = pre_roll_samples;
+        self.transcribing_model_override = model_override.clone();
+        *state = State::Transcribing {
+            audio: samples.clone(),
+        };
+        self.history_begin(state);
+        self.history_note(|p| p.transcribing(live_samples));
+        self.update_state("transcribing");
+
+        let transcriber = match self
+            .get_transcriber_for_recording(model_override.as_deref())
+            .await
+        {
+            Ok(transcriber) => transcriber,
+            Err(()) => {
+                self.history_note(|p| {
+                    p.outcome(
+                        crate::history::Outcome::TranscriptionFailed,
+                        Some("the model could not be loaded".into()),
+                    )
+                });
+                self.finish_recover_result("error", 0, Some("the model could not be loaded"));
+                self.reset_to_idle(state, output::PostOutputOutcome::Error)
+                    .await;
+                return;
+            }
+        };
+
+        self.active_transcriber = Some(transcriber.clone());
+        self.transcription_task = Some(tokio::task::spawn_blocking(move || {
+            transcriber.transcribe(&samples)
+        }));
+    }
+
     /// Carry out a `voxtype record cancel` trigger against whatever session is
     /// live: discard a recording (batch, eager, or streaming) or abort a
     /// transcription. The caller has already consumed the trigger file.
@@ -4376,6 +4696,29 @@ impl Daemon {
         streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
         eager_transcriber: &mut Option<Arc<dyn Transcriber>>,
     ) {
+        self.cancel_requested_session_with_recovery(
+            state,
+            audio_capture,
+            streaming_handle,
+            streaming_session,
+            streaming_chain,
+            eager_transcriber,
+            true,
+        )
+        .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn cancel_requested_session_with_recovery(
+        &mut self,
+        state: &mut State,
+        audio_capture: &mut Option<Box<dyn AudioCapture>>,
+        streaming_handle: &mut Option<StreamHandle>,
+        streaming_session: &mut Option<StreamingSession>,
+        streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
+        eager_transcriber: &mut Option<Arc<dyn Transcriber>>,
+        allow_recovery: bool,
+    ) {
         self.disarm_dead_input_guard();
 
         if state.is_streaming() {
@@ -4388,6 +4731,7 @@ impl Daemon {
                 streaming_session,
                 streaming_chain,
                 "Recording discarded",
+                allow_recovery,
             )
             .await;
             return;
@@ -4399,12 +4743,49 @@ impl Daemon {
             self.stop_level_emitter();
             self.streaming_vad = None;
 
-            // Stop (or park warm) recording and discard audio
-            self.current_take_pre_roll_samples = 0;
-            if let Some(capture) = audio_capture.take() {
-                let _ = self.finish_capture(capture, true).await;
-            }
+            let pre_roll_samples = std::mem::take(&mut self.current_take_pre_roll_samples);
+            let (model_override, eager_samples) = match state {
+                State::Recording { model_override, .. } => (model_override.clone(), Vec::new()),
+                State::EagerRecording {
+                    model_override,
+                    accumulated_audio,
+                    ..
+                } => (model_override.clone(), std::mem::take(accumulated_audio)),
+                _ => (None, Vec::new()),
+            };
+
+            // Stop (or park warm) recording and collect samples before
+            // discarding so substantive cancels can be recovered (#1193).
+            let captured_tail = if let Some(capture) = audio_capture.take() {
+                self.finish_capture(capture, true).await.unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             self.restore_recording_media();
+
+            let mut cancelled_samples = eager_samples;
+            cancelled_samples.extend(captured_tail);
+
+            let profile = self
+                .recording_profile
+                .clone()
+                .or_else(peek_profile_override);
+            let recovery_context = cancel_recovery::CancelledTakeContext {
+                profile,
+                model_override,
+                language_override: self.recording_language.clone(),
+                post_process_override: self.recording_post_process,
+                output_overrides: self.snapshot_output_overrides(None),
+                start_window: self.pinned_start_window.take(),
+            };
+            if allow_recovery {
+                self.consider_buffer_cancelled_take(
+                    cancelled_samples,
+                    pre_roll_samples,
+                    recovery_context,
+                )
+                .await;
+            }
 
             // Cancel any pending model load task
             if let Some(task) = self.model_load_task.take() {
@@ -4477,8 +4858,37 @@ impl Daemon {
             return;
         }
 
-        if matches!(state, State::Transcribing { .. }) {
+        if let State::Transcribing { audio } = state {
             tracing::info!("Transcription cancelled");
+
+            let cancelled_samples = std::mem::take(audio);
+            let pre_roll_samples = std::mem::take(&mut self.transcribing_pre_roll_samples);
+            let model_override = self.transcribing_model_override.take();
+            let file_target = self.streaming_recovery_file_output_path.take();
+
+            let profile = self
+                .recording_profile
+                .clone()
+                .or_else(peek_profile_override);
+            let recovery_context = cancel_recovery::CancelledTakeContext {
+                profile,
+                model_override,
+                language_override: self.recording_language.clone(),
+                post_process_override: self.recording_post_process,
+                output_overrides: self.snapshot_output_overrides(file_target.as_deref()),
+                start_window: self.pinned_start_window.take(),
+            };
+
+            self.finish_recover_result("empty", 0, Some("recovery cancelled"));
+
+            if allow_recovery {
+                self.consider_buffer_cancelled_take(
+                    cancelled_samples,
+                    pre_roll_samples,
+                    recovery_context,
+                )
+                .await;
+            }
 
             // Abort the transcription task
             if let Some(task) = self.transcription_task.take() {
@@ -4491,10 +4901,6 @@ impl Daemon {
             }
             self.history_note(|pending| pending.transcribed());
             self.active_transcriber = None;
-            // A cancelled streaming recovery must not hand its file target
-            // to the next batch dictation.
-            self.streaming_recovery_file_output_path = None;
-            self.transcribing_pre_roll_samples = 0;
 
             self.discard_recording_overrides();
             *state = State::Idle;
@@ -4535,23 +4941,91 @@ impl Daemon {
         outcome: osd::session::OutcomeKind,
         allow_warm: bool,
     ) {
+        self.teardown_streaming_to_idle_with_recovery(
+            state,
+            audio_capture,
+            streaming_handle,
+            streaming_session,
+            streaming_chain,
+            outcome,
+            allow_warm,
+            false,
+        )
+        .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn teardown_streaming_to_idle_with_recovery(
+        &mut self,
+        state: &mut State,
+        audio_capture: &mut Option<Box<dyn AudioCapture>>,
+        streaming_handle: &mut Option<StreamHandle>,
+        streaming_session: &mut Option<StreamingSession>,
+        streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
+        outcome: osd::session::OutcomeKind,
+        allow_warm: bool,
+        allow_recovery: bool,
+    ) {
         self.streaming_preview = None;
         if let Some(handle) = streaming_handle.take() {
             let _ = handle.cancel.send(());
             handle.task.abort();
         }
         self.cut_streaming_audio();
-        self.current_take_pre_roll_samples = 0;
+
+        let (model_override, file_output_path) = match state {
+            State::Streaming {
+                model_override,
+                file_output_path,
+                ..
+            } => (model_override.clone(), file_output_path.clone()),
+            _ => (None, None),
+        };
+        let pre_roll_samples = if audio_capture.is_some() {
+            std::mem::take(&mut self.current_take_pre_roll_samples)
+        } else {
+            self.current_take_pre_roll_samples = 0;
+            std::mem::take(&mut self.streaming_pre_roll_samples)
+        };
         self.streaming_pre_roll_samples = 0;
-        if let Some(capture) = audio_capture.take() {
-            let _ = self.finish_capture(capture, allow_warm).await;
-        }
+
+        let cancelled_samples = if let Some(capture) = audio_capture.take() {
+            self.finish_capture(capture, allow_warm)
+                .await
+                .unwrap_or_default()
+        } else {
+            std::mem::take(&mut self.streaming_recovery_audio)
+        };
         self.streaming_recovery_audio.clear();
         self.streaming_stop_deadline = None;
-        self.streaming_recovery_file_output_path = None;
+        let recovery_file_target = self
+            .streaming_recovery_file_output_path
+            .take()
+            .or(file_output_path);
         self.disowned_streaming_chain = None;
         // A cancelled session delivers nothing to time.
         self.streaming_stopped_at = None;
+
+        if allow_recovery {
+            let profile = self
+                .recording_profile
+                .clone()
+                .or_else(peek_profile_override);
+            let recovery_context = cancel_recovery::CancelledTakeContext {
+                profile,
+                model_override,
+                language_override: self.recording_language.clone(),
+                post_process_override: self.recording_post_process,
+                output_overrides: self.snapshot_output_overrides(recovery_file_target.as_deref()),
+                start_window: self.pinned_start_window.take(),
+            };
+            self.consider_buffer_cancelled_take(
+                cancelled_samples,
+                pre_roll_samples,
+                recovery_context,
+            )
+            .await;
+        }
 
         self.restore_recording_media();
         if let Some(chain) = streaming_chain.as_deref() {
@@ -4589,9 +5063,10 @@ impl Daemon {
         streaming_session: &mut Option<StreamingSession>,
         streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
         notification_body: &str,
+        allow_recovery: bool,
     ) {
         self.play_feedback(SoundEvent::Cancelled);
-        self.teardown_streaming_to_idle(
+        self.teardown_streaming_to_idle_with_recovery(
             state,
             audio_capture,
             streaming_handle,
@@ -4599,6 +5074,7 @@ impl Daemon {
             streaming_chain,
             osd::session::OutcomeKind::Cancelled,
             true,
+            allow_recovery,
         )
         .await;
 
@@ -4849,6 +5325,7 @@ impl Daemon {
         self.recording_profile = None;
         self.recording_language = None;
         self.recording_post_process = None;
+        self.pending_output_overrides = None;
     }
 
     /// Forget the profile of a recording whose capture failed to start.
@@ -7856,6 +8333,7 @@ impl Daemon {
         match delivery {
             Err(e) => {
                 tracing::error!("Output failed: {}", e);
+                self.finish_recover_result("error", 0, Some(&e.to_string()));
                 if osd {
                     self.publish_osd_outcome(osd::session::OutcomeKind::OutputFailed, 0);
                 }
@@ -7870,6 +8348,7 @@ impl Daemon {
                 .await;
             }
             Ok(delivered) => {
+                self.finish_recover_result("ok", final_text.chars().count(), None);
                 let copied = copied_outcome(delivered.delivery);
                 if osd {
                     match copied {
@@ -8030,6 +8509,7 @@ impl Daemon {
                         speech_secs,
                     });
                     self.transcribing_pre_roll_samples = pre_roll_samples;
+                    self.transcribing_model_override = model_override.clone();
                     *state = State::Transcribing {
                         audio: samples.clone(),
                     };
@@ -8260,6 +8740,18 @@ impl Daemon {
         // The dictation is over whichever way it ended.
         self.recording_profile = None;
         self.transcribing_pre_roll_samples = 0;
+        self.transcribing_model_override = None;
+        self.pending_output_overrides = None;
+        // Backstop: ensure a recovered take never leaves `--wait` hanging.
+        self.finish_recover_result(
+            if failed { "error" } else { "empty" },
+            0,
+            if failed {
+                Some("recovered transcription failed")
+            } else {
+                None
+            },
+        );
         if failed {
             self.show_tray_error();
         }
@@ -8291,6 +8783,7 @@ impl Daemon {
             Ok(Ok(text)) => {
                 if text.is_empty() {
                     tracing::debug!("Transcription was empty");
+                    self.finish_recover_result("empty", 0, Some("transcription was empty"));
                     self.publish_osd_outcome(osd::session::OutcomeKind::Empty, 0);
                     // An empty transcription is still a completed recording
                     // session: return focus to the start window so the user
@@ -8314,13 +8807,19 @@ impl Daemon {
                     crate::text::learn::record_last_transcript(&text);
                     self.record_model_upgrade_success();
 
+                    // Take any in-memory overrides restored by `record recover`
+                    // up front so reading them does not conflict with borrows
+                    // on `self.vocabularies` below (#1193).
+                    let mut pending_overrides = self.pending_output_overrides.take();
+
                     // Resolve the profile before cleanup because vocabulary is
                     // the first profile-aware stage in the cleanup pipeline.
                     let profile_override = self.recording_profile();
                     let recording_post_process = self.recording_post_process.take();
                     let active_profile = profile_override
                         .as_ref()
-                        .and_then(|name| self.config.get_profile(name));
+                        .and_then(|name| self.config.get_profile(name))
+                        .cloned();
 
                     if let Some(profile_name) = &profile_override {
                         if active_profile.is_none() {
@@ -8344,7 +8843,10 @@ impl Daemon {
 
                     // Smart auto-submit: detect "submit" trigger word at end
                     // CLI override (--smart-auto-submit / --no-smart-auto-submit) takes priority
-                    let smart_auto_submit_cli = read_bool_override("smart_auto_submit");
+                    let smart_auto_submit_cli = pending_overrides
+                        .as_mut()
+                        .and_then(|o| o.smart_auto_submit.take())
+                        .or_else(|| read_bool_override("smart_auto_submit"));
                     let (processed_text, smart_submit) = self
                         .text_processor
                         .detect_submit(&processed_text, smart_auto_submit_cli);
@@ -8367,6 +8869,7 @@ impl Daemon {
                         );
                         // A `record stop --wait` client hears "empty" at once,
                         // as it did when the empty text was written.
+                        self.finish_recover_result("empty", 0, Some("transcription was empty"));
                         self.publish_empty_outcome();
                         self.publish_osd_outcome(osd::session::OutcomeKind::Empty, 0);
                         self.reset_to_idle(state, output::PostOutputOutcome::Empty)
@@ -8386,7 +8889,7 @@ impl Daemon {
                     let final_text = match self
                         .run_post_processing(
                             recording_post_process,
-                            active_profile,
+                            active_profile.as_ref(),
                             profile_override.as_deref(),
                             &processed_text,
                             recent_context.as_deref(),
@@ -8437,8 +8940,13 @@ impl Daemon {
                         );
                     }
 
-                    // Check for output mode override from CLI flags.
-                    let output_override = read_output_mode_override();
+                    // Check for output mode override from CLI flags (or
+                    // restored in-memory overrides from `record recover`).
+                    let output_override = pending_overrides
+                        .as_mut()
+                        .and_then(|o| o.output_mode_raw.take())
+                        .and_then(|raw| parse_output_mode_override_value(raw.trim()))
+                        .or_else(read_output_mode_override);
 
                     // Check if profile specifies output mode override
                     let profile_output_mode = active_profile.and_then(|p| p.output_mode.clone());
@@ -8459,8 +8967,14 @@ impl Daemon {
                     // the next recording (typically the user's own hotkey, in
                     // type mode) then picked them up. Any client that passes
                     // --no-auto-submit with --file hit this on every dictation.
-                    let auto_submit_override = read_bool_override("auto_submit");
-                    let shift_enter_override = read_bool_override("shift_enter");
+                    let auto_submit_override = pending_overrides
+                        .as_mut()
+                        .and_then(|o| o.auto_submit.take())
+                        .or_else(|| read_bool_override("auto_submit"));
+                    let shift_enter_override = pending_overrides
+                        .as_mut()
+                        .and_then(|o| o.shift_enter.take())
+                        .or_else(|| read_bool_override("shift_enter"));
 
                     {
                         let language = active_transcriber
@@ -8516,26 +9030,31 @@ impl Daemon {
                                     FileMode::Append => "appended",
                                 };
                                 tracing::info!("{} transcription to {:?}", mode_str, output_path);
+                                let chars = final_text.chars().count();
                                 let outcome = if final_text.is_empty() {
+                                    self.finish_recover_result("empty", 0, None);
                                     TranscriptOutcome::empty()
                                 } else {
-                                    TranscriptOutcome::ok(final_text.chars().count())
+                                    self.finish_recover_result("ok", chars, None);
+                                    TranscriptOutcome::ok(chars)
                                 };
                                 write_result_sidecar(&output_path, &outcome);
                                 self.publish_osd_text_outcome(&final_text);
                                 self.play_feedback(SoundEvent::TranscriptionComplete);
                             }
                             FileDelivery::FellBack(err) => {
-                                write_result_sidecar(
-                                    &output_path,
-                                    &TranscriptOutcome::error(&format!(
-                                        "{err}; copied to the clipboard instead"
-                                    )),
+                                let msg = format!("{err}; copied to the clipboard instead");
+                                self.finish_recover_result(
+                                    "ok",
+                                    final_text.chars().count(),
+                                    Some(&msg),
                                 );
+                                write_result_sidecar(&output_path, &TranscriptOutcome::error(&msg));
                                 self.publish_osd_text_outcome(&final_text);
                                 self.play_feedback(SoundEvent::TranscriptionComplete);
                             }
                             FileDelivery::Lost(err) => {
+                                self.finish_recover_result("error", 0, Some(&err));
                                 write_result_sidecar(&output_path, &TranscriptOutcome::error(&err));
                                 self.publish_osd_outcome(
                                     osd::session::OutcomeKind::OutputFailed,
@@ -8652,6 +9171,7 @@ impl Daemon {
                         );
                         let history = self.history_take();
                         let start_window = self.pinned_start_window.take();
+                        self.finish_recover_result("ok", final_text.chars().count(), None);
                         self.deferred_output = Some(DeferredOutput {
                             config: output_config,
                             text: final_text,
@@ -8677,6 +9197,7 @@ impl Daemon {
             }
             Ok(Err(e)) => {
                 tracing::error!("Transcription failed: {}", e);
+                self.finish_recover_result("error", 0, Some(&e.to_string()));
                 self.history_note(|p| {
                     p.outcome(
                         crate::history::Outcome::TranscriptionFailed,
@@ -8694,10 +9215,16 @@ impl Daemon {
                 // JoinError - task was cancelled or panicked
                 let outcome = if !join_error_poisons_engine(&e) {
                     tracing::debug!("Transcription task was cancelled");
+                    self.finish_recover_result("empty", 0, Some("recovery cancelled"));
                     self.history_note(|p| p.outcome(crate::history::Outcome::Cancelled, None));
                     output::PostOutputOutcome::Cancelled
                 } else {
                     tracing::error!("Transcription task panicked: {}", e);
+                    self.finish_recover_result(
+                        "error",
+                        0,
+                        Some("the transcription engine crashed"),
+                    );
                     self.history_note(|p| {
                         p.outcome(
                             crate::history::Outcome::TranscriptionFailed,
@@ -10205,14 +10732,16 @@ impl Daemon {
                             }
                             self.flush_deferred_output().await;
                             self.stop_standby_capture().await;
-                            self.cancel_requested_session(
+                            self.cancel_requested_session_with_recovery(
                                 &mut state,
                                 &mut audio_capture,
                                 &mut streaming_handle,
                                 &mut streaming_session,
                                 &mut streaming_chain,
                                 &mut eager_transcriber,
-                            ).await;
+                                matches!(cancel_or_tap, HotkeyEvent::Cancel),
+                            )
+                            .await;
                         }
                     }
                 }
@@ -10646,10 +11175,14 @@ impl Daemon {
                     }
                 }
 
-                // Evict idle models and check GPU quarantine expiry, only while
-                // idle: unloading a model out from under a recording would be
-                // worse than holding it (#644, #1255).
-                _ = eviction_poll.tick(), if matches!(state, State::Idle) && (self.model_manager.is_some() || self.gpu_quarantined_at_start) => {
+                // Evict idle models, expire stale cancel-recovery buffers, and
+                // check GPU quarantine expiry, only while idle: unloading a
+                // model out from under a recording would be worse than holding
+                // it (#644, #1255, #1193).
+                _ = eviction_poll.tick(), if matches!(state, State::Idle) && (self.model_manager.is_some() || self.gpu_quarantined_at_start || self.cancelled_take.is_occupied()) => {
+                    if self.cancelled_take.purge_if_expired_at(Instant::now()) {
+                        tracing::debug!("Expired cancelled dictation recovery buffer cleared");
+                    }
                     if let Some(ref mut mm) = self.model_manager {
                         mm.evict_idle_models();
                     }
@@ -10671,8 +11204,11 @@ impl Daemon {
 
                 // === MEETING MODE HANDLERS ===
 
-                // A meeting command (file-based IPC) may have landed.
+                // A meeting or `record recover` command (file-based IPC) may have landed.
                 _ = triggers.changed() => {
+                    if check_recover_requested() {
+                        self.recover_cancelled_take(&mut state).await;
+                    }
                     self.handle_meeting_triggers().await;
                 }
 
@@ -10708,6 +11244,9 @@ impl Daemon {
                     // handled here too. A start that went unread here used to
                     // sit on disk and begin a second meeting the moment this
                     // one stopped.
+                    if check_recover_requested() {
+                        self.recover_cancelled_take(&mut state).await;
+                    }
                     if self.handle_meeting_triggers().await {
                         continue;
                     }
@@ -17115,5 +17654,341 @@ mod tests {
         assert_eq!(first, vec![0.11_f32; 1_600]);
         assert_eq!(second, vec![0.11_f32; 400]);
         assert_eq!(third, vec![0.42_f32; 160]);
+    }
+
+    mod cancel_recovery_tests {
+        use super::*;
+        use crate::config::Profile;
+
+        fn in_scratch_runtime(test: &str) -> bool {
+            own_scratch_process(&format!("daemon::tests::cancel_recovery_tests::{test}"))
+        }
+
+        struct FixedTranscriber(&'static str);
+
+        impl Transcriber for FixedTranscriber {
+            fn transcribe(
+                &self,
+                _samples: &[f32],
+            ) -> std::result::Result<String, crate::error::TranscribeError> {
+                Ok(self.0.to_string())
+            }
+        }
+
+        fn speech_tone(secs: f32) -> Vec<f32> {
+            let len = (secs * 16_000.0) as usize;
+            (0..len)
+                .map(|i| 0.25 * (i as f32 * std::f32::consts::TAU * 440.0 / 16_000.0).sin())
+                .collect()
+        }
+
+        fn base_daemon(default_out: &Path, text: &'static str) -> Daemon {
+            let mut config = Config {
+                engine: TranscriptionEngine::Parakeet,
+                state_file: None,
+                ..Default::default()
+            };
+            config.audio.feedback.enabled = false;
+            config.output.mode = OutputMode::File;
+            config.output.file_path = Some(default_out.to_path_buf());
+            config.output.fallback_to_clipboard = false;
+            config.profiles.insert(
+                "notes".to_string(),
+                Profile {
+                    post_process_command: Some("sed 's/^/NOTES:/'".to_string()),
+                    post_process_timeout_ms: Some(5000),
+                    ..Default::default()
+                },
+            );
+            let mut daemon = Daemon::new(config, None);
+            daemon.transcriber_preloaded = Some(Arc::new(FixedTranscriber(text)));
+            daemon
+        }
+
+        #[tokio::test]
+        async fn cancel_and_recover_restores_profile_file_override_and_clears_buffer() {
+            if !in_scratch_runtime(
+                "cancel_and_recover_restores_profile_file_override_and_clears_buffer",
+            ) {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            fs::create_dir_all(Config::runtime_dir()).unwrap();
+            let default_out = dir.path().join("default.txt");
+            let override_out = dir.path().join("override.txt");
+            let mut daemon = base_daemon(&default_out, "hello recovered");
+
+            // Simulate a take started with --profile notes and --file=<override_out>.
+            daemon.recording_profile = Some("notes".to_string());
+            fs::write(
+                Config::runtime_dir().join("output_mode_override"),
+                format!("file:{}", override_out.display()),
+            )
+            .unwrap();
+            daemon.pinned_start_window = Some(output::focus::PinnedWindow::X11 {
+                window_id: 42,
+                name: None,
+            });
+
+            let mut state = State::Recording {
+                started_at: Instant::now(),
+                model_override: None,
+            };
+            let mut capture: Option<Box<dyn AudioCapture>> =
+                Some(Box::new(FakeCapture(Some(speech_tone(2.5)))));
+            let mut streaming_handle = None;
+            let mut streaming_session = None;
+            let mut streaming_chain = None;
+            let mut eager_transcriber = None;
+
+            daemon
+                .cancel_requested_session(
+                    &mut state,
+                    &mut capture,
+                    &mut streaming_handle,
+                    &mut streaming_session,
+                    &mut streaming_chain,
+                    &mut eager_transcriber,
+                )
+                .await;
+
+            assert!(state.is_idle());
+            assert!(daemon.cancelled_take.is_occupied());
+            // Runtime override file was cleaned up on cancel (nothing left on disk).
+            assert!(!Config::runtime_dir().join("output_mode_override").exists());
+
+            // Recover the cancelled take.
+            fs::write(Config::runtime_dir().join(RECOVER_TRIGGER_FILE), "1").unwrap();
+            daemon.recover_cancelled_take(&mut state).await;
+            assert!(!Config::runtime_dir().join(RECOVER_TRIGGER_FILE).exists());
+            assert!(matches!(state, State::Transcribing { .. }));
+            assert_eq!(daemon.recording_profile.as_deref(), Some("notes"));
+            assert!(daemon.pinned_start_window.is_some());
+
+            let task = daemon
+                .transcription_task
+                .take()
+                .expect("recovery started transcription task");
+            daemon
+                .handle_transcription_result(&mut state, task.await)
+                .await;
+            assert!(state.is_idle());
+            assert!(!default_out.exists(), "must honor original --file override");
+            assert_eq!(
+                fs::read_to_string(&override_out).unwrap(),
+                "NOTES:hello recovered\n"
+            );
+
+            let result_body =
+                fs::read_to_string(Config::runtime_dir().join(RECOVER_RESULT_FILE)).unwrap();
+            let result_json: serde_json::Value = serde_json::from_str(&result_body).unwrap();
+            assert_eq!(result_json["status"], "ok");
+
+            // Second recover has nothing left and writes an empty result immediately.
+            fs::write(Config::runtime_dir().join(RECOVER_TRIGGER_FILE), "2").unwrap();
+            daemon.recover_cancelled_take(&mut state).await;
+            assert!(state.is_idle());
+            assert!(!Config::runtime_dir().join(RECOVER_TRIGGER_FILE).exists());
+            let empty_body =
+                fs::read_to_string(Config::runtime_dir().join(RECOVER_RESULT_FILE)).unwrap();
+            let empty_json: serde_json::Value = serde_json::from_str(&empty_body).unwrap();
+            assert_eq!(empty_json["status"], "empty");
+        }
+
+        #[tokio::test]
+        async fn cancel_during_transcribing_preserves_pre_roll_count_and_recovers() {
+            if !in_scratch_runtime(
+                "cancel_during_transcribing_preserves_pre_roll_count_and_recovers",
+            ) {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let out = dir.path().join("out.txt");
+            let mut daemon = base_daemon(&out, "from transcribing");
+
+            // 4000 pre-roll + 2.5s live speech.
+            let mut samples = vec![-0.2_f32; 4_000];
+            samples.extend(speech_tone(2.5));
+            daemon.transcribing_pre_roll_samples = 4_000;
+            let mut state = State::Transcribing { audio: samples };
+            let mut capture = None;
+            let mut streaming_handle = None;
+            let mut streaming_session = None;
+            let mut streaming_chain = None;
+            let mut eager_transcriber = None;
+
+            daemon
+                .cancel_requested_session(
+                    &mut state,
+                    &mut capture,
+                    &mut streaming_handle,
+                    &mut streaming_session,
+                    &mut streaming_chain,
+                    &mut eager_transcriber,
+                )
+                .await;
+
+            assert!(state.is_idle());
+            assert!(daemon.cancelled_take.is_occupied());
+
+            daemon.recover_cancelled_take(&mut state).await;
+            assert_eq!(daemon.transcribing_pre_roll_samples, 4_000);
+            // Failed-audio helper still excludes the pre-roll prefix.
+            let stripped = daemon.failed_recording_audio(&state).unwrap();
+            assert_eq!(stripped.len(), 40_000);
+
+            let task = daemon.transcription_task.take().unwrap();
+            daemon
+                .handle_transcription_result(&mut state, task.await)
+                .await;
+            assert_eq!(fs::read_to_string(&out).unwrap(), "from transcribing\n");
+        }
+
+        #[tokio::test]
+        async fn privacy_guard_skips_paused_history_and_excluded_apps() {
+            if !in_scratch_runtime("privacy_guard_skips_paused_history_and_excluded_apps") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let out = dir.path().join("out.txt");
+
+            // 1. Paused history prevents buffering.
+            let mut daemon = base_daemon(&out, "secret");
+            daemon.config.history.paused = true;
+            daemon.history = Arc::new(std::sync::Mutex::new(
+                crate::history::recorder::Recorder::with_paths(
+                    daemon.config.history.clone(),
+                    dir.path().join("h"),
+                    dir.path().join("h.db"),
+                ),
+            ));
+            let mut state = State::Recording {
+                started_at: Instant::now(),
+                model_override: None,
+            };
+            let mut capture: Option<Box<dyn AudioCapture>> =
+                Some(Box::new(FakeCapture(Some(speech_tone(3.0)))));
+            daemon
+                .cancel_requested_session(
+                    &mut state,
+                    &mut capture,
+                    &mut None,
+                    &mut None,
+                    &mut None,
+                    &mut None,
+                )
+                .await;
+            assert!(!daemon.cancelled_take.is_occupied());
+
+            // 2. Excluded password-manager app prevents buffering.
+            let mut daemon = base_daemon(&out, "secret");
+            daemon.test_focused_app = Some("org.keepassxc.KeePassXC".to_string());
+            let mut state = State::Recording {
+                started_at: Instant::now(),
+                model_override: None,
+            };
+            let mut capture: Option<Box<dyn AudioCapture>> =
+                Some(Box::new(FakeCapture(Some(speech_tone(3.0)))));
+            daemon
+                .cancel_requested_session(
+                    &mut state,
+                    &mut capture,
+                    &mut None,
+                    &mut None,
+                    &mut None,
+                    &mut None,
+                )
+                .await;
+            assert!(!daemon.cancelled_take.is_occupied());
+        }
+
+        #[tokio::test]
+        async fn too_short_tap_and_busy_recover_do_not_buffer_or_hang() {
+            if !in_scratch_runtime("too_short_tap_and_busy_recover_do_not_buffer_or_hang") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let out = dir.path().join("out.txt");
+            let mut daemon = base_daemon(&out, "hello");
+
+            // TooShort hotkey event passes allow_recovery = false -> never buffered.
+            let mut state = State::Recording {
+                started_at: Instant::now(),
+                model_override: None,
+            };
+            let mut capture: Option<Box<dyn AudioCapture>> =
+                Some(Box::new(FakeCapture(Some(speech_tone(3.0)))));
+            daemon
+                .cancel_requested_session_with_recovery(
+                    &mut state,
+                    &mut capture,
+                    &mut None,
+                    &mut None,
+                    &mut None,
+                    &mut None,
+                    false,
+                )
+                .await;
+            assert!(!daemon.cancelled_take.is_occupied());
+
+            // Recover while busy writes an error result and removes the trigger.
+            fs::create_dir_all(Config::runtime_dir()).unwrap();
+            let mut busy = State::Recording {
+                started_at: Instant::now(),
+                model_override: None,
+            };
+            fs::write(Config::runtime_dir().join(RECOVER_TRIGGER_FILE), "1").unwrap();
+            daemon.recover_cancelled_take(&mut busy).await;
+            assert!(!Config::runtime_dir().join(RECOVER_TRIGGER_FILE).exists());
+            let body = fs::read_to_string(Config::runtime_dir().join(RECOVER_RESULT_FILE)).unwrap();
+            let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(parsed["status"], "error");
+        }
+
+        #[tokio::test]
+        async fn cancel_streaming_with_retained_pcm_recovers_to_original_file() {
+            if !in_scratch_runtime("cancel_streaming_with_retained_pcm_recovers_to_original_file") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            fs::create_dir_all(Config::runtime_dir()).unwrap();
+            let default_out = dir.path().join("default.txt");
+            let stream_out = dir.path().join("stream-target.txt");
+            let mut daemon = base_daemon(&default_out, "streamed then cancelled");
+
+            let mut state = State::Streaming {
+                started_at: Instant::now(),
+                model_override: None,
+                partial_buffer: String::new(),
+                finalized_text: String::new(),
+                typed_chars: 0,
+                file_output_path: Some(stream_out.clone()),
+            };
+            let mut capture: Option<Box<dyn AudioCapture>> =
+                Some(Box::new(FakeCapture(Some(speech_tone(2.5)))));
+            daemon
+                .cancel_requested_session(
+                    &mut state,
+                    &mut capture,
+                    &mut None,
+                    &mut Some(StreamingSession::new(0)),
+                    &mut None,
+                    &mut None,
+                )
+                .await;
+            assert!(state.is_idle());
+            assert!(daemon.cancelled_take.is_occupied());
+
+            daemon.recover_cancelled_take(&mut state).await;
+            let task = daemon.transcription_task.take().unwrap();
+            daemon
+                .handle_transcription_result(&mut state, task.await)
+                .await;
+            assert_eq!(
+                fs::read_to_string(&stream_out).unwrap(),
+                "streamed then cancelled\n"
+            );
+            assert!(!default_out.exists());
+        }
     }
 }

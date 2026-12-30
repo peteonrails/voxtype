@@ -306,6 +306,35 @@ pub enum RecordAction {
     },
     /// Cancel current recording or transcription (discard without output)
     Cancel,
+
+    /// Recover and transcribe the most recently cancelled dictation
+    ///
+    /// Brings back the last cancelled dictation held in daemon memory (up to
+    /// 10 minutes, never written to disk) and delivers it with the original
+    /// profile, model, language, output mode, and start window. Only takes
+    /// with at least 2 seconds of live audio and 1 second of speech (and not
+    /// marked private) are kept.
+    Recover {
+        /// Block until the recovered dictation finishes instead of returning
+        /// once the daemon has accepted the request
+        ///
+        /// Exit code reports the outcome: 0 recovered, 3 nothing to recover or
+        /// empty transcript, 4 timed out, 1 failed.
+        #[arg(long)]
+        wait: bool,
+
+        /// With --wait, print one JSON object describing the outcome
+        #[arg(long, requires = "wait")]
+        json: bool,
+
+        /// With --wait, give up after this many seconds
+        #[arg(long, value_name = "SECS", default_value_t = 120, requires = "wait")]
+        timeout: u64,
+
+        /// Suppress terminal status/error messages (exit code still reflects outcome)
+        #[arg(long, short = 'q')]
+        quiet: bool,
+    },
 }
 
 /// Resolve a paired enable/disable flag set into a tri-state override.
@@ -346,7 +375,7 @@ impl RecordAction {
                 paste,
                 ..
             } => (*type_mode, *clipboard, *paste, None),
-            RecordAction::Cancel => return None,
+            RecordAction::Cancel | RecordAction::Recover { .. } => return None,
         };
 
         if type_mode {
@@ -369,7 +398,7 @@ impl RecordAction {
     pub fn file_path(&self) -> Option<&str> {
         match self {
             RecordAction::Start { file, .. } | RecordAction::Toggle { file, .. } => file.as_deref(),
-            RecordAction::Stop { .. } | RecordAction::Cancel => None,
+            RecordAction::Stop { .. } | RecordAction::Cancel | RecordAction::Recover { .. } => None,
         }
     }
 
@@ -380,7 +409,7 @@ impl RecordAction {
             RecordAction::Start { model, .. } | RecordAction::Toggle { model, .. } => {
                 model.as_deref()
             }
-            RecordAction::Stop { .. } | RecordAction::Cancel => None,
+            RecordAction::Stop { .. } | RecordAction::Cancel | RecordAction::Recover { .. } => None,
         }
     }
 
@@ -390,7 +419,7 @@ impl RecordAction {
             RecordAction::Start { language, .. } | RecordAction::Toggle { language, .. } => {
                 language.as_deref()
             }
-            RecordAction::Stop { .. } | RecordAction::Cancel => None,
+            RecordAction::Stop { .. } | RecordAction::Cancel | RecordAction::Recover { .. } => None,
         }
     }
 
@@ -401,7 +430,7 @@ impl RecordAction {
             RecordAction::Start { profile, .. } | RecordAction::Toggle { profile, .. } => {
                 profile.as_deref()
             }
-            RecordAction::Stop { .. } | RecordAction::Cancel => None,
+            RecordAction::Stop { .. } | RecordAction::Cancel | RecordAction::Recover { .. } => None,
         }
     }
 
@@ -419,7 +448,7 @@ impl RecordAction {
                 no_auto_submit,
                 ..
             } => override_from_flags(*auto_submit, *no_auto_submit),
-            RecordAction::Stop { .. } | RecordAction::Cancel => None,
+            RecordAction::Stop { .. } | RecordAction::Cancel | RecordAction::Recover { .. } => None,
         }
     }
 
@@ -431,7 +460,9 @@ impl RecordAction {
     pub fn suppress_osd(&self) -> bool {
         match self {
             RecordAction::Start { no_osd, .. } | RecordAction::Toggle { no_osd, .. } => *no_osd,
-            RecordAction::Stop { .. } | RecordAction::Cancel => false,
+            RecordAction::Stop { .. } | RecordAction::Cancel | RecordAction::Recover { .. } => {
+                false
+            }
         }
     }
 
@@ -441,7 +472,9 @@ impl RecordAction {
             RecordAction::Start { no_feedback, .. } | RecordAction::Toggle { no_feedback, .. } => {
                 *no_feedback
             }
-            RecordAction::Stop { .. } | RecordAction::Cancel => false,
+            RecordAction::Stop { .. } | RecordAction::Cancel | RecordAction::Recover { .. } => {
+                false
+            }
         }
     }
 
@@ -459,7 +492,7 @@ impl RecordAction {
                 no_shift_enter_newlines,
                 ..
             } => override_from_flags(*shift_enter_newlines, *no_shift_enter_newlines),
-            RecordAction::Stop { .. } | RecordAction::Cancel => None,
+            RecordAction::Stop { .. } | RecordAction::Cancel | RecordAction::Recover { .. } => None,
         }
     }
 
@@ -477,7 +510,7 @@ impl RecordAction {
                 no_smart_auto_submit,
                 ..
             } => override_from_flags(*smart_auto_submit, *no_smart_auto_submit),
-            RecordAction::Stop { .. } | RecordAction::Cancel => None,
+            RecordAction::Stop { .. } | RecordAction::Cancel | RecordAction::Recover { .. } => None,
         }
     }
 
@@ -520,6 +553,59 @@ mod tests {
             }
             _ => panic!("Expected Record Cancel command"),
         }
+    }
+
+    #[test]
+    fn test_record_recover_defaults_and_flags() {
+        let cli = Cli::parse_from(["voxtype", "record", "recover"]);
+        match cli.command {
+            Some(Commands::Record {
+                action:
+                    RecordAction::Recover {
+                        wait,
+                        json,
+                        timeout,
+                        quiet,
+                    },
+            }) => {
+                assert!(!wait);
+                assert!(!json);
+                assert_eq!(timeout, 120);
+                assert!(!quiet);
+            }
+            _ => panic!("Expected Record Recover command"),
+        }
+
+        let cli = Cli::parse_from([
+            "voxtype",
+            "record",
+            "recover",
+            "--wait",
+            "--json",
+            "--timeout",
+            "45",
+            "--quiet",
+        ]);
+        match cli.command {
+            Some(Commands::Record {
+                action:
+                    RecordAction::Recover {
+                        wait,
+                        json,
+                        timeout,
+                        quiet,
+                    },
+            }) => {
+                assert!(wait);
+                assert!(json);
+                assert_eq!(timeout, 45);
+                assert!(quiet);
+            }
+            _ => panic!("Expected Record Recover command"),
+        }
+
+        assert!(Cli::try_parse_from(["voxtype", "record", "recover", "--json"]).is_err());
+        assert!(Cli::try_parse_from(["voxtype", "record", "recover", "--timeout", "10"]).is_err());
     }
 
     #[test]

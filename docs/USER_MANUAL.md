@@ -1180,6 +1180,8 @@ voxtype record start --file         # Write to file_path from config
 voxtype record stop                 # Stop recording and transcribe (sends SIGUSR2 to daemon)
 voxtype record toggle               # Toggle recording state
 voxtype record cancel               # Cancel recording or transcription in progress
+voxtype record recover              # Recover and transcribe the last cancelled dictation
+voxtype record recover --wait       # Wait for recovery to finish (exit 0/3/4/1)
 ```
 
 **Model override:** Use `--model` to specify which model to use for this recording:
@@ -1896,6 +1898,31 @@ Any valid evdev key name works. Common choices:
 - **During recording**: Audio capture stops, recorded audio is discarded
 - **During transcription**: Transcription is aborted, no text is output
 - **While idle**: No effect
+
+### Recovering a Cancelled Dictation
+
+If you accidentally cancel a dictation you meant to keep, bring it back with:
+
+```bash
+voxtype record recover
+```
+
+For scripts or wrappers that want to wait for completion and inspect the exit status (`0` recovered, `3` nothing to recover or empty transcript, `4` timed out, `1` failed):
+
+```bash
+voxtype record recover --wait
+voxtype record recover --wait --json
+voxtype record recover --wait --quiet
+```
+
+You can also bind `voxtype record recover` to a compositor shortcut (for example `bind = SUPER SHIFT, Z, exec, voxtype record recover` on Hyprland).
+
+How recovery works:
+- **In memory only:** The daemon keeps at most **one** cancelled take in RAM. It is never written to disk and is cleared on daemon restart, when recovered, when replaced by a newer recoverable cancel, or after **10 minutes**.
+- **Eligibility:** A cancelled take is only kept if it contains at least **2.0 seconds** of live audio (excluding any warm-microphone pre-roll) and at least **1.0 second** of detected speech, so accidental taps never overwrite a real dictation.
+- **Original context preserved:** Recovery transcribes and delivers the audio using the original take's profile, post-processing, model/language override, output mode/file path, and start window.
+- **Privacy guard:** Cancelled takes recorded while history is paused (`voxtype history pause`) or while focused in an excluded app (`[history] exclude_apps`, such as password managers) are never buffered.
+- **Empty / expired notice:** Running `voxtype record recover` when nothing recoverable is stored notifies you and exits cleanly without hanging `--wait`.
 
 ---
 

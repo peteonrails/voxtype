@@ -131,6 +131,12 @@ pub(crate) async fn run_oneshot_record(
         }),
         RecordAction::Stop { .. } => DictateAction::Stop,
         RecordAction::Cancel => DictateAction::Cancel,
+        RecordAction::Recover { .. } => {
+            anyhow::bail!(
+                "`voxtype record recover` requires the running daemon (cancelled audio is held \
+                 in daemon memory only and is not available with --oneshot)."
+            );
+        }
     };
 
     run_dictate(config, dictate_action, top_level_model, top_level_language).await
