@@ -80,8 +80,8 @@ override_dh_auto_install:
 	install -D -m 644 packaging/completions/voxtype.fish \
 		$(PKG)/usr/share/fish/vendor_completions.d/voxtype.fish
 	# Configuration TUI launcher (.desktop entry + terminal-picker script)
-	install -D -m 644 packaging/voxtype-configure.desktop \
-		$(PKG)/usr/share/applications/voxtype-configure.desktop
+	install -D -m 644 packaging/io.voxtype.Settings.desktop \
+		$(PKG)/usr/share/applications/io.voxtype.Settings.desktop
 	# Daemon desktop entry: gives the XDG portal an app-id ("voxtype") to name,
 	# so consent dialogs show "Voxtype" instead of "some application".
 	install -D -m 644 packaging/voxtype.desktop \
@@ -92,9 +92,11 @@ override_dh_auto_install:
 	# cannot pass arguments, so this wrapper adds them
 	install -D -m 755 packaging/scripts/meeting-speaker-host \
 		$(LIB)/meeting-speaker-host
-	# Voxtype Meetings launcher entry, and the icon both entries use
-	install -D -m 644 packaging/voxtype-meetings.desktop \
-		$(PKG)/usr/share/applications/voxtype-meetings.desktop
+	# Voxtype Meetings launcher entry, the History entry, and the icon they use
+	install -D -m 644 packaging/io.voxtype.Meetings.desktop \
+		$(PKG)/usr/share/applications/io.voxtype.Meetings.desktop
+	install -D -m 644 packaging/io.voxtype.History.desktop \
+		$(PKG)/usr/share/applications/io.voxtype.History.desktop
 	install -D -m 644 assets/icon.svg \
 		$(PKG)/usr/share/icons/hicolor/scalable/apps/voxtype.svg
 	install -D -m 644 assets/icon.png \

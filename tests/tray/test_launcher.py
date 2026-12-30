@@ -73,7 +73,7 @@ class Launcher(unittest.TestCase):
     def test_no_terminal_or_gui_reports_failure(self):
         self.assertNotEqual(self.run_launcher().returncode, 0)
     def test_only_osd_or_self_desktop_is_not_a_settings_frontend(self):
-        (self.data / 'applications/voxtype-configure.desktop').write_text('[Desktop Entry]\nType=Application\nCategories=Settings;\nExec=voxtype-configure-launcher\n')
+        (self.data / 'applications/io.voxtype.Settings.desktop').write_text('[Desktop Entry]\nType=Application\nCategories=Settings;\nExec=voxtype-configure-launcher\n')
         (self.data / 'applications/voxtype-osd.desktop').write_text('[Desktop Entry]\nType=Application\nCategories=Settings;\nExec=voxtype-osd-gtk4\n')
         self.stub('gio'); self.stub('ghostty')
         self.assertEqual(self.run_launcher().returncode, 0)

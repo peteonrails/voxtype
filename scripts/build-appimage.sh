@@ -349,10 +349,12 @@ install -Dm644 "$PROJECT_DIR/packaging/completions/voxtype.zsh" \
 install -Dm644 "$PROJECT_DIR/packaging/completions/voxtype.fish" \
     "$APPDIR/usr/share/fish/vendor_completions.d/voxtype.fish"
 
-install -Dm644 "$PROJECT_DIR/packaging/voxtype-configure.desktop" \
-    "$APPDIR/usr/share/applications/voxtype-configure.desktop"
-install -Dm644 "$PROJECT_DIR/packaging/voxtype-meetings.desktop" \
-    "$APPDIR/usr/share/applications/voxtype-meetings.desktop"
+install -Dm644 "$PROJECT_DIR/packaging/io.voxtype.Settings.desktop" \
+    "$APPDIR/usr/share/applications/io.voxtype.Settings.desktop"
+install -Dm644 "$PROJECT_DIR/packaging/io.voxtype.Meetings.desktop" \
+    "$APPDIR/usr/share/applications/io.voxtype.Meetings.desktop"
+install -Dm644 "$PROJECT_DIR/packaging/io.voxtype.History.desktop" \
+    "$APPDIR/usr/share/applications/io.voxtype.History.desktop"
 
 install -Dm644 "$PROJECT_DIR/assets/icon.svg" \
     "$APPDIR/usr/share/icons/hicolor/scalable/apps/voxtype.svg"

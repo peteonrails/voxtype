@@ -8,4 +8,4 @@ Icon=voxtype
 Categories=AudioVideo;Audio;Recorder;
 Keywords=voxtype;meeting;meetings;transcript;transcription;notes;recording;
 Terminal=false
-StartupWMClass=voxtype
+StartupWMClass=io.voxtype.Meetings

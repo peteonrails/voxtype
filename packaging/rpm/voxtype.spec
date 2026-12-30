@@ -175,8 +175,8 @@ install -D -m 644 packaging/completions/voxtype.fish \
     %{buildroot}%{_datadir}/fish/vendor_completions.d/voxtype.fish
 
 # Install configuration TUI launcher (.desktop entry + terminal-picker script)
-install -D -m 644 packaging/voxtype-configure.desktop \
-    %{buildroot}%{_datadir}/applications/voxtype-configure.desktop
+install -D -m 644 packaging/io.voxtype.Settings.desktop \
+    %{buildroot}%{_datadir}/applications/io.voxtype.Settings.desktop
 # Daemon desktop entry: gives the XDG portal an app-id ("voxtype") to name,
 # so consent dialogs show "Voxtype" instead of "some application".
 install -D -m 644 packaging/voxtype.desktop \
@@ -189,9 +189,11 @@ install -D -m 755 packaging/scripts/voxtype-configure-launcher \
 install -D -m 755 packaging/scripts/meeting-speaker-host \
     %{buildroot}%{vt_libdir}/meeting-speaker-host
 
-# Voxtype Meetings launcher entry, and the icon both entries use
-install -D -m 644 packaging/voxtype-meetings.desktop \
-    %{buildroot}%{_datadir}/applications/voxtype-meetings.desktop
+# Voxtype Meetings launcher entry, the History entry, and the icon they use
+install -D -m 644 packaging/io.voxtype.Meetings.desktop \
+    %{buildroot}%{_datadir}/applications/io.voxtype.Meetings.desktop
+install -D -m 644 packaging/io.voxtype.History.desktop \
+    %{buildroot}%{_datadir}/applications/io.voxtype.History.desktop
 install -D -m 644 assets/icon.svg \
     %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/voxtype.svg
 install -D -m 644 assets/icon.png \
@@ -317,10 +319,11 @@ fi
 %{_datadir}/bash-completion/completions/voxtype
 %{_datadir}/zsh/site-functions/_voxtype
 %{_datadir}/fish/vendor_completions.d/voxtype.fish
-%{_datadir}/applications/voxtype-configure.desktop
+%{_datadir}/applications/io.voxtype.Settings.desktop
 %{_datadir}/applications/voxtype.desktop
 %{_bindir}/voxtype-configure-launcher
-%{_datadir}/applications/voxtype-meetings.desktop
+%{_datadir}/applications/io.voxtype.Meetings.desktop
+%{_datadir}/applications/io.voxtype.History.desktop
 %{_datadir}/icons/hicolor/scalable/apps/voxtype.svg
 %{_datadir}/icons/hicolor/128x128/apps/voxtype.png
 

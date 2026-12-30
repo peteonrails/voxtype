@@ -197,15 +197,17 @@ package() {
     # cannot pass arguments, so this wrapper adds them.
     install -Dm755 packaging/scripts/meeting-speaker-host \
         "$pkgdir/usr/lib/voxtype/meeting-speaker-host"
-    install -Dm644 packaging/voxtype-configure.desktop \
-        "$pkgdir/usr/share/applications/voxtype-configure.desktop"
+    install -Dm644 packaging/io.voxtype.Settings.desktop \
+        "$pkgdir/usr/share/applications/io.voxtype.Settings.desktop"
     if [[ -f packaging/voxtype.desktop ]]; then
         install -Dm644 packaging/voxtype.desktop \
             "$pkgdir/usr/share/applications/voxtype.desktop"
     fi
-    if [[ -f packaging/voxtype-meetings.desktop ]]; then
-        install -Dm644 packaging/voxtype-meetings.desktop \
-            "$pkgdir/usr/share/applications/voxtype-meetings.desktop"
+    if [[ -f packaging/io.voxtype.Meetings.desktop ]]; then
+        install -Dm644 packaging/io.voxtype.Meetings.desktop \
+            "$pkgdir/usr/share/applications/io.voxtype.Meetings.desktop"
+        install -Dm644 packaging/io.voxtype.History.desktop \
+            "$pkgdir/usr/share/applications/io.voxtype.History.desktop"
     fi
     # The icon the desktop entries and notifications ask for by name.
     install -Dm644 assets/icon.svg \

@@ -198,13 +198,15 @@ let
         $out/share/voxtype/omarchy-plugin
 
       # Desktop entries, the launcher the configure entry runs, and
-      # the hicolor icon both entries name.
+      # the hicolor icon the entries name.
       install -Dm755 packaging/scripts/voxtype-configure-launcher \
         $out/bin/voxtype-configure-launcher
-      install -Dm644 packaging/voxtype-configure.desktop \
-        $out/share/applications/voxtype-configure.desktop
-      install -Dm644 packaging/voxtype-meetings.desktop \
-        $out/share/applications/voxtype-meetings.desktop
+      install -Dm644 packaging/io.voxtype.Settings.desktop \
+        $out/share/applications/io.voxtype.Settings.desktop
+      install -Dm644 packaging/io.voxtype.Meetings.desktop \
+        $out/share/applications/io.voxtype.Meetings.desktop
+      install -Dm644 packaging/io.voxtype.History.desktop \
+        $out/share/applications/io.voxtype.History.desktop
       install -Dm644 assets/icon.svg \
         $out/share/icons/hicolor/scalable/apps/voxtype.svg
       install -Dm644 assets/icon.png \

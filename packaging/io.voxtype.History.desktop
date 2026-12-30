@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Voxtype History
+GenericName=Dictation History
+Comment=Browse, search and copy past dictations
+Exec=voxtype history view
+Icon=voxtype
+Categories=Utility;
+Keywords=voxtype;voice;dictation;history;transcript;transcription;
+Terminal=false
+NoDisplay=true
+StartupWMClass=io.voxtype.History

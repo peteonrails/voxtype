@@ -549,18 +549,20 @@ chmod 644 "$STAGING/usr/share/fish/vendor_completions.d/voxtype.fish"
 # finds a terminal emulator to host the TUI.
 install -Dm755 packaging/scripts/voxtype-configure-launcher \
     "$STAGING/usr/bin/voxtype-configure-launcher"
-install -Dm644 packaging/voxtype-configure.desktop \
-    "$STAGING/usr/share/applications/voxtype-configure.desktop"
+install -Dm644 packaging/io.voxtype.Settings.desktop \
+    "$STAGING/usr/share/applications/io.voxtype.Settings.desktop"
 # Daemon desktop entry: gives the XDG portal an app-id ("voxtype") to name,
 # so consent dialogs show "Voxtype" instead of "some application".
 install -Dm644 packaging/voxtype.desktop \
     "$STAGING/usr/share/applications/voxtype.desktop"
 
 # Voxtype Meetings launcher entry (`voxtype meeting view`), and voxtype's own
-# icon: named by both desktop entries' Icon=voxtype and passed to notify-send
+# icon: named by the desktop entries' Icon=voxtype and passed to notify-send
 # as --icon=voxtype, so neither depends on an icon theme.
-install -Dm644 packaging/voxtype-meetings.desktop \
-    "$STAGING/usr/share/applications/voxtype-meetings.desktop"
+install -Dm644 packaging/io.voxtype.Meetings.desktop \
+    "$STAGING/usr/share/applications/io.voxtype.Meetings.desktop"
+install -Dm644 packaging/io.voxtype.History.desktop \
+    "$STAGING/usr/share/applications/io.voxtype.History.desktop"
 install -Dm644 assets/icon.svg \
     "$STAGING/usr/share/icons/hicolor/scalable/apps/voxtype.svg"
 install -Dm644 assets/icon.png \
