@@ -71,6 +71,9 @@ jobs:
 
       - name: Build unified 2.0 binary
         run: |
+          # build.rs adds the commit hash to the version of an untagged build, and
+          # package.sh accepts only the release version. The tag stays on the runner.
+          git tag -f "v$(grep '^version' Cargo.toml | head -1 | cut -d'"' -f2)"
           echo "Building unified 2.0 binary..."
           cargo build --release --bin voxtype
           mkdir -p releases/test
