@@ -9,4 +9,4 @@ Categories=Settings;
 Keywords=voxtype;voice;dictation;transcription;whisper;parakeet;settings;configuration;
 Terminal=false
 NoDisplay=false
-StartupWMClass=voxtype
+StartupWMClass=io.voxtype.Settings

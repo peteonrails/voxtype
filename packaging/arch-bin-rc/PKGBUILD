@@ -190,12 +190,22 @@ package() {
     # Desktop entries, terminal launcher, and icons
     install -Dm755 "$tree/packaging/scripts/voxtype-configure-launcher" \
         "$pkgdir/usr/bin/voxtype-configure-launcher"
-    install -Dm644 "$tree/packaging/voxtype-configure.desktop" \
-        "$pkgdir/usr/share/applications/voxtype-configure.desktop"
     install -Dm644 "$tree/packaging/voxtype.desktop" \
         "$pkgdir/usr/share/applications/voxtype.desktop"
-    install -Dm644 "$tree/packaging/voxtype-meetings.desktop" \
-        "$pkgdir/usr/share/applications/voxtype-meetings.desktop"
+    if [[ -f "$tree/packaging/io.voxtype.Settings.desktop" ]]; then
+        install -Dm644 "$tree/packaging/io.voxtype.Settings.desktop" \
+            "$pkgdir/usr/share/applications/io.voxtype.Settings.desktop"
+        install -Dm644 "$tree/packaging/io.voxtype.Meetings.desktop" \
+            "$pkgdir/usr/share/applications/io.voxtype.Meetings.desktop"
+        install -Dm644 "$tree/packaging/io.voxtype.History.desktop" \
+            "$pkgdir/usr/share/applications/io.voxtype.History.desktop"
+    else
+        # Compatibility with pre-2.0.1 RC source tarballs (e.g. 2.0.0-rc.5)
+        install -Dm644 "$tree/packaging/voxtype-configure.desktop" \
+            "$pkgdir/usr/share/applications/voxtype-configure.desktop"
+        install -Dm644 "$tree/packaging/voxtype-meetings.desktop" \
+            "$pkgdir/usr/share/applications/voxtype-meetings.desktop"
+    fi
     install -Dm644 "$tree/assets/icon.svg" \
         "$pkgdir/usr/share/icons/hicolor/scalable/apps/voxtype.svg"
     install -Dm644 "$tree/assets/icon.png" \
