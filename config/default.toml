@@ -228,6 +228,13 @@ on_demand_loading = false
 # enabled = false
 # chunk_secs = 5.0
 
+# [inference]
+# Unload resident local models after N seconds of inactivity (0 = never).
+# Unlike on_demand_loading = true, models stay warm across back-to-back
+# dictations and streaming mode remains available; the next recording lazily
+# reloads the model. Also accepted at top level as `unload_after_idle_secs = 900`.
+# unload_after_idle_secs = 0
+
 [output]
 # Primary output mode: "type", "clipboard", or "paste"
 # - type: Simulates keyboard input at cursor position (requires wtype or ydotool)

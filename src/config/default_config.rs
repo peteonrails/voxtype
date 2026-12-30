@@ -315,6 +315,15 @@ translate = false
 # enabled = false
 # chunk_secs = 5.0
 
+# --- Shared inference and idle model unloading ---
+#
+# Unload resident local models after N seconds of inactivity (0 = never).
+# Keeps models warm across back-to-back dictations and preserves streaming
+# mode; lazily reloads on the next recording. Also accepted at top level as
+# `unload_after_idle_secs = 900`.
+# [inference]
+# unload_after_idle_secs = 0
+
 # --- Deepgram cloud transcription ---
 # Select with the root setting: engine = "deepgram"
 # The API key never goes in this file: set DEEPGRAM_API_KEY, or put the key

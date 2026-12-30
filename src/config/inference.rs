@@ -96,7 +96,7 @@ where
 }
 
 /// `[inference]`: device, threads and GPU memory policy shared by engines.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct InferenceConfig {
     /// Compute device, for example "auto", "cpu", "gpu" or "vulkan".
     /// Unset: each engine uses its own setting.
@@ -119,7 +119,31 @@ pub struct InferenceConfig {
     /// GPU memory.
     #[serde(default = "default_gpu_idle_secs")]
     pub gpu_idle_secs: u64,
+
+    /// Unload resident local models (including streaming models) after this
+    /// many seconds of inactivity and lazily reload on the next recording.
+    /// `0` (default) keeps models resident indefinitely.
+    #[serde(default)]
+    pub unload_after_idle_secs: u64,
+
+    /// True when `[inference] unload_after_idle_secs` was explicitly set by
+    /// the config file, env var, or CLI flag (so an explicit `0` overrides a
+    /// top-level `unload_after_idle_secs` alias).
+    #[serde(skip)]
+    pub(crate) unload_after_idle_secs_explicit: bool,
 }
+
+impl PartialEq for InferenceConfig {
+    fn eq(&self, other: &Self) -> bool {
+        self.device == other.device
+            && self.threads == other.threads
+            && self.gpu_release == other.gpu_release
+            && self.gpu_idle_secs == other.gpu_idle_secs
+            && self.unload_after_idle_secs == other.unload_after_idle_secs
+    }
+}
+
+impl Eq for InferenceConfig {}
 
 fn default_gpu_idle_secs() -> u64 {
     300
@@ -155,6 +179,8 @@ impl Default for InferenceConfig {
             threads: None,
             gpu_release: None,
             gpu_idle_secs: default_gpu_idle_secs(),
+            unload_after_idle_secs: 0,
+            unload_after_idle_secs_explicit: false,
         }
     }
 }
@@ -164,6 +190,19 @@ impl InferenceConfig {
     /// saving a config does not add an `[inference]` table nobody wrote.
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Apply `VOXTYPE_*` environment overrides to this section. Returns true
+    /// if `VOXTYPE_UNLOAD_AFTER_IDLE_SECS` set `unload_after_idle_secs`.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) -> bool {
+        if let Some(value) = env.var("VOXTYPE_UNLOAD_AFTER_IDLE_SECS") {
+            if let Ok(secs) = value.trim().parse::<u64>() {
+                self.unload_after_idle_secs = secs;
+                self.unload_after_idle_secs_explicit = true;
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -183,7 +222,7 @@ mod tests {
     #[test]
     fn every_field_parses() {
         let cfg: Config = toml::from_str(
-            "[inference]\ndevice = \"cpu\"\nthreads = 6\ngpu_release = \"after_each\"\ngpu_idle_secs = 60\n",
+            "[inference]\ndevice = \"cpu\"\nthreads = 6\ngpu_release = \"after_each\"\ngpu_idle_secs = 60\nunload_after_idle_secs = 900\n",
         )
         .unwrap();
         assert_eq!(
@@ -193,8 +232,11 @@ mod tests {
                 threads: Some(6),
                 gpu_release: Some(GpuRelease::AfterEach),
                 gpu_idle_secs: 60,
+                unload_after_idle_secs: 900,
+                unload_after_idle_secs_explicit: false,
             }
         );
+        assert_eq!(cfg.unload_after_idle_secs(), 900);
     }
 
     #[test]

@@ -1666,12 +1666,19 @@ pub struct Daemon {
     /// The GPU was quarantined when this daemon started, so its models may
     /// be on the CPU; they are reloaded once the quarantine ends.
     gpu_quarantined_at_start: bool,
-    // Background task for loading model on-demand
+    // Background task for loading model on-demand (or lazily reloading an
+    // idle-unloaded resident local model in the background while recording).
     model_load_task: Option<
         tokio::task::JoinHandle<
             std::result::Result<Arc<dyn Transcriber>, crate::error::TranscribeError>,
         >,
     >,
+    // Model name that a non-on-demand background Whisper reload in
+    // `model_load_task` should be adopted under when it completes (#940).
+    model_load_target: Option<String>,
+    // Timestamp of the most recent dictation, streaming, meeting, API, or
+    // model-load activity; drives `[inference] unload_after_idle_secs` (#940).
+    last_activity_at: Instant,
     // A failed on-demand load that eager chunking took from `model_load_task`
     // during recording; recording stop reports it in the task's place (#1217).
     model_load_error: Option<crate::error::TranscribeError>,
@@ -2069,6 +2076,8 @@ impl Daemon {
             model_failed_at_startup: false,
             gpu_quarantined_at_start: false,
             model_load_task: None,
+            model_load_target: None,
+            last_activity_at: Instant::now(),
             model_load_error: None,
             override_cache: None,
             override_load_task: None,
@@ -3144,13 +3153,20 @@ impl Daemon {
             return false;
         }
         // Clone out of the field so the borrow doesn't overlap the
-        // `&mut self` capture start below.
-        let Some(transcriber) = self.transcriber_preloaded.clone() else {
-            return false;
+        // `&mut self` capture start below. When an idle unload (#940) or a
+        // fresh setup left `transcriber_preloaded` empty, reload it here so
+        // streaming mode is preserved across idle unloads.
+        let transcriber = match self.transcriber_preloaded.clone() {
+            Some(transcriber) => transcriber,
+            None => match self.reload_resident_transcriber_for_streaming().await {
+                Some(transcriber) => transcriber,
+                None => return false,
+            },
         };
         if transcriber.as_streaming().is_none() {
             return false;
         }
+        self.note_activity();
         // For the Whisper engine, prepare_for_recording hands the terms to the
         // model manager, which keeps them only for a gpu_isolation worker, so
         // this adapter never gets them there; a recovery may also have left
@@ -3428,6 +3444,7 @@ impl Daemon {
             );
             self.finish_empty_eager_recording(state).await;
         }
+        self.note_activity();
     }
 
     /// End a streaming session gracefully (called when the backend emits
@@ -3541,6 +3558,7 @@ impl Daemon {
         streaming_session: &mut Option<StreamingSession>,
         streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
     ) {
+        self.note_activity();
         // File-output sessions (`--file=path`) accumulate into
         // finalized_text via the `_silent` session methods
         // instead of typing through `chain` — there's no
@@ -3900,6 +3918,7 @@ impl Daemon {
         streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
         reason: StreamingEndReason,
     ) {
+        self.note_activity();
         // The last words land before the session goes; the file is emptied
         // when the dictation is over (see update_state).
         if let Some(mut preview) = self.streaming_preview.take() {
@@ -5381,6 +5400,7 @@ impl Daemon {
     /// or warm the preloaded transcriber (spawning the gpu_isolation worker).
     /// An override the active transcriber can't serve loads its own instead.
     fn prepare_for_recording(&mut self, model_override: Option<&str>) {
+        self.note_activity();
         // Consume per-recording audio feedback suppression before capture
         // starts so start, error, stop, complete, and cancel cues are all
         // silenced for this recording only (#1141).
@@ -5417,6 +5437,7 @@ impl Daemon {
         if self.config.on_demand_loading() {
             // A failure left by an earlier recording belongs to that one.
             self.model_load_error = None;
+            self.model_load_target = None;
             // Start model loading in background
             match self.dispatch_engine() {
                 crate::config::TranscriptionEngine::Whisper => {
@@ -5460,10 +5481,44 @@ impl Daemon {
             }
             tracing::debug!("Started background model loading");
         } else {
-            // Prepare model (spawns subprocess for gpu_isolation mode)
+            // Prepare model (spawns subprocess for gpu_isolation mode, or
+            // lazily reloads a resident local model that was unloaded after
+            // `unload_after_idle_secs` of inactivity so loading overlaps with
+            // recording).
+            let idle_unload_active = self.config.unload_after_idle_secs() > 0;
             match self.dispatch_engine() {
-                crate::config::TranscriptionEngine::Whisper => {
-                    if let Some(ref mut mm) = self.model_manager {
+                crate::config::TranscriptionEngine::Whisper if !self.config.whisper.streaming => {
+                    let needs_idle_reload = idle_unload_active
+                        && setups::has_resident_local_model(&self.config)
+                        && self
+                            .model_manager
+                            .as_ref()
+                            .is_some_and(|mm| !mm.is_model_loaded(model_override));
+                    if needs_idle_reload && self.model_load_task.is_none() {
+                        self.model_load_error = None;
+                        let target = model_override
+                            .filter(|name| {
+                                self.model_manager
+                                    .as_ref()
+                                    .is_some_and(|mm| mm.is_model_available(name))
+                            })
+                            .map(str::to_string)
+                            .unwrap_or_else(|| self.config.whisper.model.clone());
+                        let config = self.config.whisper.clone();
+                        let inference = self.config.inference.clone();
+                        let config_path = self.config_path.clone();
+                        let model_to_load = target.clone();
+                        let vocabulary = vocabulary.clone();
+                        self.model_load_target = Some(target);
+                        self.model_load_task = Some(tokio::task::spawn_blocking(move || {
+                            let mut temp_manager =
+                                ModelManager::new(&config, config_path).with_inference(&inference);
+                            let transcriber = temp_manager.get_transcriber(Some(&model_to_load))?;
+                            transcriber.set_vocabulary(&vocabulary);
+                            Ok(transcriber)
+                        }));
+                        tracing::debug!("Started background reload of idle-unloaded Whisper model");
+                    } else if let Some(ref mut mm) = self.model_manager {
                         match mm.prepare_model(model_override, &vocabulary) {
                             Ok(handle) => {
                                 self.whisper_prepare_task = handle;
@@ -5474,7 +5529,8 @@ impl Daemon {
                         }
                     }
                 }
-                crate::config::TranscriptionEngine::Parakeet
+                crate::config::TranscriptionEngine::Whisper
+                | crate::config::TranscriptionEngine::Parakeet
                 | crate::config::TranscriptionEngine::Moonshine
                 | crate::config::TranscriptionEngine::SenseVoice
                 | crate::config::TranscriptionEngine::Paraformer
@@ -5495,6 +5551,23 @@ impl Daemon {
                         tokio::task::spawn_blocking(move || {
                             transcriber.prepare();
                         });
+                    } else if idle_unload_active
+                        && setups::has_resident_local_model(&self.config)
+                        && self.model_load_task.is_none()
+                    {
+                        self.model_load_error = None;
+                        self.model_load_target = None;
+                        let config = self.config.clone();
+                        let vocabulary = vocabulary.clone();
+                        self.model_load_task = Some(tokio::task::spawn_blocking(move || {
+                            let transcriber: Arc<dyn Transcriber> =
+                                Arc::from(crate::transcribe::create_transcriber(&config)?);
+                            transcriber.set_vocabulary(&vocabulary);
+                            Ok(transcriber)
+                        }));
+                        tracing::debug!(
+                            "Started background reload of idle-unloaded resident model"
+                        );
                     }
                 }
             }
@@ -5910,6 +5983,151 @@ impl Daemon {
     /// recording ends, so the model is still freed after each recording. A
     /// failed load is kept in `model_load_error`, and recording stop reports
     /// it as it would have reported the task's own failure.
+    /// Record recent daemon activity so `[inference] unload_after_idle_secs`
+    /// only counts truly idle time (#940).
+    fn note_activity(&mut self) {
+        self.last_activity_at = Instant::now();
+    }
+
+    /// Whether the daemon is completely idle and safe to unload resident local
+    /// models (no dictation, streaming, eager chunks, in-flight loads,
+    /// pipelining, or meeting/soundcheck active).
+    fn is_idle_for_model_unload(&self, state: &State) -> bool {
+        let meeting_busy = self.meeting_active()
+            || self.meeting_soundcheck.is_some()
+            || self
+                .meeting_daemon
+                .as_ref()
+                .is_some_and(|d| !matches!(d.state(), meeting::MeetingState::Idle));
+        state.is_idle()
+            && self.transcription_task.is_none()
+            && self.eager_chunk_tasks.is_empty()
+            && self.active_transcriber.is_none()
+            && self.model_load_task.is_none()
+            && self.override_load_task.is_none()
+            && self.whisper_prepare_task.is_none()
+            && !self.setup_loading()
+            && self.standby_capture.is_none()
+            && self.deferred_output.is_none()
+            && !meeting_busy
+    }
+
+    /// Unload resident local models once the daemon has stayed idle for at
+    /// least `unload_after_idle_secs` (#940).
+    fn maybe_unload_idle_models(&mut self, state: &State) -> bool {
+        self.maybe_unload_idle_models_at(state, Instant::now())
+    }
+
+    fn maybe_unload_idle_models_at(&mut self, state: &State, now: Instant) -> bool {
+        let timeout_secs = self.config.unload_after_idle_secs();
+        if timeout_secs == 0 || self.config.on_demand_loading() {
+            return false;
+        }
+        if !self.is_idle_for_model_unload(state) {
+            return false;
+        }
+        let elapsed = now.saturating_duration_since(self.last_activity_at);
+        if elapsed < Duration::from_secs(timeout_secs) {
+            return false;
+        }
+
+        let mut unloaded = 0usize;
+        if setups::has_resident_local_model(&self.config) {
+            if self.transcriber_preloaded.take().is_some() {
+                unloaded += 1;
+            }
+            if let Some(ref mut mm) = self.model_manager {
+                unloaded += mm.drop_loaded_models();
+            }
+        }
+        if self.override_cache.take().is_some() {
+            unloaded += 1;
+        }
+        unloaded += self.unload_idle_parked_local_models();
+
+        if unloaded == 0 {
+            return false;
+        }
+
+        release_freed_memory();
+        tracing::info!(
+            "Unloaded idle local model after {}s of inactivity",
+            elapsed.as_secs()
+        );
+        true
+    }
+
+    /// Store a background-reloaded resident transcriber back into the daemon's
+    /// cache (`model_manager` for non-streaming Whisper, `transcriber_preloaded`
+    /// for streaming Whisper and all other engines).
+    fn adopt_reloaded_transcriber(
+        &mut self,
+        target: Option<String>,
+        transcriber: &Arc<dyn Transcriber>,
+    ) {
+        if self.dispatch_engine() == crate::config::TranscriptionEngine::Whisper
+            && !self.config.whisper.streaming
+        {
+            if let Some(ref mut mm) = self.model_manager {
+                mm.adopt_model(target.as_deref(), transcriber.clone());
+            }
+        } else {
+            self.transcriber_preloaded = Some(transcriber.clone());
+        }
+    }
+
+    /// Lazily reload a resident streaming transcriber that was unloaded while
+    /// idle (or is still cold-loading for a setup) so streaming mode survives
+    /// `unload_after_idle_secs` without falling back to batch (#940).
+    async fn reload_resident_transcriber_for_streaming(&mut self) -> Option<Arc<dyn Transcriber>> {
+        if self.config.on_demand_loading() || !self.config.streaming_enabled() {
+            return None;
+        }
+        if !self.setup_loading()
+            && self.model_load_task.is_none()
+            && self.config.unload_after_idle_secs() == 0
+        {
+            return None;
+        }
+
+        let loaded = if let Some(result) = self.finish_setup_load().await {
+            result
+        } else if let Some(task) = self.model_load_task.take() {
+            self.model_load_target = None;
+            match task.await {
+                Ok(result) => result,
+                Err(e) => Err(crate::error::TranscribeError::InitFailed(format!(
+                    "model loading panicked: {e}"
+                ))),
+            }
+        } else {
+            let config = self.config.clone();
+            match tokio::task::spawn_blocking(move || {
+                crate::transcribe::create_transcriber(&config).map(Arc::<dyn Transcriber>::from)
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(e) => Err(crate::error::TranscribeError::InitFailed(format!(
+                    "model loading panicked: {e}"
+                ))),
+            }
+        };
+
+        match loaded {
+            Ok(transcriber) => {
+                self.transcriber_preloaded = Some(transcriber.clone());
+                self.note_recording_model_ready(None);
+                Some(transcriber)
+            }
+            Err(e) => {
+                tracing::error!("Failed to reload idle-unloaded streaming model: {}", e);
+                self.model_load_error = Some(e);
+                None
+            }
+        }
+    }
+
     async fn ready_on_demand_model(
         &mut self,
         model_override: Option<&str>,
@@ -5922,9 +6140,13 @@ impl Daemon {
             return None;
         }
         let task = self.model_load_task.take()?;
+        let target = self.model_load_target.take();
         let failure = match task.await {
             Ok(Ok(transcriber)) => {
-                tracing::debug!("On-demand model loaded; eager chunks can start");
+                tracing::debug!("Background model loaded; eager chunks can start");
+                if !self.config.on_demand_loading() {
+                    self.adopt_reloaded_transcriber(target, &transcriber);
+                }
                 self.note_recording_model_ready(model_override);
                 return Some(transcriber);
             }
@@ -5933,7 +6155,7 @@ impl Daemon {
                 crate::error::TranscribeError::InitFailed(format!("model loading panicked: {e}"))
             }
         };
-        tracing::debug!("On-demand model failed to load: {}", failure);
+        tracing::debug!("Background model failed to load: {}", failure);
         self.model_load_error = Some(failure);
         None
     }
@@ -5942,6 +6164,7 @@ impl Daemon {
     /// records with, and clearing failure notices so the next failure is
     /// news again. Also called when eager chunking takes an on-demand load.
     fn note_recording_model_ready(&mut self, model_override: Option<&str>) {
+        self.note_activity();
         self.recording_engine = self.recording_engine_and_model(model_override).0;
         self.model_notices.clear();
         if self.model_failed_at_startup && model_override.is_none() {
@@ -6053,6 +6276,39 @@ impl Daemon {
                 Err(())
             }
         } else {
+            // If an idle-unloaded resident local model was reloading in the
+            // background while recording, adopt it back into the resident cache
+            // now so subsequent dictations stay warm (#940).
+            if let Some(task) = self.model_load_task.take() {
+                let target = self.model_load_target.take();
+                return match task.await {
+                    Ok(Ok(transcriber)) => {
+                        tracing::info!("Reloaded idle local model");
+                        transcriber.set_vocabulary(&vocabulary);
+                        self.adopt_reloaded_transcriber(target, &transcriber);
+                        Ok(transcriber)
+                    }
+                    Ok(Err(e)) => {
+                        tracing::error!("Model loading failed: {}", e);
+                        self.report_model_failure(model_override, &e).await;
+                        Err(())
+                    }
+                    Err(e) => {
+                        tracing::error!("Model loading task panicked: {}", e);
+                        let e = crate::error::TranscribeError::InitFailed(format!(
+                            "model loading panicked: {e}"
+                        ));
+                        self.report_model_failure(model_override, &e).await;
+                        Err(())
+                    }
+                };
+            }
+            if let Some(e) = self.model_load_error.take() {
+                tracing::error!("Model loading failed: {}", e);
+                self.report_model_failure(model_override, &e).await;
+                return Err(());
+            }
+
             // Use preloaded transcriber based on engine type
             match self.dispatch_engine() {
                 crate::config::TranscriptionEngine::Parakeet
@@ -6177,16 +6433,17 @@ impl Daemon {
         if !separate_override
             && override_resolves
             && selected.is_none()
-            && self.config.on_demand_loading()
+            && (self.config.on_demand_loading() || self.model_load_task.is_some())
         {
             // Chunks wait until the background load started at recording start
-            // has finished; the poll retries (#1217, #1203). Works for every
-            // engine (Whisper, Cohere, Parakeet, GGUF, …).
+            // has finished; the poll retries (#1217, #1203, #940). Works for
+            // every engine (Whisper, Cohere, Parakeet, GGUF, …).
             selected = self.ready_on_demand_model(model_override).await;
         }
         if !separate_override
             && selected.is_none()
             && !self.config.on_demand_loading()
+            && self.model_load_task.is_none()
             && self.dispatch_engine() == crate::config::TranscriptionEngine::Whisper
         {
             // Resident Whisper engine: get from model manager
@@ -6210,6 +6467,7 @@ impl Daemon {
 
     /// Update the meeting state file if configured
     fn update_meeting_state(&mut self, state_name: &str, meeting_id: Option<&str>) {
+        self.note_activity();
         if let Some(ref path) = self.meeting_state_file_path {
             write_meeting_state_file(path, state_name, meeting_id);
         }
@@ -6419,6 +6677,7 @@ impl Daemon {
             self.transcriber_preloaded.clone()
         }?;
         transcriber.set_vocabulary(&[]);
+        self.note_activity();
         Some(transcriber)
     }
 
@@ -6943,6 +7202,7 @@ impl Daemon {
     /// Keep a sound check's capture from piling up audio nobody records,
     /// and end it when its time is up.
     async fn tick_soundcheck(&mut self) {
+        self.note_activity();
         let Some(sc) = self.meeting_soundcheck.as_mut() else {
             return;
         };
@@ -7921,10 +8181,12 @@ impl Daemon {
         // taken for transcription (too short, no speech, capture error), so
         // its finished JoinHandle does not keep the model resident while idle (#796).
         self.model_load_task = None;
+        self.model_load_target = None;
         self.dictation_timing = None;
         if self.standby_capture.is_none() {
             self.streaming_vad = None;
         }
+        self.note_activity();
 
         self.discard_recording_overrides();
         // The recording is over and no output will be delivered; drop the
@@ -8436,6 +8698,7 @@ impl Daemon {
         audio_capture: &mut Option<Box<dyn AudioCapture>>,
         model_override: Option<String>,
     ) -> bool {
+        self.note_activity();
         let duration = state.recording_duration().unwrap_or_default();
         tracing::info!("Recording stopped ({:.1}s)", duration.as_secs_f32());
 
@@ -8791,6 +9054,7 @@ impl Daemon {
         if self.config.on_demand_loading() {
             release_freed_memory();
         }
+        self.note_activity();
     }
 
     async fn handle_transcription_result_inner(
@@ -9463,6 +9727,7 @@ impl Daemon {
         variant_mismatch_notified: bool,
     ) {
         let Err(e) = self.preload_transcriber(model_manager) else {
+            self.note_activity();
             tracing::info!("Model loaded, ready for voice input");
             return;
         };
@@ -9754,6 +10019,7 @@ impl Daemon {
             return Lease::Busy(BusyReason::Dictation);
         }
         if self.config.on_demand_loading() {
+            self.note_activity();
             return Lease::Load(Box::new(self.config.clone()));
         }
         if self.config.engine == crate::config::TranscriptionEngine::Whisper {
@@ -9762,11 +10028,18 @@ impl Daemon {
                 .as_mut()
                 .map(|mm| mm.resident_transcriber())
             {
-                Some(Ok(Some(engine))) => Lease::Ready(engine),
-                Some(Ok(None)) | None => Lease::Load(Box::new(self.config.clone())),
+                Some(Ok(Some(engine))) => {
+                    self.note_activity();
+                    Lease::Ready(engine)
+                }
+                Some(Ok(None)) | None => {
+                    self.note_activity();
+                    Lease::Load(Box::new(self.config.clone()))
+                }
                 Some(Err(e)) => Lease::Unavailable(e.to_string()),
             };
         }
+        self.note_activity();
         match self.transcriber_preloaded.clone() {
             Some(engine) => Lease::Ready(engine),
             None => Lease::Load(Box::new(self.config.clone())),
@@ -10271,8 +10544,14 @@ impl Daemon {
         // on this tick, the cadence it had on the old 100ms poll.
         let mut soundcheck_poll = tokio::time::interval(Duration::from_millis(100));
         soundcheck_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // Idle model eviction (#644) and GPU quarantine expiry, once a minute.
-        let mut eviction_poll = tokio::time::interval(Duration::from_secs(60));
+        // Idle model eviction (#644), idle resident model unloading (#940), and
+        // GPU quarantine expiry. Stays at 60s when `unload_after_idle_secs` is
+        // off (0), or polls at half the timeout (clamped to 1..=60s) when set.
+        let eviction_interval = match self.config.unload_after_idle_secs() {
+            0 => Duration::from_secs(60),
+            secs => Duration::from_secs((secs / 2).clamp(1, 60)),
+        };
+        let mut eviction_poll = tokio::time::interval(eviction_interval);
         eviction_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         if let Some(plan) = self.meeting_resume.take() {
@@ -11080,17 +11359,19 @@ impl Daemon {
                     }
                 }
 
-                // Evict idle models, expire stale cancel-recovery buffers, and
-                // check GPU quarantine expiry, only while idle: unloading a
+                // Evict idle models, expire stale cancel-recovery buffers, unload
+                // resident local models after `unload_after_idle_secs` (#940),
+                // and check GPU quarantine expiry, only while idle: unloading a
                 // model out from under a recording would be worse than holding
                 // it (#644, #1255, #1193).
-                _ = eviction_poll.tick(), if matches!(state, State::Idle) && (self.model_manager.is_some() || self.gpu_quarantined_at_start || self.cancelled_take.is_occupied()) => {
+                _ = eviction_poll.tick(), if matches!(state, State::Idle) && (self.model_manager.is_some() || self.gpu_quarantined_at_start || self.cancelled_take.is_occupied() || self.config.unload_after_idle_secs() > 0) => {
                     if self.cancelled_take.purge_if_expired_at(Instant::now()) {
                         tracing::debug!("Expired cancelled dictation recovery buffer cleared");
                     }
                     if let Some(ref mut mm) = self.model_manager {
                         mm.evict_idle_models();
                     }
+                    self.maybe_unload_idle_models(&state);
                     // A short GPU quarantine has run out: models loaded on
                     // the CPU because of it load again on the GPU.
                     if self.gpu_quarantined_at_start
@@ -17373,6 +17654,258 @@ mod tests {
 
         assert!(state.is_idle());
         assert_eq!(typed.lock().unwrap().join(""), "okay");
+    }
+
+    /// `unload_after_idle_secs = 0` (the default) never unloads resident models (#940).
+    #[test]
+    fn idle_unload_disabled_by_default_is_noop() {
+        let config = Config {
+            engine: crate::config::TranscriptionEngine::Parakeet,
+            ..Config::default()
+        };
+        assert_eq!(config.unload_after_idle_secs(), 0);
+        let mut daemon = Daemon::new(config, None);
+        let resident: Arc<dyn Transcriber> = Arc::new(FixedTranscriber("warm"));
+        daemon.transcriber_preloaded = Some(resident.clone());
+
+        let later = daemon.last_activity_at + Duration::from_secs(3600);
+        assert!(!daemon.maybe_unload_idle_models_at(&State::Idle, later));
+        assert!(daemon.transcriber_preloaded.is_some());
+    }
+
+    /// Idle unload must never fire while dictating, streaming, transcribing,
+    /// outputting, or while a meeting is active (#940).
+    #[tokio::test]
+    async fn idle_unload_skips_while_busy_or_in_meeting() {
+        let mut config = Config {
+            engine: crate::config::TranscriptionEngine::Parakeet,
+            ..Config::default()
+        };
+        config.inference.unload_after_idle_secs = 60;
+        let mut daemon = Daemon::new(config, None);
+        daemon.transcriber_preloaded = Some(Arc::new(FixedTranscriber("warm")));
+
+        let after_timeout = daemon.last_activity_at + Duration::from_secs(120);
+
+        let busy_states = [
+            State::Recording {
+                started_at: Instant::now(),
+                model_override: None,
+            },
+            State::EagerRecording {
+                started_at: Instant::now(),
+                model_override: None,
+                accumulated_audio: Vec::new(),
+                chunks_sent: 0,
+                chunk_results: Vec::new(),
+                tasks_in_flight: 0,
+            },
+            non_file_streaming_state(),
+            State::Transcribing { audio: Vec::new() },
+            State::Outputting {
+                text: "hi".to_string(),
+            },
+        ];
+        for busy in &busy_states {
+            assert!(
+                !daemon.maybe_unload_idle_models_at(busy, after_timeout),
+                "must not unload during {busy}"
+            );
+            assert!(daemon.transcriber_preloaded.is_some());
+        }
+
+        // In-flight transcription task while state is Idle must also block unload.
+        daemon.transcription_task = Some(tokio::spawn(async { Ok(String::new()) }));
+        assert!(!daemon.maybe_unload_idle_models_at(&State::Idle, after_timeout));
+        assert!(daemon.transcriber_preloaded.is_some());
+        daemon.transcription_task.take().unwrap().abort();
+
+        // Active meeting daemon must block unload even while dictation state is Idle.
+        let meeting_dir = TempDir::new().unwrap();
+        let (tx, _rx) = meeting::event_channel();
+        let mut running = MeetingDaemon::for_test(
+            crash_meeting_config(meeting_dir.path()),
+            Arc::new(FixedTranscriber("")),
+            None,
+            tx,
+        );
+        running.start(Some("Sync".to_string()), None).await.unwrap();
+        let worker = MeetingWorker::spawn(running).map_err(|f| f.0).unwrap();
+        daemon.meeting_daemon = Some(worker);
+        assert!(!daemon.maybe_unload_idle_models_at(&State::Idle, after_timeout));
+        assert!(daemon.transcriber_preloaded.is_some());
+        daemon.meeting_daemon = None;
+
+        // Before the idle threshold elapses, stay loaded.
+        let too_early = daemon.last_activity_at + Duration::from_secs(59);
+        assert!(!daemon.maybe_unload_idle_models_at(&State::Idle, too_early));
+        assert!(daemon.transcriber_preloaded.is_some());
+
+        // Once completely idle past the threshold, unload succeeds.
+        assert!(daemon.maybe_unload_idle_models_at(&State::Idle, after_timeout));
+        assert!(daemon.transcriber_preloaded.is_none());
+    }
+
+    /// Idle unload drops resident local models (both `transcriber_preloaded`
+    /// and `model_manager`) once elapsed, is a no-op once empty, and never
+    /// drops cloud clients (#940).
+    #[test]
+    fn idle_unload_drops_local_models_and_skips_cloud() {
+        // Local Whisper in ModelManager
+        let mut whisper_cfg = Config::default();
+        whisper_cfg.inference.unload_after_idle_secs = 30;
+        let mut whisper_daemon = Daemon::new(whisper_cfg.clone(), None);
+        let mut mm = ModelManager::for_config(&whisper_cfg, None);
+        let whisper_model: Arc<dyn Transcriber> = Arc::new(FixedTranscriber("w"));
+        let whisper_weak = Arc::downgrade(&whisper_model);
+        mm.insert_loaded_model_for_test("base.en", whisper_model, true);
+        whisper_daemon.model_manager = Some(mm);
+
+        let after = whisper_daemon.last_activity_at + Duration::from_secs(30);
+        assert!(whisper_daemon.maybe_unload_idle_models_at(&State::Idle, after));
+        assert!(!whisper_daemon
+            .model_manager
+            .as_ref()
+            .unwrap()
+            .has_loaded_models());
+        assert!(
+            whisper_weak.upgrade().is_none(),
+            "local Whisper model must be dropped"
+        );
+        assert!(
+            !whisper_daemon.maybe_unload_idle_models_at(&State::Idle, after),
+            "second tick after unload is a no-op"
+        );
+
+        // Cloud engine (Deepgram): never dropped by idle local model unload
+        let mut cloud_cfg = Config {
+            engine: crate::config::TranscriptionEngine::Deepgram,
+            ..Config::default()
+        };
+        cloud_cfg.inference.unload_after_idle_secs = 30;
+        let mut cloud_daemon = Daemon::new(cloud_cfg, None);
+        cloud_daemon.transcriber_preloaded = Some(Arc::new(FixedTranscriber("cloud")));
+        let after_cloud = cloud_daemon.last_activity_at + Duration::from_secs(120);
+        assert!(!cloud_daemon.maybe_unload_idle_models_at(&State::Idle, after_cloud));
+        assert!(cloud_daemon.transcriber_preloaded.is_some());
+    }
+
+    /// After an idle unload, the next recording lazily reloads both batch
+    /// Whisper (re-adopting into `ModelManager`) and streaming engines (keeping
+    /// streaming mode active in `try_start_streaming`) (#940).
+    #[tokio::test]
+    async fn idle_unload_reloads_cleanly_for_batch_and_streaming() {
+        // 1. Streaming Cohere: unload while idle, then reload on next recording
+        //    while preserving streaming mode.
+        let mut stream_cfg = Config {
+            engine: crate::config::TranscriptionEngine::Cohere,
+            cohere: Some(crate::config::CohereConfig {
+                streaming: true,
+                ..Default::default()
+            }),
+            ..Config::default()
+        };
+        stream_cfg.inference.unload_after_idle_secs = 60;
+        assert!(stream_cfg.streaming_enabled());
+
+        let mut daemon = Daemon::new(stream_cfg, None);
+        let initial: Arc<dyn Transcriber> =
+            Arc::new(crate::transcribe::SlidingWindowStreamingTranscriber::new(
+                Arc::new(FixedTranscriber("first")),
+                crate::transcribe::SlidingWindowConfig {
+                    filter_whisper_hallucinations: false,
+                    ..Default::default()
+                },
+            ));
+        let initial_weak = Arc::downgrade(&initial);
+        daemon.transcriber_preloaded = Some(initial);
+
+        let after_idle = daemon.last_activity_at + Duration::from_secs(61);
+        assert!(daemon.maybe_unload_idle_models_at(&State::Idle, after_idle));
+        assert!(daemon.transcriber_preloaded.is_none());
+        assert!(
+            initial_weak.upgrade().is_none(),
+            "resident streaming model must be freed on idle unload"
+        );
+
+        // Next recording: background reload finishes and try_start_streaming
+        // adopts it back into `transcriber_preloaded` and starts streaming.
+        let reloaded: Arc<dyn Transcriber> =
+            Arc::new(crate::transcribe::SlidingWindowStreamingTranscriber::new(
+                Arc::new(FixedTranscriber("reloaded")),
+                crate::transcribe::SlidingWindowConfig {
+                    filter_whisper_hallucinations: false,
+                    ..Default::default()
+                },
+            ));
+        let reloaded_for_task = reloaded.clone();
+        daemon.model_load_task = Some(tokio::task::spawn_blocking(move || Ok(reloaded_for_task)));
+        daemon.history_test_capture = Some(Box::new(FakeCapture(Some(vec![0.0; 1600]))));
+        let typed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        daemon.history_test_streaming_chain = Some(vec![Box::new(AppendingOutput(typed.clone()))]);
+
+        let mut state = State::Idle;
+        let mut capture: Option<Box<dyn AudioCapture>> = None;
+        let mut handle: Option<StreamHandle> = None;
+        let mut session: Option<StreamingSession> = None;
+        let mut chain: Option<Vec<Box<dyn TextOutput>>> = None;
+
+        assert!(
+            daemon
+                .try_start_streaming(
+                    &mut state,
+                    &mut capture,
+                    &mut handle,
+                    &mut session,
+                    &mut chain,
+                    None,
+                    false,
+                )
+                .await,
+            "streaming must be preserved after idle unload"
+        );
+        assert!(state.is_streaming());
+        assert!(
+            daemon
+                .transcriber_preloaded
+                .as_ref()
+                .is_some_and(|t| Arc::ptr_eq(t, &reloaded)),
+            "reloaded streaming transcriber must be cached back into transcriber_preloaded"
+        );
+        if let Some(h) = handle.take() {
+            let _ = h.cancel.send(());
+            h.task.abort();
+        }
+        if let Some(mut c) = capture.take() {
+            let _ = c.stop().await;
+        }
+
+        // 2. Batch local Whisper: unloaded from ModelManager, background reload
+        //    adopts back into ModelManager on get_transcriber_for_recording.
+        let mut whisper_cfg = Config::default();
+        whisper_cfg.inference.unload_after_idle_secs = 60;
+        let mut whisper_daemon = Daemon::new(whisper_cfg.clone(), None);
+        whisper_daemon.model_manager = Some(ModelManager::for_config(&whisper_cfg, None));
+        let reloaded_whisper: Arc<dyn Transcriber> = Arc::new(FixedTranscriber("whisper-reloaded"));
+        let reloaded_whisper_task = reloaded_whisper.clone();
+        whisper_daemon.model_load_target = Some(whisper_cfg.whisper.model.clone());
+        whisper_daemon.model_load_task = Some(tokio::task::spawn_blocking(move || {
+            Ok(reloaded_whisper_task)
+        }));
+
+        let got = whisper_daemon
+            .get_transcriber_for_recording(None)
+            .await
+            .expect("reloaded whisper transcriber should be returned");
+        assert!(Arc::ptr_eq(&got, &reloaded_whisper));
+        assert!(
+            whisper_daemon
+                .model_manager
+                .as_ref()
+                .unwrap()
+                .is_model_loaded(None),
+            "reloaded whisper model must be adopted back into ModelManager"
+        );
     }
 
     impl Daemon {

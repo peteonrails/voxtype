@@ -135,6 +135,12 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "super::InferenceConfig::is_default")]
     pub inference: super::InferenceConfig,
 
+    /// Top-level convenience alias for `[inference] unload_after_idle_secs`
+    /// (#940). Used only when `[inference]` did not explicitly set
+    /// `unload_after_idle_secs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unload_after_idle_secs: Option<u64>,
+
     /// Text processing configuration (replacements, spoken punctuation)
     #[serde(default)]
     pub text: TextConfig,
@@ -274,6 +280,7 @@ impl Default for Config {
             eager: None,
             deepgram: None,
             inference: super::InferenceConfig::default(),
+            unload_after_idle_secs: None,
             text: TextConfig::default(),
             vocabulary: VocabularyConfig::default(),
             vad: VadConfig::default(),
@@ -812,6 +819,27 @@ impl Config {
     pub fn on_demand_loading(&self) -> bool {
         self.active_section()
             .is_some_and(|section| section.on_demand_loading())
+    }
+
+    /// Seconds of daemon inactivity before resident local models are unloaded
+    /// (`0` = never unload). Prefers `[inference] unload_after_idle_secs` when
+    /// set, falling back to the top-level `unload_after_idle_secs` alias.
+    pub fn unload_after_idle_secs(&self) -> u64 {
+        if self.inference.unload_after_idle_secs_explicit
+            || self.inference.unload_after_idle_secs > 0
+        {
+            self.inference.unload_after_idle_secs
+        } else {
+            self.unload_after_idle_secs.unwrap_or(0)
+        }
+    }
+
+    /// Explicitly set `unload_after_idle_secs` (e.g. from CLI `--unload-after-idle-secs`),
+    /// overriding any top-level alias even when set to `0`.
+    pub fn set_unload_after_idle_secs(&mut self, secs: u64) {
+        self.inference.unload_after_idle_secs = secs;
+        self.inference.unload_after_idle_secs_explicit = true;
+        self.unload_after_idle_secs = None;
     }
 
     /// Effective eager chunking config, preferring `[eager]` over the
@@ -2479,5 +2507,33 @@ mod tests {
         config.eager_mut_seeded().chunk_secs = 4.0;
         assert!(config.eager_enabled());
         assert_eq!(config.eager_chunk_secs(), 4.0);
+    }
+
+    #[test]
+    fn unload_after_idle_secs_supports_inference_and_top_level_alias() {
+        assert_eq!(Config::default().unload_after_idle_secs(), 0);
+
+        let top_level =
+            crate::config::parse::parse_config_with_defaults("unload_after_idle_secs = 900\n")
+                .unwrap();
+        assert_eq!(top_level.unload_after_idle_secs(), 900);
+
+        let inference = crate::config::parse::parse_config_with_defaults(
+            "[inference]\nunload_after_idle_secs = 300\n",
+        )
+        .unwrap();
+        assert_eq!(inference.unload_after_idle_secs(), 300);
+
+        let both = crate::config::parse::parse_config_with_defaults(
+            "unload_after_idle_secs = 900\n[inference]\nunload_after_idle_secs = 120\n",
+        )
+        .unwrap();
+        assert_eq!(both.unload_after_idle_secs(), 120);
+
+        let explicit_disable = crate::config::parse::parse_config_with_defaults(
+            "unload_after_idle_secs = 900\n[inference]\nunload_after_idle_secs = 0\n",
+        )
+        .unwrap();
+        assert_eq!(explicit_disable.unload_after_idle_secs(), 0);
     }
 }

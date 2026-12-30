@@ -446,6 +446,48 @@ impl ModelManager {
         );
     }
 
+    /// Whether the requested model (or primary when `None`) is currently
+    /// loaded in this manager's cache.
+    pub fn is_model_loaded(&self, model: Option<&str>) -> bool {
+        let requested = model.unwrap_or(self.config.model.as_str());
+        let name = if self.is_model_available(requested) {
+            requested
+        } else {
+            self.config.model.as_str()
+        };
+        self.loaded_models.contains_key(name)
+    }
+
+    /// Whether any local model is currently cached in this manager.
+    pub fn has_loaded_models(&self) -> bool {
+        self.loaded_models
+            .keys()
+            .any(|k| !k.starts_with("_prepared_"))
+    }
+
+    /// Cache a transcriber loaded in the background (e.g. after an idle
+    /// unload) under the requested model name so subsequent recordings reuse it.
+    pub fn adopt_model(&mut self, model: Option<&str>, transcriber: Arc<dyn Transcriber>) {
+        let requested = model.unwrap_or(self.config.model.as_str());
+        let name = if self.is_model_available(requested) {
+            requested.to_string()
+        } else {
+            self.config.model.clone()
+        };
+        if !self.loaded_models.contains_key(&name) && self.loaded_models.len() >= self.max_loaded {
+            self.evict_lru();
+        }
+        let is_primary = name == self.config.model;
+        self.loaded_models.insert(
+            name,
+            LoadedModel {
+                transcriber,
+                last_used: Instant::now(),
+                is_primary,
+            },
+        );
+    }
+
     /// Register an already-constructed transcriber as a cached model, so
     /// tests can exercise cache lifecycle paths without a real model file
     /// on disk.
@@ -509,6 +551,29 @@ mod tests {
         );
         assert!(mm.loaded_models.is_empty());
         assert!(mm.loaded_model_names().is_empty());
+    }
+
+    #[test]
+    fn is_model_loaded_and_adopt_model_track_reloaded_entries() {
+        let mut mm = ModelManager::new(&test_config(), None);
+        assert!(!mm.has_loaded_models());
+        assert!(!mm.is_model_loaded(None));
+
+        let primary: Arc<dyn Transcriber> = Arc::new(StubTranscriber);
+        mm.adopt_model(None, primary.clone());
+        assert!(mm.has_loaded_models());
+        assert!(mm.is_model_loaded(None));
+        assert!(mm.is_model_loaded(Some("base.en")));
+        assert!(!mm.is_model_loaded(Some("large-v3-turbo")));
+        assert!(Arc::ptr_eq(&mm.get_transcriber(None).unwrap(), &primary));
+
+        let secondary: Arc<dyn Transcriber> = Arc::new(StubTranscriber);
+        mm.adopt_model(Some("large-v3-turbo"), secondary.clone());
+        assert!(mm.is_model_loaded(Some("large-v3-turbo")));
+        assert!(Arc::ptr_eq(
+            &mm.get_transcriber(Some("large-v3-turbo")).unwrap(),
+            &secondary
+        ));
     }
     use std::io::{Read, Write};
     use std::net::TcpListener;

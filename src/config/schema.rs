@@ -3313,6 +3313,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Nominal seconds per chunk when eager processing is on; cuts land on the nearest pause.",
     ),
     spec(
+        "inference.unload_after_idle_secs",
+        "inference",
+        "unload_after_idle_secs",
+        KeyType::Int { min: 0, max: 86400 },
+        "Advanced",
+        "Unload idle model after (s)",
+        "Unload resident local models after this many seconds of inactivity and lazily reload on the next recording while keeping streaming available. 0 disables automatic unloading.",
+    ),
+    spec(
         "meeting.chunk_duration_secs",
         "meeting",
         "chunk_duration_secs",
@@ -5113,6 +5122,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         }
         "eager.enabled" => json!(cfg.effective_eager_quiet().enabled),
         "eager.chunk_secs" => f32_json(cfg.effective_eager_quiet().chunk_secs),
+        "inference.unload_after_idle_secs" => json!(cfg.unload_after_idle_secs()),
         "meeting.chunk_duration_secs" => json!(cfg.meeting.chunk_duration_secs),
         "meeting.max_duration_mins" => json!(cfg.meeting.max_duration_mins),
         "meeting.retain_audio" => json!(cfg.meeting.retain_audio),
@@ -6664,5 +6674,29 @@ mod tests {
         let reloaded = crate::config::parse::parse_config_with_defaults(&contents).unwrap();
         assert_eq!(resolve("eager.enabled", &reloaded), Some(json!(true)));
         assert_eq!(resolve("eager.chunk_secs", &reloaded), Some(json!(4.5)));
+    }
+
+    #[test]
+    fn unload_after_idle_secs_schema_round_trips_and_reads_top_level_alias() {
+        let alias =
+            crate::config::parse::parse_config_with_defaults("unload_after_idle_secs = 900\n")
+                .unwrap();
+        assert_eq!(
+            resolve("inference.unload_after_idle_secs", &alias),
+            Some(json!(900))
+        );
+
+        let (_dir, path) = temp_config();
+        let written =
+            crate::config_set::set_key(path.clone(), "inference.unload_after_idle_secs", "600")
+                .unwrap();
+        assert_eq!(written.value.to_json(), json!(600));
+
+        let contents = std::fs::read_to_string(&path).unwrap();
+        let reloaded = crate::config::parse::parse_config_with_defaults(&contents).unwrap();
+        assert_eq!(
+            resolve("inference.unload_after_idle_secs", &reloaded),
+            Some(json!(600))
+        );
     }
 }

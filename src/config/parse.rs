@@ -8,13 +8,25 @@ use super::Config;
 /// take user-supplied values verbatim. The result: any user TOML that's a
 /// subset of the full config, down to a single `[audio.feedback] enabled = true`
 /// produces a valid Config with defaults filled in for everything else.
+fn mark_explicit_fields(config: &mut Config, user: &toml::Value) {
+    if user
+        .get("inference")
+        .and_then(|v| v.as_table())
+        .is_some_and(|t| t.contains_key("unload_after_idle_secs"))
+    {
+        config.inference.unload_after_idle_secs_explicit = true;
+    }
+}
+
 pub fn parse_config_with_defaults(contents: &str) -> Result<Config, toml::de::Error> {
     let defaults = toml::Value::try_from(Config::default())
         .expect("Config::default() must be serializable to TOML");
     let user: toml::Value = toml::from_str(contents)?;
     let mut merged = defaults;
-    merge_toml_values(&mut merged, user);
-    merged.try_into()
+    merge_toml_values(&mut merged, user.clone());
+    let mut config: Config = merged.try_into()?;
+    mark_explicit_fields(&mut config, &user);
+    Ok(config)
 }
 
 /// Parse a config, discarding only the sections that fail rather than the
@@ -80,7 +92,13 @@ pub fn parse_config_salvaging(contents: &str) -> Result<(Config, Vec<String>), t
     // broke that invariant; propagating the error names the problem, where
     // the old fallback silently discarded the entire config while claiming
     // to have salvaged it.
-    accepted.try_into::<Config>().map(|c| (c, rejected))
+    let mut config: Config = accepted.try_into()?;
+    if let Ok(user) = toml::from_str::<toml::Value>(contents) {
+        if !rejected.iter().any(|k| k == "inference") {
+            mark_explicit_fields(&mut config, &user);
+        }
+    }
+    Ok((config, rejected))
 }
 
 /// Deep-merge `overlay` onto `base`. Tables merge recursively; for any other

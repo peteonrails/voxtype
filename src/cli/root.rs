@@ -418,6 +418,18 @@ pub struct Cli {
     #[arg(long, help_heading = "Transcription", hide_short_help = true)]
     pub on_demand_loading: bool,
 
+    /// Unload resident local models after this many idle seconds (0 = never;
+    /// reloads lazily on the next recording while preserving streaming; or use
+    /// VOXTYPE_UNLOAD_AFTER_IDLE_SECS env var)
+    #[arg(
+        long,
+        value_name = "SECS",
+        value_parser = clap::value_parser!(u64).range(0..=86400),
+        help_heading = "Transcription",
+        hide_short_help = true
+    )]
+    pub unload_after_idle_secs: Option<u64>,
+
     /// Secondary model for difficult audio (used with --model-modifier)
     #[arg(
         long,
@@ -2343,6 +2355,16 @@ mod tests {
                 "--eager-chunk-secs {bad} should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn unload_after_idle_secs_flag_parses() {
+        let cli = Cli::parse_from(["voxtype", "--unload-after-idle-secs", "900"]);
+        assert_eq!(cli.unload_after_idle_secs, Some(900));
+        let cli_zero = Cli::parse_from(["voxtype", "--unload-after-idle-secs", "0"]);
+        assert_eq!(cli_zero.unload_after_idle_secs, Some(0));
+        assert_eq!(Cli::parse_from(["voxtype"]).unload_after_idle_secs, None);
+        assert!(Cli::try_parse_from(["voxtype", "--unload-after-idle-secs", "86401"]).is_err());
     }
 
     #[test]

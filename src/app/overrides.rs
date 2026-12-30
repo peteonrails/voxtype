@@ -447,6 +447,9 @@ fn apply_whisper_overrides(
             config.whisper.on_demand_loading = true;
         }
     }
+    if let Some(secs) = cli.unload_after_idle_secs {
+        config.set_unload_after_idle_secs(secs);
+    }
     if let Some(ref model) = cli.secondary_model {
         config.whisper.secondary_model = Some(model.clone());
     }

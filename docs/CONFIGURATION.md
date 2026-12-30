@@ -422,6 +422,7 @@ device = "auto"          # "auto", "cpu", "gpu", "vulkan" or "vulkan:N"
 threads = 8
 gpu_release = "idle"     # "never", "idle" or "after_each"
 gpu_idle_secs = 300
+unload_after_idle_secs = 900  # Unload resident local model after 15 min idle (0 = never)
 ```
 
 | Key | Type | Default | Meaning |
@@ -430,13 +431,14 @@ gpu_idle_secs = 300
 | `threads` | Integer | unset | CPU threads for inference. Unset leaves the choice to each engine. |
 | `gpu_release` | String | unset | When to free GPU memory: `never` keeps the model loaded for the fastest next transcription, `idle` frees it after `gpu_idle_secs` without one, `after_each` frees it after every transcription (what `gpu_isolation = true` does today). Unset lets voxtype decide. |
 | `gpu_idle_secs` | Integer | `300` | Idle time before `gpu_release = "idle"` frees GPU memory. |
+| `unload_after_idle_secs` | Integer | `0` | Unload resident local models (including streaming models) after this many seconds of daemon inactivity and return freed heap memory to the OS (`0` disables automatic unloading). Unlike `on_demand_loading = true`, the model stays warm across back-to-back dictations and streaming mode remains available; the next recording lazily reloads it. Never unloads while dictating or during a meeting. Also accepted as a top-level key (`unload_after_idle_secs = 900`), with `[inference] unload_after_idle_secs`, `VOXTYPE_UNLOAD_AFTER_IDLE_SECS`, and `--unload-after-idle-secs` taking precedence. |
 
 Unknown keys in the section are ignored, and an unknown `gpu_release`
 value is logged as a warning and treated as unset, so the daemon always
 starts. A `device` the native engine does not have is logged as a warning
-too, and the engine picks the best device it finds. `voxtype config get`,
-`voxtype config set` and the settings panels do not offer these keys yet;
-edit the file by hand.
+too, and the engine picks the best device it finds. `inference.unload_after_idle_secs`
+is settable via `voxtype config set`; the remaining `[inference]` keys are
+edited in `config.toml` by hand.
 
 ---
 

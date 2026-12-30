@@ -82,6 +82,9 @@ fn apply_env_overrides(config: &mut Config, env: &Env) {
     config.api.apply_env(env);
     config.hotkey.apply_env(env);
     config.whisper.apply_env(env);
+    if config.inference.apply_env(env) {
+        config.unload_after_idle_secs = None;
+    }
     EagerConfig::apply_env(&mut config.eager, &config.whisper, env);
     config.apply_engine_env(env);
     ParakeetConfig::apply_env(&mut config.parakeet, env);
@@ -350,6 +353,9 @@ mod tests {
             }),
             Value("VOXTYPE_EAGER_CHUNK_SECS", "3.5", |c| {
                 c.eager.as_ref().unwrap().chunk_secs == 3.5
+            }),
+            Value("VOXTYPE_UNLOAD_AFTER_IDLE_SECS", "900", |c| {
+                c.unload_after_idle_secs() == 900 && c.inference.unload_after_idle_secs == 900
             }),
             Flag("VOXTYPE_HISTORY_ENABLED", |c| c.history.enabled),
             Flag("VOXTYPE_HISTORY_PAUSED", |c| c.history.paused),
@@ -755,6 +761,7 @@ mod tests {
     fn every_env_var_read_has_a_case() {
         let sources = [
             include_str!("root.rs"),
+            include_str!("inference.rs"),
             include_str!("streaming.rs"),
             include_str!("eager.rs"),
             include_str!("history.rs"),
