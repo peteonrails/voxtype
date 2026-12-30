@@ -357,6 +357,57 @@ fn check_cancel_requested() -> bool {
     }
 }
 
+/// Written by `voxtype record stop --no-post-process` (or toggle-stop) to skip
+/// post-processing or abandon an in-flight post-process command (#924).
+pub const SKIP_POST_PROCESS_FILE: &str = "skip_post_process";
+
+/// Check and consume a pending skip-post-process trigger file (#924).
+fn check_skip_post_process_requested() -> bool {
+    let skip_file = Config::runtime_dir().join(SKIP_POST_PROCESS_FILE);
+    if skip_file.exists() {
+        let _ = std::fs::remove_file(&skip_file);
+        true
+    } else {
+        false
+    }
+}
+
+/// Drop a leftover `skip_post_process` trigger before a recording starts,
+/// keeping one issued after this start request (same ordering rule as cancel).
+fn discard_stale_skip_post_process(start_at: Option<u128>) {
+    let skip_file = Config::runtime_dir().join(SKIP_POST_PROCESS_FILE);
+    if !skip_file.exists() {
+        return;
+    }
+    if cancel_targets_start(start_at, read_trigger_stamp(&skip_file)) {
+        tracing::debug!("Skip-post-process was issued after this start request; keeping it");
+        return;
+    }
+    let _ = std::fs::remove_file(&skip_file);
+}
+
+/// Poll for `record cancel` or `record stop --no-post-process` triggers while
+/// a post-processing command is running (#924).
+async fn wait_for_post_process_control() -> crate::output::post_process::PostProcessControl {
+    let mut tick = tokio::time::interval(Duration::from_millis(50));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        if check_cancel_requested() {
+            return crate::output::post_process::PostProcessControl::Cancel;
+        }
+        if check_skip_post_process_requested() {
+            return crate::output::post_process::PostProcessControl::Skip;
+        }
+    }
+}
+
+/// Result of running the post-processing stage on a finalized transcript.
+enum PostProcessStageOutcome {
+    Text(String),
+    Cancelled,
+}
+
 /// Whether a pending `record cancel` has a session to act on. Idle and
 /// outputting states are left alone: a trigger written while idle is
 /// consumed when the next capture starts (#606), not by this path.
@@ -591,7 +642,7 @@ fn live_partial_output_error(error: &impl std::fmt::Display, setting: &str) -> S
 }
 
 /// Every override file a single recording can carry, in the runtime dir.
-const RECORDING_OVERRIDE_FILES: [&str; 7] = [
+const RECORDING_OVERRIDE_FILES: [&str; 9] = [
     "output_mode_override",
     "model_override",
     "language_override",
@@ -599,6 +650,8 @@ const RECORDING_OVERRIDE_FILES: [&str; 7] = [
     "auto_submit_override",
     "shift_enter_override",
     "smart_auto_submit_override",
+    "post_process_override",
+    SKIP_POST_PROCESS_FILE,
 ];
 
 fn discard_recording_overrides_in(runtime_dir: &std::path::Path) {
@@ -1460,6 +1513,9 @@ pub struct Daemon {
     /// engine and model it records with when it starts. `None` when the
     /// recording uses the configured language. See `prepare_for_recording`.
     recording_language: Option<LanguageOverride>,
+    /// Per-recording override from `record start|toggle --post-process` or
+    /// `--no-post-process` (#924). `None` follows `[output] post_process_enabled`.
+    recording_post_process: Option<bool>,
     post_processor: Option<PostProcessor>,
     /// Last post-processed text and when it was produced, for context in subsequent dictations
     last_dictation: Option<(String, Instant)>,
@@ -1798,7 +1854,7 @@ impl Daemon {
 
         if config.streaming_active()
             && output::supports_streaming(&config.output)
-            && config.output.post_process.is_some()
+            && config.output.active_post_process().is_some()
         {
             // [text] rules no longer belong in this warning: since the #669
             // fix they are applied when a streaming segment is committed, and
@@ -1826,20 +1882,29 @@ impl Daemon {
             );
         }
 
-        // Initialize post-processor if configured
-        let post_processor = config.output.active_post_process().map(|cfg| {
-            match cfg.llm() {
-                Some(llm) => tracing::warn!(
-                    "Post-processing enabled through the {} model backend, timeout={}ms. {}",
-                    llm.provider.as_str(),
-                    cfg.timeout_ms,
-                    crate::output::post_process::LATENCY_WARNING
-                ),
-                None => tracing::info!(
-                    "Post-processing enabled: command={:?}, timeout={}ms",
-                    cfg.command,
-                    cfg.timeout_ms
-                ),
+        // Build the post-processor whenever configured (even when globally
+        // disabled) so a single recording can opt back in with `--post-process`
+        // (#924). Execution is gated on `post_process_enabled` and per-recording
+        // overrides in `run_post_processing`.
+        let post_processor = config.output.configured_post_process().map(|cfg| {
+            if config.output.post_process_enabled {
+                match cfg.llm() {
+                    Some(llm) => tracing::warn!(
+                        "Post-processing enabled through the {} model backend, timeout={}ms. {}",
+                        llm.provider.as_str(),
+                        cfg.timeout_ms,
+                        crate::output::post_process::LATENCY_WARNING
+                    ),
+                    None => tracing::info!(
+                        "Post-processing enabled: command={:?}, timeout={}ms",
+                        cfg.command,
+                        cfg.timeout_ms
+                    ),
+                }
+            } else {
+                tracing::info!(
+                    "Post-processing is configured but disabled ([output] post_process_enabled = false)"
+                );
             }
             PostProcessor::new(cfg)
         });
@@ -1894,6 +1959,7 @@ impl Daemon {
             vocabularies,
             recording_profile: None,
             recording_language: None,
+            recording_post_process: None,
             post_processor,
             last_dictation: None,
             level_hub: None,
@@ -2580,6 +2646,7 @@ impl Daemon {
         // ever apply to a recording that was live, or already requested,
         // when it was issued (#606).
         discard_stale_cancel(self.start_request);
+        discard_stale_skip_post_process(self.start_request);
         #[cfg(test)]
         let capture = match self.history_test_capture.take() {
             Some(capture) => Ok(capture),
@@ -2775,6 +2842,7 @@ impl Daemon {
         // an is_recording() state, so a leftover cancel file would kill the
         // session moments after it starts. See #606.
         discard_stale_cancel(self.start_request);
+        discard_stale_skip_post_process(self.start_request);
         // An override model, or an override language (#484), has its own
         // transcriber, which records in batch mode; streaming would run the
         // default model in the configured language instead.
@@ -4478,12 +4546,14 @@ impl Daemon {
         discard_recording_overrides_in(&Config::runtime_dir());
         self.recording_profile = None;
         self.recording_language = None;
+        self.recording_post_process = None;
     }
 
     /// Forget the profile of a recording whose capture failed to start.
     fn discard_recording_profile(&mut self) {
         cleanup_profile_override();
         self.recording_profile = None;
+        self.recording_post_process = None;
         self.feedback_session_suppressed
             .store(false, std::sync::atomic::Ordering::Relaxed);
     }
@@ -4508,6 +4578,9 @@ impl Daemon {
         let suppress_feedback = read_bool_override("no_feedback").unwrap_or(false);
         self.feedback_session_suppressed
             .store(suppress_feedback, std::sync::atomic::Ordering::Relaxed);
+        // Consume per-recording post-process override (`--post-process` /
+        // `--no-post-process`) at start so it applies only to this recording (#924).
+        self.recording_post_process = read_bool_override("post_process");
         // A new recording carries only the profile its own override names.
         self.recording_profile = read_profile_override();
         self.vocabularies
@@ -7726,6 +7799,125 @@ impl Daemon {
         }
     }
 
+    /// Run post-processing for a finalized transcript (normal batch completion
+    /// and `streaming_commit = "on_stop"`), honoring `[output] post_process_enabled`,
+    /// per-recording `--post-process` / `--no-post-process` overrides, and live
+    /// `record cancel` / `record stop --no-post-process` triggers (#924).
+    async fn run_post_processing(
+        &self,
+        recording_post_process: Option<bool>,
+        active_profile: Option<&crate::config::Profile>,
+        profile_name: Option<&str>,
+        processed_text: &str,
+        recent_context: Option<&str>,
+        vocabulary: Option<&crate::text::vocabulary::Vocabulary>,
+    ) -> PostProcessStageOutcome {
+        let recording_override =
+            recording_post_process.or_else(|| read_bool_override("post_process"));
+
+        if check_cancel_requested() {
+            tracing::info!("Post-processing cancelled before start; discarding transcript");
+            return PostProcessStageOutcome::Cancelled;
+        }
+
+        let skip_requested = check_skip_post_process_requested();
+        let enabled = !skip_requested
+            && recording_override.unwrap_or(self.config.output.post_process_enabled);
+        if !enabled {
+            tracing::debug!(
+                skip_requested,
+                ?recording_override,
+                global_enabled = self.config.output.post_process_enabled,
+                "Skipping post-processing"
+            );
+            return PostProcessStageOutcome::Text(processed_text.to_string());
+        }
+
+        let profile_processor = active_profile.and_then(|profile| {
+            profile.post_process_command.as_ref().map(|cmd| {
+                let timeout_ms = profile.post_process_timeout_ms.unwrap_or(30000);
+                let profile_config = profile_post_process_config(
+                    self.config.output.post_process.as_ref(),
+                    cmd,
+                    timeout_ms,
+                );
+                let name = profile_name.unwrap_or_default();
+                PostProcessor::new(&profile_config).for_profile(name)
+            })
+        });
+
+        let (processor, is_profile) = match (&profile_processor, &self.post_processor) {
+            (Some(p), _) => (p, true),
+            (None, Some(p)) => (p, false),
+            (None, None) => return PostProcessStageOutcome::Text(processed_text.to_string()),
+        };
+
+        if is_profile {
+            tracing::info!(
+                "Post-processing with profile: {:?}, has_context: {}",
+                profile_name.unwrap_or_default(),
+                recent_context.is_some()
+            );
+            tracing::debug!("Post-processing context: {:?}", recent_context);
+        } else {
+            tracing::info!("Post-processing, has_context: {}", recent_context.is_some());
+            tracing::debug!(
+                "Post-processing input: {:?}, context: {:?}",
+                processed_text,
+                recent_context
+            );
+        }
+
+        match processor
+            .process_cancellable(
+                processed_text,
+                recent_context,
+                vocabulary,
+                wait_for_post_process_control(),
+            )
+            .await
+        {
+            crate::output::post_process::PostProcessResult::Completed(result) => {
+                tracing::info!("Post-processed: changed: {}", result != processed_text);
+                tracing::debug!("Post-processed result: {:?}", result);
+                PostProcessStageOutcome::Text(result)
+            }
+            crate::output::post_process::PostProcessResult::Skipped => {
+                tracing::info!("Post-processing skipped; delivering raw transcript");
+                PostProcessStageOutcome::Text(processed_text.to_string())
+            }
+            crate::output::post_process::PostProcessResult::Cancelled => {
+                tracing::info!("Post-processing cancelled; discarding transcript");
+                PostProcessStageOutcome::Cancelled
+            }
+        }
+    }
+
+    /// Cleanly abort an in-flight post-processing stage on `record cancel`:
+    /// discard the transcript, resolve any `--wait` caller immediately, and
+    /// reset the daemon to Idle (#924).
+    async fn cancel_post_processing(&mut self, state: &mut State) {
+        if let Some(path) = self
+            .streaming_recovery_file_output_path
+            .as_deref()
+            .map(PathBuf::from)
+            .or_else(|| peek_file_output_path(&self.config))
+        {
+            write_result_sidecar(&path, &TranscriptOutcome::empty());
+        }
+        self.publish_osd_outcome(osd::session::OutcomeKind::Cancelled, 0);
+        self.play_feedback(SoundEvent::Cancelled);
+        self.reset_to_idle(state, output::PostOutputOutcome::Cancelled)
+            .await;
+        end_recording_notification(
+            "Cancelled",
+            "Post-processing aborted",
+            &self.config.output.notification,
+            self.config.engine,
+        )
+        .await;
+    }
+
     /// Handle transcription completion (called when transcription_task completes)
     async fn handle_transcription_result(
         &mut self,
@@ -7800,6 +7992,7 @@ impl Daemon {
                     // Resolve the profile before cleanup because vocabulary is
                     // the first profile-aware stage in the cleanup pipeline.
                     let profile_override = self.recording_profile();
+                    let recording_post_process = self.recording_post_process.take();
                     let active_profile = profile_override
                         .as_ref()
                         .and_then(|name| self.config.get_profile(name));
@@ -7865,84 +8058,22 @@ impl Daemon {
                         }
                     });
                     // Apply post-processing command (profile overrides default)
-                    let final_text = if let Some(profile) = active_profile {
-                        if let Some(ref cmd) = profile.post_process_command {
-                            let timeout_ms = profile.post_process_timeout_ms.unwrap_or(30000);
-                            let profile_config = profile_post_process_config(
-                                self.config.output.post_process.as_ref(),
-                                cmd,
-                                timeout_ms,
-                            );
-                            let profile_name = profile_override.as_deref().unwrap_or_default();
-                            let profile_processor =
-                                PostProcessor::new(&profile_config).for_profile(profile_name);
-                            tracing::info!(
-                                "Post-processing with profile: {:?}, has_context: {}",
-                                profile_name,
-                                recent_context.is_some()
-                            );
-                            tracing::debug!("Post-processing context: {:?}", recent_context);
-                            let result = profile_processor
-                                .process_with_vocabulary(
-                                    &processed_text,
-                                    recent_context.as_deref(),
-                                    vocabulary,
-                                )
-                                .await;
-                            tracing::info!("Post-processed: changed: {}", result != processed_text);
-                            tracing::debug!("Post-processed result: {:?}", result);
-                            result
-                        } else {
-                            // Profile exists but has no post_process_command, use default
-                            if let Some(ref post_processor) = self.post_processor {
-                                tracing::info!(
-                                    "Post-processing, has_context: {}",
-                                    recent_context.is_some()
-                                );
-                                tracing::debug!(
-                                    "Post-processing input: {:?}, context: {:?}",
-                                    processed_text,
-                                    recent_context
-                                );
-                                let result = post_processor
-                                    .process_with_vocabulary(
-                                        &processed_text,
-                                        recent_context.as_deref(),
-                                        vocabulary,
-                                    )
-                                    .await;
-                                tracing::info!(
-                                    "Post-processed: changed: {}",
-                                    result != processed_text
-                                );
-                                tracing::debug!("Post-processed result: {:?}", result);
-                                result
-                            } else {
-                                processed_text
-                            }
+                    let final_text = match self
+                        .run_post_processing(
+                            recording_post_process,
+                            active_profile,
+                            profile_override.as_deref(),
+                            &processed_text,
+                            recent_context.as_deref(),
+                            vocabulary,
+                        )
+                        .await
+                    {
+                        PostProcessStageOutcome::Text(text) => text,
+                        PostProcessStageOutcome::Cancelled => {
+                            self.cancel_post_processing(state).await;
+                            return;
                         }
-                    } else if let Some(ref post_processor) = self.post_processor {
-                        tracing::info!(
-                            "Post-processing, has_context: {}",
-                            recent_context.is_some()
-                        );
-                        tracing::debug!(
-                            "Post-processing input: {:?}, context: {:?}",
-                            processed_text,
-                            recent_context
-                        );
-                        let result = post_processor
-                            .process_with_vocabulary(
-                                &processed_text,
-                                recent_context.as_deref(),
-                                vocabulary,
-                            )
-                            .await;
-                        tracing::info!("Post-processed: changed: {}", result != processed_text);
-                        tracing::debug!("Post-processed result: {:?}", result);
-                        result
-                    } else {
-                        processed_text
                     };
 
                     // Track last dictation for context in subsequent post-processing
@@ -15636,6 +15767,258 @@ mod tests {
                 );
             }
         }
+
+        /// #924: `record cancel` and `record stop --no-post-process` work
+        /// while `streaming_commit = "on_stop"` is running post-processing.
+        #[tokio::test]
+        async fn cancel_and_skip_work_during_on_stop_post_processing() {
+            if !in_scratch_runtime("cancel_and_skip_work_during_on_stop_post_processing") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let started_marker = dir.path().join("started");
+            let slow_cmd = format!(
+                "touch '{}'; sleep 15; sed 's/^/POST:/'",
+                started_marker.display()
+            );
+            let runtime = Config::runtime_dir();
+            fs::create_dir_all(&runtime).unwrap();
+
+            // 1. Live skip (`record stop --no-post-process`) delivers raw text.
+            let mut cfg = config(true);
+            cfg.output.post_process.as_mut().unwrap().command = slow_cmd.clone();
+            let outputs = Outputs::default();
+            let mut d = daemon(cfg, &outputs);
+            let mut s = Session::start(&mut d).await;
+            s.event(&mut d, final_("hello vox type")).await;
+            s.stop(&mut d).await;
+
+            let marker = started_marker.clone();
+            let skip_path = runtime.join(SKIP_POST_PROCESS_FILE);
+            let trigger_task = tokio::spawn(async move {
+                while !marker.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                fs::write(&skip_path, trigger_stamp()).unwrap();
+            });
+            s.end(&mut d).await;
+            trigger_task.await.unwrap();
+
+            assert!(s.state.is_idle());
+            assert_eq!(
+                outputs.delivered.all(),
+                vec!["hello voxtype".to_string()],
+                "skip must deliver raw text-processed transcript without POST: prefix"
+            );
+
+            // 2. Live cancel (`record cancel`) discards transcript and resets to idle.
+            let _ = fs::remove_file(&started_marker);
+            let mut cfg = config(true);
+            cfg.output.post_process.as_mut().unwrap().command = slow_cmd;
+            let outputs = Outputs::default();
+            let mut d = daemon(cfg, &outputs);
+            let mut s = Session::start(&mut d).await;
+            s.event(&mut d, final_("discard me")).await;
+            s.stop(&mut d).await;
+
+            let marker = started_marker.clone();
+            let cancel_path = runtime.join("cancel");
+            let trigger_task = tokio::spawn(async move {
+                while !marker.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                fs::write(&cancel_path, trigger_stamp()).unwrap();
+            });
+            s.end(&mut d).await;
+            trigger_task.await.unwrap();
+
+            assert!(s.state.is_idle());
+            assert_eq!(
+                outputs.delivered.all(),
+                Vec::<String>::new(),
+                "cancel during on_stop post-processing must discard the transcript"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn post_process_global_off_switch_and_per_recording_overrides() {
+        if !own_scratch_process(
+            "daemon::tests::post_process_global_off_switch_and_per_recording_overrides",
+        ) {
+            return;
+        }
+        let dir = TempDir::new().unwrap();
+        let out_file = dir.path().join("out.txt");
+        let runtime = Config::runtime_dir();
+        fs::create_dir_all(&runtime).unwrap();
+
+        let mut cfg = Config::default();
+        cfg.vad.enabled = false;
+        cfg.output.mode = OutputMode::File;
+        cfg.output.file_path = Some(out_file.clone());
+        cfg.output.file_mode = FileMode::Overwrite;
+        cfg.output.post_process_enabled = false;
+        cfg.output.post_process = Some(crate::config::PostProcessConfig {
+            command: "sed 's/^/CLEAN:/'".to_string(),
+            timeout_ms: 5000,
+            ..Default::default()
+        });
+        cfg.profiles.insert(
+            "slack".to_string(),
+            crate::config::Profile {
+                post_process_command: Some("sed 's/^/SLACK:/'".to_string()),
+                post_process_timeout_ms: Some(5000),
+                ..Default::default()
+            },
+        );
+        let mut daemon = Daemon::new(cfg, None);
+
+        // 1. Global off disables [output.post_process] without removing config.
+        let mut state = State::Transcribing { audio: Vec::new() };
+        daemon
+            .handle_transcription_result(&mut state, Ok(Ok("hello".to_string())))
+            .await;
+        assert!(state.is_idle());
+        assert_eq!(fs::read_to_string(&out_file).unwrap().trim(), "hello");
+
+        // 2. Global off also disables profile post_process_command.
+        fs::write(runtime.join("profile_override"), "slack").unwrap();
+        daemon.prepare_for_recording(None);
+        let mut state = State::Transcribing { audio: Vec::new() };
+        daemon
+            .handle_transcription_result(&mut state, Ok(Ok("hello".to_string())))
+            .await;
+        assert_eq!(fs::read_to_string(&out_file).unwrap().trim(), "hello");
+
+        // 3. Per-recording --post-process re-enables default post-processing for one recording.
+        fs::write(runtime.join("post_process_override"), "true").unwrap();
+        daemon.prepare_for_recording(None);
+        let mut state = State::Transcribing { audio: Vec::new() };
+        daemon
+            .handle_transcription_result(&mut state, Ok(Ok("hello".to_string())))
+            .await;
+        assert_eq!(fs::read_to_string(&out_file).unwrap().trim(), "CLEAN:hello");
+
+        // 4. Subsequent recording returns to global off (override does not leak).
+        daemon.prepare_for_recording(None);
+        let mut state = State::Transcribing { audio: Vec::new() };
+        daemon
+            .handle_transcription_result(&mut state, Ok(Ok("hello".to_string())))
+            .await;
+        assert_eq!(fs::read_to_string(&out_file).unwrap().trim(), "hello");
+
+        // 5. Per-recording --post-process + --profile runs profile command.
+        fs::write(runtime.join("profile_override"), "slack").unwrap();
+        fs::write(runtime.join("post_process_override"), "true").unwrap();
+        daemon.prepare_for_recording(None);
+        let mut state = State::Transcribing { audio: Vec::new() };
+        daemon
+            .handle_transcription_result(&mut state, Ok(Ok("hello".to_string())))
+            .await;
+        assert_eq!(fs::read_to_string(&out_file).unwrap().trim(), "SLACK:hello");
+
+        // 6. When globally enabled, per-recording --no-post-process skips post-processing.
+        daemon.config.output.post_process_enabled = true;
+        fs::write(runtime.join("post_process_override"), "false").unwrap();
+        daemon.prepare_for_recording(None);
+        let mut state = State::Transcribing { audio: Vec::new() };
+        daemon
+            .handle_transcription_result(&mut state, Ok(Ok("hello".to_string())))
+            .await;
+        assert_eq!(fs::read_to_string(&out_file).unwrap().trim(), "hello");
+    }
+
+    #[tokio::test]
+    async fn live_cancel_and_skip_during_batch_post_processing_resolve_wait_sidecar() {
+        if !own_scratch_process(
+            "daemon::tests::live_cancel_and_skip_during_batch_post_processing_resolve_wait_sidecar",
+        ) {
+            return;
+        }
+        let dir = TempDir::new().unwrap();
+        let out_file = dir.path().join("dictation.txt");
+        let sidecar = result_sidecar_path(&out_file);
+        let started_marker = dir.path().join("pp_started");
+        let runtime = Config::runtime_dir();
+        fs::create_dir_all(&runtime).unwrap();
+
+        let make_daemon = |marker: &Path| {
+            let mut cfg = Config::default();
+            cfg.vad.enabled = false;
+            cfg.state_file = Some(dir.path().join("state").display().to_string());
+            cfg.output.mode = OutputMode::File;
+            cfg.output.file_path = Some(out_file.clone());
+            cfg.output.file_mode = FileMode::Overwrite;
+            cfg.output.post_process = Some(crate::config::PostProcessConfig {
+                command: format!("touch '{}'; sleep 15; sed 's/^/CLEAN:/'", marker.display()),
+                timeout_ms: 15_000,
+                ..Default::default()
+            });
+            Daemon::new(cfg, None)
+        };
+
+        // 1. Live cancel during post-processing discards transcript, resets to idle,
+        // and writes an "empty" sidecar so `--wait` finishes immediately.
+        let mut daemon = make_daemon(&started_marker);
+        let marker = started_marker.clone();
+        let cancel_path = runtime.join("cancel");
+        let cancel_task = tokio::spawn(async move {
+            while !marker.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            fs::write(&cancel_path, trigger_stamp()).unwrap();
+        });
+
+        let mut state = State::Transcribing { audio: Vec::new() };
+        let t0 = Instant::now();
+        daemon
+            .handle_transcription_result(&mut state, Ok(Ok("secret draft".to_string())))
+            .await;
+        cancel_task.await.unwrap();
+
+        assert!(t0.elapsed() < Duration::from_secs(3));
+        assert!(state.is_idle());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("state")).unwrap().trim(),
+            "idle"
+        );
+        assert!(
+            !out_file.exists(),
+            "cancelled post-processing must not write transcript"
+        );
+        let sidecar_body: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&sidecar).unwrap()).unwrap();
+        assert_eq!(sidecar_body["status"], "empty");
+        assert!(daemon.last_dictation.is_none());
+
+        // 2. Live skip (`record stop --no-post-process`) delivers raw transcript
+        // immediately and emits "ok" sidecar to `--wait` callers.
+        let _ = fs::remove_file(&started_marker);
+        let _ = fs::remove_file(&sidecar);
+        let mut daemon = make_daemon(&started_marker);
+        let marker = started_marker.clone();
+        let skip_path = runtime.join(SKIP_POST_PROCESS_FILE);
+        let skip_task = tokio::spawn(async move {
+            while !marker.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            fs::write(&skip_path, trigger_stamp()).unwrap();
+        });
+
+        let mut state = State::Transcribing { audio: Vec::new() };
+        let t0 = Instant::now();
+        daemon
+            .handle_transcription_result(&mut state, Ok(Ok("raw words".to_string())))
+            .await;
+        skip_task.await.unwrap();
+
+        assert!(t0.elapsed() < Duration::from_secs(3));
+        assert!(state.is_idle());
+        assert_eq!(fs::read_to_string(&out_file).unwrap().trim(), "raw words");
+        let sidecar_body: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&sidecar).unwrap()).unwrap();
+        assert_eq!(sidecar_body["status"], "ok");
     }
 
     /// #1004: a start sent while the last dictation was being delivered is

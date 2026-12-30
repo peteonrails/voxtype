@@ -717,7 +717,7 @@ pub(crate) fn apply_append_text<'a>(
 /// only bounds the wait on a background process (`wl-copy` serving the
 /// clipboard, a model server started with `&`) that inherited the pipe and
 /// keeps it open.
-const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(100);
+pub(crate) const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(100);
 
 /// Like `Child::wait_with_output`, but done when the shell exits rather than
 /// when its stdout/stderr pipes close. A command that leaves a process in the

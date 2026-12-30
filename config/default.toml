@@ -309,6 +309,11 @@ paste_keys = "auto"
 # Per-chunk timeout before treating focus as missing (ms, default: 2000)
 # wl_ime_type_timeout_ms = 2000
 
+# Global switch for post-processing (default: true).
+# Set to false to disable [output.post_process], profile post_process_command,
+# and meeting post-processing without removing their configuration.
+# post_process_enabled = true
+
 # Compositor integration hooks
 # Use `voxtype setup compositor hyprland|sway|river` for automatic setup.
 #

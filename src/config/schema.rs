@@ -2018,6 +2018,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Only send the Hyprland paste shortcut if the window active at recording start is still focused and modifiers are released; otherwise keep the transcript on the clipboard.",
     ),
     spec(
+        "output.post_process_enabled",
+        "output",
+        "post_process_enabled",
+        KeyType::Bool,
+        "Output",
+        "Enable post-processing",
+        "Run configured post-processing commands or model cleanup (including profile and meeting post-processing). Turn off to skip post-processing without deleting its settings.",
+    ),
+    spec(
         "output.post_process.command",
         "output.post_process",
         "command",
@@ -4874,6 +4883,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "output.hyprland_require_original_window" => {
             json!(cfg.output.hyprland_require_original_window)
         }
+        "output.post_process_enabled" => json!(cfg.output.post_process_enabled),
         "output.post_process.command" => match &cfg.output.post_process {
             Some(p) => json!(p.command),
             None => Json::Null,

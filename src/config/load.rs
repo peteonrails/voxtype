@@ -545,6 +545,7 @@ mod tests {
             Flag("VOXTYPE_HYPRLAND_REQUIRE_ORIGINAL_WINDOW", |c| {
                 c.output.hyprland_require_original_window
             }),
+            Flag("VOXTYPE_POST_PROCESS", |c| c.output.post_process_enabled),
             Flag("VOXTYPE_SPOKEN_PUNCTUATION", |c| c.text.spoken_punctuation),
             Flag("VOXTYPE_STRIP_MODEL_PUNCTUATION", |c| {
                 c.text.strip_model_punctuation

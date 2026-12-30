@@ -894,6 +894,11 @@ fn apply_vad_overrides(config: &mut config::Config, cli: &Cli) {
 
 /// `--post-process-*` and `--summary-*` (and their VOXTYPE_ variables).
 fn apply_llm_overrides(config: &mut config::Config, cli: &Cli) {
+    apply_bool_override(
+        &mut config.output.post_process_enabled,
+        cli.post_process,
+        cli.no_post_process,
+    );
     let any_post_process = cli.post_process_backend.is_some()
         || cli.post_process_model.is_some()
         || cli.post_process_url.is_some()
@@ -1471,5 +1476,21 @@ mod dictation_flag_tests {
         let cli = Cli::parse_from(["voxtype", "--vad-streaming-check"]);
         apply_cli_overrides(&mut config, &cli);
         assert!(config.vad.streaming_check);
+    }
+
+    #[test]
+    fn post_process_flags_override_global_switch() {
+        let mut config = config::Config::default();
+        assert!(config.output.post_process_enabled);
+
+        let cli = Cli::parse_from(["voxtype", "--no-post-process"]);
+        apply_cli_overrides(&mut config, &cli);
+        assert!(!config.output.post_process_enabled);
+
+        let cli = Cli::parse_from(["voxtype", "--post-process"]);
+        apply_cli_overrides(&mut config, &cli);
+        assert!(config.output.post_process_enabled);
+
+        assert!(Cli::try_parse_from(["voxtype", "--post-process", "--no-post-process"]).is_err());
     }
 }

@@ -9,7 +9,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use voxtype::daemon::{result_sidecar_path, trigger_stamp, START_REQUEST_FILE};
+use voxtype::daemon::{
+    result_sidecar_path, trigger_stamp, SKIP_POST_PROCESS_FILE, START_REQUEST_FILE,
+};
 use voxtype::{config, daemon_status, RecordAction};
 
 /// Send a record command to the running daemon via Unix signals or file triggers
@@ -281,6 +283,10 @@ pub(crate) fn send_record_command(
     // up as a leftover.
     let start_request = runtime_dir_file(START_REQUEST_FILE);
     let no_feedback_override = runtime_dir_file("no_feedback_override");
+    let post_process_override_file = runtime_dir_file("post_process_override");
+    let skip_post_process_file = runtime_dir_file(SKIP_POST_PROCESS_FILE);
+    let post_process_override = action.post_process_override();
+    let wrote_skip_post_process = signal == libc::SIGUSR2 && post_process_override == Some(false);
     if signal == libc::SIGUSR1 {
         // Write the audio feedback suppression sentinel only when starting a
         // recording so `record toggle --no-feedback` on stop never leaves a
@@ -289,8 +295,21 @@ pub(crate) fn send_record_command(
             std::fs::write(&no_feedback_override, "true")
                 .map_err(|e| anyhow::anyhow!("Failed to write no_feedback override: {}", e))?;
         }
+        if let Some(enabled) = post_process_override {
+            std::fs::write(
+                &post_process_override_file,
+                if enabled { "true" } else { "false" },
+            )
+            .map_err(|e| anyhow::anyhow!("Failed to write post_process override: {}", e))?;
+        }
         std::fs::write(&start_request, trigger_stamp())
             .map_err(|e| anyhow::anyhow!("Failed to write start request: {}", e))?;
+    } else if wrote_skip_post_process {
+        // `record stop --no-post-process` (or `record toggle --no-post-process`
+        // while stopping) signals the daemon to skip post-processing for this
+        // recording or abandon a running post-process command (#924).
+        std::fs::write(&skip_post_process_file, trigger_stamp())
+            .map_err(|e| anyhow::anyhow!("Failed to write skip_post_process trigger: {}", e))?;
     }
 
     let result = unsafe { libc::kill(pid, signal) };
@@ -300,6 +319,11 @@ pub(crate) fn send_record_command(
             if action.suppress_feedback() {
                 let _ = std::fs::remove_file(&no_feedback_override);
             }
+            if post_process_override.is_some() {
+                let _ = std::fs::remove_file(&post_process_override_file);
+            }
+        } else if wrote_skip_post_process {
+            let _ = std::fs::remove_file(&skip_post_process_file);
         }
         return Err(anyhow::anyhow!(
             "Failed to send signal to daemon: {}",

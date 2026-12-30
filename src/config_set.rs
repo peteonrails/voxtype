@@ -1561,6 +1561,16 @@ gguf_backend = "cpu"
     }
 
     #[test]
+    fn set_key_sets_output_post_process_enabled() {
+        let (_dir, path) = full_config();
+        assert!(reload(&path).output.post_process_enabled);
+        set_key(path.clone(), "output.post_process_enabled", "false").unwrap();
+        assert!(!reload(&path).output.post_process_enabled);
+        set_key(path.clone(), "output.post_process_enabled", "true").unwrap();
+        assert!(reload(&path).output.post_process_enabled);
+    }
+
+    #[test]
     fn set_key_writes_each_scalar_type() {
         let (_dir, path) = full_config();
 

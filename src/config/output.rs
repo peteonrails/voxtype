@@ -149,6 +149,14 @@ pub struct OutputConfig {
     #[serde(default)]
     pub post_output_command: Option<String>,
 
+    /// Global switch for post-processing (default: true).
+    /// Set to `false` to disable `[output.post_process]`, profile
+    /// `post_process_command`, and meeting post-processing without removing
+    /// their config entries. Can still be overridden for one recording via
+    /// `voxtype record start --post-process`.
+    #[serde(default = "default_true")]
+    pub post_process_enabled: bool,
+
     /// Optional post-processing command configuration
     /// Pipes transcribed text through an external command before output
     #[serde(default)]
@@ -330,6 +338,7 @@ impl Default for OutputConfig {
             pre_recording_command: None,
             pre_output_command: None,
             post_output_command: None,
+            post_process_enabled: true,
             post_process: None,
             paste_keys: None,
             paste_keys_terminal: None,
@@ -390,10 +399,20 @@ impl OutputConfig {
             .map(|(_, _, submit)| submit)
     }
 
-    /// The post-process table, when it names a command to run or a model
-    /// backend. A table with an empty command and the default backend is
-    /// only holding options, and post-processing is off.
+    /// The post-process table, when post-processing is enabled and it names a
+    /// command to run or a model backend. A table with an empty command and the
+    /// default backend is only holding options, and post-processing is off.
     pub fn active_post_process(&self) -> Option<&PostProcessConfig> {
+        if !self.post_process_enabled {
+            return None;
+        }
+        self.configured_post_process()
+    }
+
+    /// The configured post-process table whenever it names a command or model
+    /// backend, ignoring `post_process_enabled`. Used when a single recording
+    /// explicitly enables post-processing via `--post-process`.
+    pub fn configured_post_process(&self) -> Option<&PostProcessConfig> {
         self.post_process.as_ref().filter(|p| p.is_active())
     }
 
@@ -718,6 +737,9 @@ impl OutputConfig {
         if let Some(val) = env.var("VOXTYPE_HYPRLAND_REQUIRE_ORIGINAL_WINDOW") {
             self.hyprland_require_original_window = crate::config::load::parse_bool_env(&val);
         }
+        if let Some(val) = env.var("VOXTYPE_POST_PROCESS") {
+            self.post_process_enabled = crate::config::load::parse_bool_env(&val);
+        }
     }
 }
 
@@ -797,6 +819,18 @@ mod tests {
         let cfg: Config =
             toml::from_str("[output.post_process]\ncommand = \"cat\"\ntrim = false\n").unwrap();
         assert_eq!(cfg.output.active_post_process().unwrap().command, "cat");
+        assert!(cfg.output.post_process_enabled);
+    }
+
+    #[test]
+    fn post_process_enabled_false_disables_active_while_preserving_config() {
+        let cfg: Config = toml::from_str(
+            "[output]\npost_process_enabled = false\n[output.post_process]\ncommand = \"cat\"\n",
+        )
+        .unwrap();
+        assert!(!cfg.output.post_process_enabled);
+        assert!(cfg.output.active_post_process().is_none());
+        assert_eq!(cfg.output.configured_post_process().unwrap().command, "cat");
     }
 
     #[test]

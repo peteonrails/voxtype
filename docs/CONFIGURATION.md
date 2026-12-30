@@ -4529,6 +4529,20 @@ See [User Manual - Output Hooks](USER_MANUAL.md#output-hooks-compositor-integrat
 Optional post-processing command that runs after transcription. The command receives
 the transcribed text on stdin and should output the processed text on stdout.
 
+To turn all post-processing off temporarily without removing `[output.post_process]`
+or profile `post_process_command` entries, set `[output] post_process_enabled = false`
+(default: `true`), `VOXTYPE_POST_PROCESS=false`, or `--no-post-process` (re-enable
+with `--post-process`). This also disables meeting post-processing.
+
+Per-recording and live control:
+- `voxtype record start|toggle --no-post-process` skips post-processing for that recording;
+  `--post-process` turns it back on for that recording even when `post_process_enabled = false`.
+- `voxtype record stop --no-post-process` skips post-processing when stopping, or
+  immediately kills a running post-processing command (and its subprocesses) and delivers
+  the raw transcript.
+- `voxtype record cancel` while post-processing is running terminates the entire
+  command process group, discards the transcript, and resets to idle.
+
 > **Not applied when streaming is enabled.** The command is deliberately
 > bypassed on the streaming path: it would see only the newest fragment rather
 > than the transcript visible at the cursor, and rewriting fragments in

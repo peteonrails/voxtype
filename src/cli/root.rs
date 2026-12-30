@@ -1471,6 +1471,30 @@ pub struct Cli {
     pub vad_streaming_check: bool,
 
     // -- Local LLM --
+    /// Enable configured post-processing (overrides [output] post_process_enabled = false)
+    #[arg(
+        long,
+        help_heading = "Output",
+        hide_short_help = true,
+        long_help = "Enable configured post-processing commands or model cleanup\n\
+        ([output] post_process_enabled = true).\n\
+        Env: VOXTYPE_POST_PROCESS"
+    )]
+    pub post_process: bool,
+
+    /// Disable all post-processing without removing config entries
+    #[arg(
+        long,
+        conflicts_with = "post_process",
+        help_heading = "Output",
+        hide_short_help = true,
+        long_help = "Disable [output.post_process], profile post_process_command, and\n\
+        meeting post-processing without removing their config entries\n\
+        ([output] post_process_enabled = false).\n\
+        Env: VOXTYPE_POST_PROCESS=false"
+    )]
+    pub no_post_process: bool,
+
     /// Dictation cleanup backend: command, omarchy or openai (models add ~2-6 s per dictation)
     #[arg(
         long,

@@ -500,6 +500,11 @@ type_delay_ms = 0
 # Note: usually unnecessary now that wait_for_modifier_release is enabled by
 # default; the submap workaround is only needed if /dev/input is unreadable.
 
+# Global switch for post-processing (default: true).
+# Set to false to disable [output.post_process], profile post_process_command,
+# and meeting post-processing without removing their configuration.
+# post_process_enabled = true
+
 # Post-processing command (optional)
 # Pipe transcribed text through an external command for cleanup before output.
 # The command receives text on stdin and outputs processed text on stdout.

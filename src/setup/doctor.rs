@@ -1134,7 +1134,7 @@ fn observe_omarchy(config: &Config) -> OmarchyObservation {
     {
         used_by.push("[meeting.summary] backend");
     }
-    let cleanup = config.output.post_process.as_ref().and_then(|p| p.llm());
+    let cleanup = config.output.active_post_process().and_then(|p| p.llm());
     if cleanup
         .as_ref()
         .is_some_and(|c| c.provider == Provider::Omarchy)

@@ -330,6 +330,10 @@ pub(crate) async fn show_config(config: &config::Config) -> anyhow::Result<()> {
         config.output.hyprland_require_original_window
     );
     println!(
+        "  post_process_enabled = {}",
+        config.output.post_process_enabled
+    );
+    println!(
         "  wait_for_modifier_release = {}",
         config.output.wait_for_modifier_release
     );
