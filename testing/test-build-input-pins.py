@@ -31,7 +31,7 @@ KNOWN_UNPINNED = {
     "https://sh.rustup.rs": (None, "rustup bootstrap over TLS; the toolchain it installs is not pinned either"),
     "http://azure.archive.ubuntu.com": (None, "alternate apt mirror; apt verifies package signatures"),
     "https://github.com/wmww/gtk4-layer-shell.git": (
-        {"Dockerfile.onnx", "Dockerfile.aarch64-onnx"},
+        {"Dockerfile.onnx", "Dockerfile.aarch64-onnx", "Dockerfile.companions"},
         "tag clone for the GTK4 OSD; not mirrored yet",
     ),
 }
