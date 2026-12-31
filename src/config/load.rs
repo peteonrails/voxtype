@@ -2,7 +2,7 @@ use super::parse::parse_config_salvaging;
 use super::{
     AssemblyAiConfig, CohereConfig, Config, DeepgramConfig, EagerConfig, ElevenLabsConfig,
     GgufConfig, OpenVinoConfig, ParakeetConfig, RemoteAudioFormat, SonioxConfig,
-    StreamingRecoveryConfig, VoxtypeCloudConfig, XaiConfig,
+    StreamingRecoveryConfig, TinyAsrConfig, VoxtypeCloudConfig, XaiConfig,
 };
 use crate::error::VoxtypeError;
 use std::ffi::OsString;
@@ -90,6 +90,7 @@ fn apply_env_overrides(config: &mut Config, env: &Env) {
     ParakeetConfig::apply_env(&mut config.parakeet, env);
     CohereConfig::apply_env(&mut config.cohere, env);
     GgufConfig::apply_env(&mut config.gguf, env);
+    TinyAsrConfig::apply_env(&mut config.tinyasr, env);
     OpenVinoConfig::apply_env(&mut config.openvino, env);
     config.audio.apply_env(env);
     config.output.apply_env(env);
@@ -437,6 +438,28 @@ mod tests {
             Flag("VOXTYPE_GGUF_STREAMING", |c| {
                 c.gguf.as_ref().unwrap().streaming
             }),
+            Value("VOXTYPE_TINYASR_MODEL", "fr-de.tzf", |c| {
+                c.tinyasr.as_ref().unwrap().model == "fr-de.tzf"
+            }),
+            Value("VOXTYPE_TINYASR_LANGUAGE", "en,ru", |c| {
+                c.tinyasr.as_ref().unwrap().language
+                    == LanguageConfig::from_comma_separated("en,ru")
+            }),
+            Value("VOXTYPE_TINYASR_INITIAL_PROMPT", "Voxtype, PipeWire", |c| {
+                c.tinyasr.as_ref().unwrap().initial_prompt.as_deref() == Some("Voxtype, PipeWire")
+            }),
+            Value("VOXTYPE_TINYASR_BEAM_SIZE", "2", |c| {
+                c.tinyasr.as_ref().unwrap().beam_size == 2
+            }),
+            Flag("VOXTYPE_TINYASR_STREAMING", |c| {
+                c.tinyasr.as_ref().unwrap().streaming
+            }),
+            Value("VOXTYPE_TINYASR_THREADS", "4", |c| {
+                c.tinyasr.as_ref().unwrap().threads == Some(4)
+            }),
+            Flag("VOXTYPE_TINYASR_ON_DEMAND_LOADING", |c| {
+                c.tinyasr.as_ref().unwrap().on_demand_loading
+            }),
             Flag("VOXTYPE_TRANSLATE", |c| c.whisper.translate),
             Value("VOXTYPE_THREADS", "5", |c| c.whisper.threads == Some(5)),
             Flag("VOXTYPE_GPU_ISOLATION", |c| c.whisper.gpu_isolation),
@@ -771,6 +794,7 @@ mod tests {
             include_str!("engines/parakeet.rs"),
             include_str!("engines/cohere.rs"),
             include_str!("engines/gguf.rs"),
+            include_str!("engines/tinyasr.rs"),
             include_str!("engines/openvino.rs"),
             include_str!("engines/soniox.rs"),
             include_str!("engines/deepgram.rs"),

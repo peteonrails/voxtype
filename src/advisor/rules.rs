@@ -165,6 +165,10 @@ fn active_local_on_demand(config: &Config) -> Option<(&'static str, bool)> {
             "gguf.on_demand_loading",
             config.gguf.as_ref().is_some_and(|g| g.on_demand_loading),
         )),
+        TranscriptionEngine::TinyAsr => Some((
+            "tinyasr.on_demand_loading",
+            config.tinyasr.as_ref().is_some_and(|t| t.on_demand_loading),
+        )),
         TranscriptionEngine::OpenVino => Some((
             "openvino.on_demand_loading",
             config

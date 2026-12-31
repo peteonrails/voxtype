@@ -145,6 +145,7 @@ EXAMPLES:
         /// Specify which model to download (use with --download).
         /// Whisper: tiny, base, small, medium, large-v3, large-v3-turbo (and .en variants).
         /// Parakeet/Cohere/GGUF: .gguf filenames shown by `voxtype info models`.
+        /// TinyASR: .tzf pack filenames (e.g. en-ru-uk.tzf, fr-de.tzf) shown by `voxtype info models`.
         #[arg(long, value_name = "NAME")]
         model: Option<String>,
 

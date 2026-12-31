@@ -228,6 +228,17 @@ on_demand_loading = false
 # streaming = false  # Live sliding-window streaming via shared [streaming]
 # on_demand_loading = false
 
+# [tinyasr]
+# Telegram TinyASR configuration (only used when engine = "tinyasr")
+# Compact (~35-48 MB) pure-Rust INT4 Zipformer packs covering 75+ languages (Apache-2.0).
+# model = "en-ru-uk.tzf"        # Pack filename or stem (e.g. "en-ru-uk", "fr-de")
+# language = "auto"             # "auto" (uses tinylid.bin), single code ("en", "sr-Latn"), or ["en", "ru"]
+# initial_prompt = ""           # Optional context biasing words (names, jargon)
+# beam_size = 4                 # Beam width (>= 1; 1 = greedy)
+# streaming = false             # Native live streaming via TinyAsrModel::start_stream
+# threads = 4                   # Falls back to [inference] threads, then auto
+# on_demand_loading = false
+
 # [eager]
 # Shared eager chunked transcription (works across any batch engine:
 # Whisper, Cohere, Parakeet, GGUF, etc.). Splits audio at quiet boundaries

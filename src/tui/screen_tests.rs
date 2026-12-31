@@ -116,6 +116,7 @@ fn every_keyed_row_is_a_schema_key_under_its_schema_label() {
         "parakeet",
         "cohere",
         "gguf",
+        "tinyasr",
         "deepgram",
         "xai",
         "assemblyai",

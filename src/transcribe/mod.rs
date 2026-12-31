@@ -25,6 +25,7 @@ pub mod sliding_window;
 pub mod soniox;
 pub mod streaming;
 pub mod subprocess;
+pub mod tinyasr;
 pub mod voxtype_cloud;
 pub mod whisper;
 /// Long-audio windowing shared by the engines with a bounded input length.
@@ -470,6 +471,15 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
             Ok(Box::new(native::NativeTranscriber::gguf(
                 cfg,
                 &config.inference,
+            )?))
+        }
+        TranscriptionEngine::TinyAsr => {
+            let default_cfg = crate::config::TinyAsrConfig::default();
+            let cfg = config.tinyasr.as_ref().unwrap_or(&default_cfg);
+            Ok(Box::new(tinyasr::TinyAsrTranscriber::new(
+                cfg,
+                &config.inference,
+                config.streaming_enabled(),
             )?))
         }
         TranscriptionEngine::Soniox => {

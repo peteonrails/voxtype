@@ -1468,6 +1468,385 @@ pub(crate) fn voxtype_gguf_models() -> &'static [GgufModelInfo] {
     VOXTYPE_GGUF_MODELS
 }
 
+// =============================================================================
+// Telegram TinyASR Model Definitions (Apache-2.0, ~30–48 MiB INT4 Zipformer)
+// =============================================================================
+
+/// One Telegram TinyASR `.tzf` language pack hosted on `models.voxtype.io`.
+#[derive(Debug, Clone, Copy)]
+pub struct TinyAsrModelInfo {
+    /// Pack filename under `models_dir()` and at `models.voxtype.io/tinyasr/<name>`.
+    pub name: &'static str,
+    /// Exact uncompressed byte size.
+    pub size: u64,
+    /// Exact lowercase SHA-256 digest of the uncompressed `.tzf` file.
+    pub sha256: &'static str,
+    /// Languages contained in this pack (in pack order).
+    pub languages: &'static [&'static str],
+    /// Human-readable description shown in model pickers and listings.
+    pub description: &'static str,
+}
+
+impl TinyAsrModelInfo {
+    pub const fn license(&self) -> &'static str {
+        "Apache-2.0"
+    }
+
+    pub const fn is_multilingual(&self) -> bool {
+        self.languages.len() > 1
+    }
+
+    pub fn url(&self) -> String {
+        format!(
+            "{}/tinyasr/{}",
+            crate::setup::manifest::MODELS_BASE_URL,
+            self.name
+        )
+    }
+}
+
+/// Companion TinyLID spoken language identification model (`tinylid.bin`, 78 languages).
+#[derive(Debug, Clone, Copy)]
+pub struct TinyLidModelInfo {
+    pub name: &'static str,
+    pub size: u64,
+    pub sha256: &'static str,
+}
+
+impl TinyLidModelInfo {
+    pub fn url(&self) -> String {
+        format!(
+            "{}/tinyasr/{}",
+            crate::setup::manifest::MODELS_BASE_URL,
+            self.name
+        )
+    }
+}
+
+/// Pinned TinyLID binary hosted at `https://models.voxtype.io/tinyasr/tinylid.bin`.
+pub const TINYLID_MODEL: TinyLidModelInfo = TinyLidModelInfo {
+    name: "tinylid.bin",
+    size: 4_443_098,
+    sha256: "fd4535843d26625a3267b5ca269e145007c62188da718672930bb409653e64bc",
+};
+
+/// All 37 Apache-2.0 Telegram TinyASR language packs mirrored to `models.voxtype.io/tinyasr/`.
+static TINYASR_MODELS: &[TinyAsrModelInfo] = &[
+    TinyAsrModelInfo {
+        name: "en-ru-uk.tzf",
+        size: 38_257_705,
+        sha256: "78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69",
+        languages: &["en", "ru", "uk"],
+        description: "English, Russian, Ukrainian (default)",
+    },
+    TinyAsrModelInfo {
+        name: "en-es-it-pt.tzf",
+        size: 36_923_569,
+        sha256: "93d31b5893148bc52012611ad0075fd84d1b51eee5b32bac8fca39fa1c8afdf3",
+        languages: &["en", "es", "it", "pt"],
+        description: "English, Spanish, Italian, Portuguese",
+    },
+    TinyAsrModelInfo {
+        name: "fr-de.tzf",
+        size: 37_013_290,
+        sha256: "18d414e8063fc51930fde88790432d1072043f8a23962c494371471d3cdbb4dc",
+        languages: &["fr", "de"],
+        description: "French, German",
+    },
+    TinyAsrModelInfo {
+        name: "nl-sv-no-da-is-af.tzf",
+        size: 42_774_575,
+        sha256: "e1e95c3cee91f2c3f812ef772588260b91312858924b791976af831baa1604be",
+        languages: &["nl", "sv", "no-Bokmål", "no-Nynorsk", "da", "is", "af"],
+        description: "Dutch, Swedish, Norwegian (Bokmål/Nynorsk), Danish, Icelandic, Afrikaans",
+    },
+    TinyAsrModelInfo {
+        name: "pl-cs-sk.tzf",
+        size: 39_697_123,
+        sha256: "85fe86f3c4dd21c290d8e564def1b3c0b45c92590a39f17baf3205d16189ca84",
+        languages: &["pl", "cs", "sk"],
+        description: "Polish, Czech, Slovak",
+    },
+    TinyAsrModelInfo {
+        name: "bg-sr-hr-bs-sl-mk.tzf",
+        size: 41_178_617,
+        sha256: "e368b3d48c6cf6d33f7b601eda3eed32c29240ac84ee03950daedcc41e4f9eb3",
+        languages: &["bg", "sr", "sr_latn", "hr", "bs", "sl", "mk"],
+        description:
+            "Bulgarian, Serbian (Cyrillic/Latin), Croatian, Bosnian, Slovenian, Macedonian",
+    },
+    TinyAsrModelInfo {
+        name: "hu-fi-et.tzf",
+        size: 42_240_304,
+        sha256: "0195c174615b8ebf537631b4d7e701afccb4267fbca371d0db6b58ab89790566",
+        languages: &["hu", "fi", "et"],
+        description: "Hungarian, Finnish, Estonian",
+    },
+    TinyAsrModelInfo {
+        name: "ro-sq.tzf",
+        size: 41_175_750,
+        sha256: "4e87e1938a0ec5c6e709c9e8188cb206e70c85abaa02097ce4ea2d7e6da335bf",
+        languages: &["ro", "sq"],
+        description: "Romanian, Albanian",
+    },
+    TinyAsrModelInfo {
+        name: "lt-lv.tzf",
+        size: 41_175_992,
+        sha256: "6b9cd898258b9e7eef85879e0b41a2af56e91ca6975aa5a570ef3e5f3b388148",
+        languages: &["lt", "lv"],
+        description: "Lithuanian, Latvian",
+    },
+    TinyAsrModelInfo {
+        name: "el.tzf",
+        size: 40_113_843,
+        sha256: "1812d4438bf59356ffc03658f2a6889b59a7dec00269f3735a0c7465e55c5c6a",
+        languages: &["el"],
+        description: "Greek",
+    },
+    TinyAsrModelInfo {
+        name: "be.tzf",
+        size: 41_182_431,
+        sha256: "9a7deed4e0a6d5e9a6c700b4f50a450fccd0866c13aebea8cd6600aca3491e40",
+        languages: &["be"],
+        description: "Belarusian",
+    },
+    TinyAsrModelInfo {
+        name: "tr-az.tzf",
+        size: 37_020_527,
+        sha256: "7026d94521e77c9a85daa14a24a5b255cb27fce9455de2bb4d1c92a3ff2cd3e6",
+        languages: &["tr", "az"],
+        description: "Turkish, Azerbaijani",
+    },
+    TinyAsrModelInfo {
+        name: "ar.tzf",
+        size: 47_732_701,
+        sha256: "9d7104277ee5cb5e6e2b66ad135ea1eea841ea43b1eb4108227e1ad47bcfaf41",
+        languages: &[
+            "ar",
+            "ar-EG",
+            "ar-Levantine",
+            "ar-Gulf",
+            "ar-IQ",
+            "ar-MA",
+            "ar-DZ",
+            "ar-TN",
+            "ar-LY",
+            "ar-SD",
+            "ar-YE",
+            "ar-MR",
+        ],
+        description: "Arabic (MSA + 11 regional dialects)",
+    },
+    TinyAsrModelInfo {
+        name: "he.tzf",
+        size: 42_249_722,
+        sha256: "5e31c234cc34fa53237b0064ddf077f2d82379948b7897390817b63c9e6e02bf",
+        languages: &["he"],
+        description: "Hebrew",
+    },
+    TinyAsrModelInfo {
+        name: "fa.tzf",
+        size: 40_114_515,
+        sha256: "a80a02ad9ebf8d07b44ab748f7117a76406dab060b4db24d919095e4aab18d8e",
+        languages: &["fa"],
+        description: "Persian (Farsi)",
+    },
+    TinyAsrModelInfo {
+        name: "ku.tzf",
+        size: 41_178_347,
+        sha256: "0c0a05fb7876b20ebe3abbe58ccddf56f2294561bd75ee175e4a8939f26d20ca",
+        languages: &["ku-Kurmanji", "ku-Sorani"],
+        description: "Kurdish (Kurmanji, Sorani)",
+    },
+    TinyAsrModelInfo {
+        name: "ka-hy.tzf",
+        size: 41_183_471,
+        sha256: "597b4283e5d0656afa6442e6e01d080370b4706e089fc518c429cc75a971d2df",
+        languages: &["ka", "hy"],
+        description: "Georgian, Armenian",
+    },
+    TinyAsrModelInfo {
+        name: "uz.tzf",
+        size: 39_151_265,
+        sha256: "1d792a998e99f902e9fb5222efcbf9c0672bcd933f7b547f796dc5e29586058a",
+        languages: &["en", "uz-Latn", "uz-Latin-Russian", "uz-Cyrl"],
+        description: "Uzbek (Latin, Cyrillic) and English",
+    },
+    TinyAsrModelInfo {
+        name: "kk-ky.tzf",
+        size: 42_249_763,
+        sha256: "10a4794ec58ad81a25be9e41e15c06f7a0e8fb567091730cdf69309a50a094fd",
+        languages: &["kk", "ky"],
+        description: "Kazakh, Kyrgyz",
+    },
+    TinyAsrModelInfo {
+        name: "tt-ba.tzf",
+        size: 42_248_672,
+        sha256: "ec7282b816c9a8f2086b3ca97ee88a585f14b576c27fed3679b79039700b326c",
+        languages: &["tt", "ba"],
+        description: "Tatar, Bashkir",
+    },
+    TinyAsrModelInfo {
+        name: "tg.tzf",
+        size: 41_182_427,
+        sha256: "1b08f1e609a6d5f92e7f1e38ef9177318736edba49846278df07078a0ae0fd21",
+        languages: &["tg"],
+        description: "Tajik",
+    },
+    TinyAsrModelInfo {
+        name: "tk.tzf",
+        size: 41_178_490,
+        sha256: "949368e54cf9627e7efb169359b4efbc371a05f72db30a0065d5cb939d579fac",
+        languages: &["tk"],
+        description: "Turkmen",
+    },
+    TinyAsrModelInfo {
+        name: "mn.tzf",
+        size: 41_184_009,
+        sha256: "499b413f1e53cedb90c535c62ed024622130e67bfe0762fcf4b8a075b583d32d",
+        languages: &["mn"],
+        description: "Mongolian",
+    },
+    TinyAsrModelInfo {
+        name: "am.tzf",
+        size: 41_182_851,
+        sha256: "a055c0c0e7b50a5ee20f1a7185f8da096138e3f6f863abac93cb2eae8f4b59e6",
+        languages: &["am"],
+        description: "Amharic",
+    },
+    TinyAsrModelInfo {
+        name: "hi-mr-ur.tzf",
+        size: 42_916_681,
+        sha256: "8b936c34c4aa1857425c016e5e304db87419129d3509835fd539ade5ddd4a133",
+        languages: &["hi", "hi-Deva", "mr", "mr-Deva", "ur"],
+        description: "Hindi, Marathi, Urdu",
+    },
+    TinyAsrModelInfo {
+        name: "gu-bn-pa-si-or-as.tzf",
+        size: 42_788_832,
+        sha256: "51e11a0bd0b8f4d5ca1f5fd30211fb9f5f06e9de6a19a7a14af079e7c96bbab1",
+        languages: &["gu", "bn", "pa", "si", "or", "as"],
+        description: "Gujarati, Bengali, Punjabi, Sinhala, Odia, Assamese",
+    },
+    TinyAsrModelInfo {
+        name: "bn.tzf",
+        size: 40_115_488,
+        sha256: "4ffebaba81f6b29ea4a17e36c7027469b582ef53bd813c640176db3418bb8d04",
+        languages: &["bn"],
+        description: "Bengali",
+    },
+    TinyAsrModelInfo {
+        name: "ta-te-kn-ml.tzf",
+        size: 43_324_246,
+        sha256: "f00f25e36f8c93b2fa5dc013551082da6084efc23154eab9f60aaf35500659e4",
+        languages: &["ta", "te", "kn", "ml"],
+        description: "Tamil, Telugu, Kannada, Malayalam",
+    },
+    TinyAsrModelInfo {
+        name: "zh.tzf",
+        size: 49_852_403,
+        sha256: "77e634e6b16298862169df056b9f279dc9d4fd13f982eccc4f690c86a35e1bdd",
+        languages: &["zh-Hans", "zh-Hant"],
+        description: "Chinese (Simplified, Traditional)",
+    },
+    TinyAsrModelInfo {
+        name: "yue.tzf",
+        size: 44_359_429,
+        sha256: "a1976fee77ded43003a17bfd6c77645b264c79b3d09543e2bb07d26fa648132c",
+        languages: &["yue"],
+        description: "Cantonese",
+    },
+    TinyAsrModelInfo {
+        name: "ja.tzf",
+        size: 43_302_166,
+        sha256: "a26b9d0a81371d26fd8bb53feff6488051496d9843da86a74f5838dc560b6da8",
+        languages: &["ja", "ja-Hira", "ja-Kana"],
+        description: "Japanese (Kanji, Hiragana, Katakana)",
+    },
+    TinyAsrModelInfo {
+        name: "ko.tzf",
+        size: 42_241_406,
+        sha256: "e35c44fd5da9f41daed7a7a2f18ef5cf3c00946a828de698258a28dce367dc4b",
+        languages: &["ko"],
+        description: "Korean",
+    },
+    TinyAsrModelInfo {
+        name: "vi.tzf",
+        size: 41_179_177,
+        sha256: "6c4f2ad58ad6444bae8c636c98d0ed6ef8305f266bac5769d948dcb366ade31f",
+        languages: &["vi"],
+        description: "Vietnamese",
+    },
+    TinyAsrModelInfo {
+        name: "id-ms.tzf",
+        size: 37_020_915,
+        sha256: "6cf71c6dff66da4e56b82cba4aa1b2042674cd3da3ba599e84e9fdf9b3533b3b",
+        languages: &["id", "ms"],
+        description: "Indonesian, Malay",
+    },
+    TinyAsrModelInfo {
+        name: "th-lo.tzf",
+        size: 41_183_271,
+        sha256: "2d80ed75a6ac3e7e7bf7a584f8ec3c879e82f100e5d0a5559147623e1764a42e",
+        languages: &["th", "lo"],
+        description: "Thai, Lao",
+    },
+    TinyAsrModelInfo {
+        name: "my.tzf",
+        size: 40_117_529,
+        sha256: "98a6517d220300f8fe9ff2a40b54097a0157149f2efbdf3bc453377b4c65ea09",
+        languages: &["my"],
+        description: "Burmese",
+    },
+    TinyAsrModelInfo {
+        name: "en-km.tzf",
+        size: 34_618_350,
+        sha256: "5ab914b9d8e694ebfbb97483e732b0988ba2921baf4d36ce65f75182ca8d92d1",
+        languages: &["en", "km"],
+        description: "English, Khmer",
+    },
+];
+
+/// Every mirrored Telegram TinyASR language pack.
+pub fn tinyasr_models() -> &'static [TinyAsrModelInfo] {
+    TINYASR_MODELS
+}
+
+/// Look up a TinyASR pack by exact filename (`en-ru-uk.tzf`) or bare pack name (`en-ru-uk`).
+pub fn find_tinyasr_model(name: &str) -> Option<&'static TinyAsrModelInfo> {
+    let basename = Path::new(name.trim())
+        .file_name()
+        .and_then(|part| part.to_str())
+        .unwrap_or(name.trim());
+    TINYASR_MODELS
+        .iter()
+        .find(|m| m.name == basename || m.name.strip_suffix(".tzf") == Some(basename))
+}
+
+/// Whether `name` names a known TinyASR pack (`.tzf` filename or bare pack name).
+pub fn is_tinyasr_model(name: &str) -> bool {
+    find_tinyasr_model(name).is_some()
+}
+
+/// Whether `name` names the companion TinyLID model (`tinylid.bin` or `tinylid`).
+pub fn is_tinylid_model(name: &str) -> bool {
+    matches!(name.trim(), "tinylid.bin" | "tinylid")
+}
+
+/// TinyASR pack names shown in `setup --model` error hints.
+pub fn tinyasr_setup_model_names() -> Vec<&'static str> {
+    TINYASR_MODELS.iter().map(|m| m.name).collect()
+}
+
+/// License label and URL for any catalogued TinyASR pack.
+pub fn tinyasr_license(name: &str) -> Option<(&'static str, String)> {
+    let pack = find_tinyasr_model(name)?;
+    Some((
+        pack.license(),
+        "https://www.apache.org/licenses/LICENSE-2.0".to_string(),
+    ))
+}
+
 /// A curated GGUF of any engine, by file name.
 pub(crate) fn find_gguf_model(name: &str) -> Option<&'static GgufModelInfo> {
     COHERE_GGUF_MODELS
@@ -2555,6 +2934,9 @@ pub fn model_only_language(engine: TranscriptionEngine, model: &str) -> Option<&
             .chain(VOXTYPE_GGUF_METADATA.iter())
             .find(|entry| entry.name == model)
             .and_then(|entry| only_base_language(entry.languages)),
+        TranscriptionEngine::TinyAsr => {
+            find_tinyasr_model(model).and_then(|entry| only_base_language(entry.languages))
+        }
         TranscriptionEngine::OpenVino => {
             let checkpoint = OPENVINO_MODELS
                 .iter()
@@ -2615,6 +2997,7 @@ struct PickerAvailability {
     cohere_gguf: bool,
     parakeet_gguf: bool,
     gguf: bool,
+    tinyasr: bool,
     openvino: bool,
 }
 
@@ -2631,6 +3014,7 @@ impl PickerAvailability {
             cohere_gguf: true,
             parakeet_gguf: true,
             gguf: true,
+            tinyasr: true,
             openvino: cfg!(feature = "openvino-whisper"),
         }
     }
@@ -2665,12 +3049,13 @@ enum PickerSection {
     CohereGguf,
     ParakeetGguf,
     HandyGguf,
+    TinyAsr,
     OpenVino,
 }
 
 impl PickerSection {
     #[cfg(test)]
-    const ALL: [PickerSection; 12] = [
+    const ALL: [PickerSection; 13] = [
         PickerSection::Whisper,
         PickerSection::Parakeet,
         PickerSection::Moonshine,
@@ -2682,6 +3067,7 @@ impl PickerSection {
         PickerSection::CohereGguf,
         PickerSection::ParakeetGguf,
         PickerSection::HandyGguf,
+        PickerSection::TinyAsr,
         PickerSection::OpenVino,
     ];
 
@@ -2712,6 +3098,9 @@ impl PickerSection {
             PickerSection::HandyGguf => {
                 "--- Handy GGUF families (offline transcribe.cpp) ---".into()
             }
+            PickerSection::TinyAsr => {
+                "--- TinyASR (Telegram INT4 Zipformer, ~35-48 MB, 75+ languages) ---".into()
+            }
             PickerSection::OpenVino => {
                 "--- OpenVINO Whisper (Intel NPU/CPU/GPU via OpenVINO) ---".into()
             }
@@ -2732,6 +3121,7 @@ impl PickerSection {
             PickerSection::CohereGguf => Some("cohere-gguf"),
             PickerSection::ParakeetGguf => Some("parakeet-gguf"),
             PickerSection::HandyGguf => Some("gguf"),
+            PickerSection::TinyAsr => None,
             PickerSection::OpenVino => Some("openvino-whisper"),
         }
     }
@@ -2749,6 +3139,7 @@ impl PickerSection {
             PickerSection::CohereGguf => a.cohere_gguf,
             PickerSection::ParakeetGguf => a.parakeet_gguf,
             PickerSection::HandyGguf => a.gguf,
+            PickerSection::TinyAsr => a.tinyasr,
             PickerSection::OpenVino => a.openvino,
         }
     }
@@ -2841,6 +3232,7 @@ pub async fn interactive_select() -> anyhow::Result<()> {
     let is_omnilingual_engine = matches!(config.engine, TranscriptionEngine::Omnilingual);
     let is_cohere_engine = matches!(config.engine, TranscriptionEngine::Cohere);
     let is_gguf_engine = matches!(config.engine, TranscriptionEngine::Gguf);
+    let is_tinyasr_engine = matches!(config.engine, TranscriptionEngine::TinyAsr);
     let is_openvino_engine = matches!(config.engine, TranscriptionEngine::OpenVino);
     let current_whisper_model = &config.whisper.model;
     let current_parakeet_model = config.parakeet.as_ref().map(|p| p.model.as_str());
@@ -2851,6 +3243,7 @@ pub async fn interactive_select() -> anyhow::Result<()> {
     let current_omnilingual_model = config.omnilingual.as_ref().map(|o| o.model.as_str());
     let current_cohere_model = config.cohere.as_ref().map(|c| c.model.as_str());
     let current_gguf_model = config.gguf.as_ref().map(|g| g.model.as_str());
+    let current_tinyasr_model = config.tinyasr.as_ref().map(|t| t.model.as_str());
     let current_openvino_model = config.openvino.as_ref().map(|o| o.model.as_str());
     let availability = PickerAvailability::compiled();
     let host = super::install_hint::Host::system();
@@ -2867,6 +3260,7 @@ pub async fn interactive_select() -> anyhow::Result<()> {
     let cohere_gguf_available = availability.cohere_gguf;
     let parakeet_gguf_available = availability.parakeet_gguf;
     let gguf_available = availability.gguf;
+    let tinyasr_available = availability.tinyasr;
     let openvino_available = availability.openvino;
     let whisper_count = MODELS.len();
     let parakeet_count = PARAKEET_MODELS.len();
@@ -2879,6 +3273,7 @@ pub async fn interactive_select() -> anyhow::Result<()> {
     let cohere_gguf_count = COHERE_GGUF_MODELS.len();
     let parakeet_gguf_count = PARAKEET_GGUF_MODELS.len();
     let gguf_count = HANDY_GGUF_MODELS.len() + VOXTYPE_GGUF_MODELS.len();
+    let tinyasr_count = TINYASR_MODELS.len();
     let openvino_count = OPENVINO_MODELS.len();
 
     let available_count = |available: bool, count: usize| if available { count } else { 0 };
@@ -2893,6 +3288,7 @@ pub async fn interactive_select() -> anyhow::Result<()> {
         + available_count(cohere_gguf_available, cohere_gguf_count)
         + available_count(parakeet_gguf_available, parakeet_gguf_count)
         + available_count(gguf_available, gguf_count)
+        + available_count(tinyasr_available, tinyasr_count)
         + available_count(openvino_available, openvino_count);
 
     // --- Whisper Section ---
@@ -3198,8 +3594,17 @@ pub async fn interactive_select() -> anyhow::Result<()> {
         is_gguf_engine.then_some(current_gguf_model).flatten(),
     );
 
+    // --- TinyASR Section ---
+    let tinyasr_offset = gguf_offset + available_count(gguf_available, gguf_count);
+    intro(PickerSection::TinyAsr);
+    print_tinyasr_section(
+        tinyasr_available,
+        tinyasr_offset,
+        is_tinyasr_engine.then_some(current_tinyasr_model).flatten(),
+    );
+
     // --- OpenVINO Section ---
-    let openvino_offset = gguf_offset + available_count(gguf_available, gguf_count);
+    let openvino_offset = tinyasr_offset + available_count(tinyasr_available, tinyasr_count);
     intro(PickerSection::OpenVino);
 
     if openvino_available {
@@ -3294,6 +3699,9 @@ pub async fn interactive_select() -> anyhow::Result<()> {
         } else {
             handle_gguf_selection(VOXTYPE_GGUF_MODELS, idx - HANDY_GGUF_MODELS.len()).await
         }
+    } else if tinyasr_available && selection <= tinyasr_offset + tinyasr_count {
+        let idx = selection - tinyasr_offset;
+        handle_tinyasr_selection(idx).await
     } else if openvino_available && selection <= openvino_offset + openvino_count {
         let idx = selection - openvino_offset;
         handle_openvino_selection(idx, &config).await
@@ -3586,6 +3994,10 @@ pub(crate) enum ContentCheck {
     Ggml,
     /// GGUF container used by transcribe.cpp models.
     Gguf,
+    /// Telegram TinyASR `.tzf` container (`TZF1`..=`TZF7`).
+    Tzf,
+    /// Telegram TinyLID `tinylid.bin` container (`TLID`).
+    Tlid,
 }
 
 /// Check a model file without hashing it.
@@ -3616,30 +4028,52 @@ pub(crate) fn validate_download(
     std::fs::File::open(path)
         .and_then(|mut f| f.read_exact(&mut magic))
         .map_err(|e| anyhow::anyhow!("could not read the download: {}", e))?;
-    let expected_magic = if check == ContentCheck::Gguf {
-        *b"GGUF"
-    } else {
-        GGML_MAGIC
-    };
-    if magic != expected_magic {
-        let format = if check == ContentCheck::Gguf {
-            "not a GGUF model"
-        } else {
-            "not a ggml model"
-        };
-        anyhow::bail!(
-            "{}: expected magic {:02x?}, got {:02x?}. \
-             The server likely returned an error page instead of the model.",
-            format,
-            expected_magic,
-            magic
-        );
-    }
-    if check == ContentCheck::Ggml && len < 48 {
-        anyhow::bail!(
-            "incomplete ggml model header: got {} bytes, expected at least 48",
-            len
-        );
+    match check {
+        ContentCheck::Tzf => {
+            if !voxasr::tinyasr::is_tzf_bytes(&magic) {
+                anyhow::bail!(
+                    "not a TinyASR .tzf model: expected TZF1..TZF7 magic, got {:02x?}. \
+                     The server likely returned an error page instead of the model.",
+                    magic
+                );
+            }
+        }
+        ContentCheck::Tlid => {
+            if !voxasr::tinyasr::is_tlid_bytes(&magic) {
+                anyhow::bail!(
+                    "not a TinyLID model: expected TLID magic, got {:02x?}. \
+                     The server likely returned an error page instead of the model.",
+                    magic
+                );
+            }
+        }
+        ContentCheck::Gguf | ContentCheck::Ggml => {
+            let expected_magic = if check == ContentCheck::Gguf {
+                *b"GGUF"
+            } else {
+                GGML_MAGIC
+            };
+            if magic != expected_magic {
+                let format = if check == ContentCheck::Gguf {
+                    "not a GGUF model"
+                } else {
+                    "not a ggml model"
+                };
+                anyhow::bail!(
+                    "{}: expected magic {:02x?}, got {:02x?}. \
+                     The server likely returned an error page instead of the model.",
+                    format,
+                    expected_magic,
+                    magic
+                );
+            }
+            if check == ContentCheck::Ggml && len < 48 {
+                anyhow::bail!(
+                    "incomplete ggml model header: got {} bytes, expected at least 48",
+                    len
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -3796,6 +4230,7 @@ pub fn ensure_ecapa_model() -> Option<std::path::PathBuf> {
 enum SetModelRoute {
     Whisper,
     Parakeet,
+    TinyAsr,
     /// A known model of an engine `--set` has no config writer for yet.
     UnsupportedEngine(&'static str),
 }
@@ -3819,6 +4254,8 @@ fn set_model_route(model_name: &str) -> SetModelRoute {
         SetModelRoute::UnsupportedEngine("moonshine")
     } else if is_sensevoice_model(model_name) {
         SetModelRoute::UnsupportedEngine("sensevoice")
+    } else if is_tinyasr_model(model_name) && !matches!(model_name, "en" | "zh") {
+        SetModelRoute::TinyAsr
     } else {
         SetModelRoute::Whisper
     }
@@ -3842,6 +4279,19 @@ pub async fn set_model(model_name: &str, restart: bool) -> anyhow::Result<()> {
             // Writes engine = "parakeet" and [parakeet].model, and prints
             // its own success line naming both.
             update_config_parakeet(model_name)?;
+        }
+        SetModelRoute::TinyAsr => {
+            let pack = find_tinyasr_model(model_name).expect("classified as TinyAsr");
+            let model_path = models_dir.join(pack.name);
+            if validate_tinyasr_model(&model_path, pack).is_err() {
+                print_failure(&format!("Model '{}' is not installed", pack.name));
+                println!(
+                    "\n  Run 'voxtype setup --download --model {}' to download it first.",
+                    pack.name
+                );
+                anyhow::bail!("Model not installed: {}", pack.name);
+            }
+            update_config_tinyasr(pack.name)?;
         }
         SetModelRoute::UnsupportedEngine(engine) => {
             print_failure(&format!(
@@ -3947,6 +4397,7 @@ fn model_description(engine: &str, name: &str) -> &'static str {
             .iter()
             .find(|model| model.name == name || model.dir_name == name)
             .map(|model| model.description),
+        "tinyasr" => find_tinyasr_model(name).map(|model| model.description),
         "openvino" => OPENVINO_MODELS
             .iter()
             .find(|model| model.name == name || model.dir_name == name)
@@ -3990,6 +4441,8 @@ fn installed_model_entries_in(models_dir: &Path) -> Vec<InstalledModelEntry> {
                     let name = model_dir_name(engine, model);
                     let path = if engine == "gguf" {
                         crate::model_selection::model_path_in(models_dir, model)
+                    } else if engine == "tinyasr" {
+                        crate::model_catalog::tinyasr_model_path_in(models_dir, model)
                     } else if engine == "whisper" {
                         models_dir.join(get_model_filename(model))
                     } else {
@@ -4021,6 +4474,7 @@ fn engine_display_name(engine: &str) -> &str {
         "omnilingual" => "Omnilingual",
         "cohere" => "Cohere Transcribe",
         "gguf" => "GGUF",
+        "tinyasr" => "TinyASR",
         "openvino" => "OpenVINO Whisper",
         _ => engine,
     }
@@ -4566,6 +5020,219 @@ async fn handle_gguf_selection(models: &[GgufModelInfo], selection: usize) -> an
     }
     download_gguf_model(model.name)?;
     update_config_gguf(model)?;
+    restart_daemon_if_running().await;
+    Ok(())
+}
+
+// =============================================================================
+// TinyASR Model Validation, Verification & Download
+// =============================================================================
+
+/// Cheap TinyASR `.tzf` presence check for catalog listings (exact byte size + TZF magic).
+pub(crate) fn validate_tinyasr_model(path: &Path, model: &TinyAsrModelInfo) -> anyhow::Result<()> {
+    validate_download(path, Some(model.size), ContentCheck::Tzf)
+}
+
+/// Full SHA-256 verification of a catalogued TinyASR `.tzf` pack.
+pub(crate) fn verify_tinyasr_model(path: &Path, model: &TinyAsrModelInfo) -> anyhow::Result<()> {
+    validate_tinyasr_model(path, model)?;
+    let observed = sha256_file(path)?;
+    if observed != model.sha256 {
+        anyhow::bail!(
+            "sha256 mismatch for {}: expected {}, got {}",
+            model.name,
+            model.sha256,
+            observed
+        );
+    }
+    Ok(())
+}
+
+/// Cheap TinyLID presence check (`tinylid.bin` exact byte size + TLID magic).
+pub(crate) fn validate_tinylid_model(path: &Path) -> anyhow::Result<()> {
+    validate_download(path, Some(TINYLID_MODEL.size), ContentCheck::Tlid)
+}
+
+/// Full SHA-256 verification of `tinylid.bin`.
+pub(crate) fn verify_tinylid_model(path: &Path) -> anyhow::Result<()> {
+    validate_tinylid_model(path)?;
+    let observed = sha256_file(path)?;
+    if observed != TINYLID_MODEL.sha256 {
+        anyhow::bail!(
+            "sha256 mismatch for {}: expected {}, got {}",
+            TINYLID_MODEL.name,
+            TINYLID_MODEL.sha256,
+            observed
+        );
+    }
+    Ok(())
+}
+
+/// Download `tinylid.bin` into `models_dir` if missing or failing SHA-256 verification.
+pub(crate) fn ensure_tinylid_model_in(models_dir: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(models_dir)?;
+    let dest = models_dir.join(TINYLID_MODEL.name);
+    if verify_tinylid_model(&dest).is_ok() {
+        return Ok(());
+    }
+    let url = TINYLID_MODEL.url();
+    if !progress::is_json() {
+        println!(
+            "Downloading {} ({:.1} MB) for automatic language detection...",
+            TINYLID_MODEL.name,
+            TINYLID_MODEL.size as f64 / 1_000_000.0
+        );
+    }
+    let part = download_to_part(
+        &url,
+        &dest,
+        TINYLID_MODEL.name,
+        TINYLID_MODEL.name,
+        Some(TINYLID_MODEL.size),
+    )?;
+    if let Err(e) = verify_tinylid_model(&part) {
+        let _ = std::fs::remove_file(&part);
+        anyhow::bail!("Downloaded TinyLID model failed verification: {e}");
+    }
+    promote_part(&part, &dest)?;
+    if !progress::is_json() {
+        print_success(&format!(
+            "Language detector '{}' downloaded to {:?}",
+            TINYLID_MODEL.name, dest
+        ));
+    }
+    Ok(())
+}
+
+/// Download `tinylid.bin` into the user's models directory.
+pub fn download_tinylid_model() -> anyhow::Result<()> {
+    ensure_tinylid_model_in(&Config::models_dir())
+}
+
+/// Download one pinned, SHA-256-verified TinyASR `.tzf` pack from `models.voxtype.io`.
+/// For any multi-language pack, also ensures `tinylid.bin` is downloaded into
+/// `models_dir()` so `language = "auto"` and multi-language lists work immediately.
+pub fn download_tinyasr_model(name: &str) -> anyhow::Result<()> {
+    let model =
+        find_tinyasr_model(name).ok_or_else(|| anyhow::anyhow!("Unknown TinyASR model: {name}"))?;
+    let models_dir = Config::models_dir();
+    std::fs::create_dir_all(&models_dir)?;
+    let dest = models_dir.join(model.name);
+    let url = model.url();
+    if !progress::is_json() {
+        println!(
+            "\nDownloading {} ({:.1} MB)...",
+            model.name,
+            model.size as f64 / 1_000_000.0
+        );
+    }
+    let part = download_to_part(&url, &dest, model.name, model.name, Some(model.size))?;
+    if let Err(e) = verify_tinyasr_model(&part, model) {
+        let _ = std::fs::remove_file(&part);
+        anyhow::bail!("Downloaded TinyASR pack failed verification: {e}");
+    }
+    promote_part(&part, &dest)?;
+    if !progress::is_json() {
+        print_success(&format!("Model '{}' downloaded to {:?}", model.name, dest));
+    }
+    if model.is_multilingual() {
+        ensure_tinylid_model_in(&models_dir)?;
+    }
+    Ok(())
+}
+
+fn update_config_tinyasr(model_name: &str) -> anyhow::Result<()> {
+    set_engine_model_config("tinyasr", model_name)?;
+    print_success(&format!(
+        "Config updated: engine = \"tinyasr\", model = \"{model_name}\""
+    ));
+    Ok(())
+}
+
+fn print_tinyasr_section(available: bool, offset: usize, current: Option<&str>) {
+    if !available {
+        return;
+    }
+    let models_dir = Config::models_dir();
+    let current_canonical = current.and_then(|c| find_tinyasr_model(c).map(|m| m.name));
+    for (i, model) in TINYASR_MODELS.iter().enumerate() {
+        let path = models_dir.join(model.name);
+        let installed = validate_tinyasr_model(&path, model).is_ok();
+        let is_current = current == Some(model.name) || current_canonical == Some(model.name);
+        let star = if is_current { "*" } else { " " };
+        let status = if installed {
+            "\x1b[32m[installed]\x1b[0m"
+        } else {
+            ""
+        };
+        println!(
+            " {}[{:>2}] {:<26} ({:>4.1} MB) {} {}",
+            star,
+            offset + i + 1,
+            model.name,
+            model.size as f64 / 1_000_000.0,
+            model.description,
+            status
+        );
+    }
+}
+
+async fn handle_tinyasr_selection(selection: usize) -> anyhow::Result<()> {
+    let Some(model) = selection
+        .checked_sub(1)
+        .and_then(|index| TINYASR_MODELS.get(index))
+    else {
+        println!("\nCancelled.");
+        return Ok(());
+    };
+    let models_dir = Config::models_dir();
+    let path = models_dir.join(model.name);
+    if verify_tinyasr_model(&path, model).is_ok() {
+        println!("\nModel '{}' is already installed.\n", model.name);
+        println!("  [1] Set as default model (update config)");
+        println!("  [2] Re-download");
+        println!("  [0] Cancel\n");
+        print!("Select option [1]: ");
+        io::stdout().flush()?;
+        let mut choice = String::new();
+        io::stdin().read_line(&mut choice)?;
+        match choice.trim() {
+            "" | "1" => {
+                if model.is_multilingual() {
+                    ensure_tinylid_model_in(&models_dir)?;
+                }
+                update_config_tinyasr(model.name)?;
+                restart_daemon_if_running().await;
+                return Ok(());
+            }
+            "2" => {}
+            _ => return Ok(()),
+        }
+    }
+    println!();
+    print_info(&format!(
+        "{} is {:.1} MB ({}, runs locally on CPU).",
+        model.name,
+        model.size as f64 / 1_000_000.0,
+        model.license()
+    ));
+    if model.is_multilingual() {
+        print_info(&format!(
+            "Also downloads {} ({:.1} MB) if needed for automatic language detection.",
+            TINYLID_MODEL.name,
+            TINYLID_MODEL.size as f64 / 1_000_000.0
+        ));
+    }
+    print!("Continue? [Y/n]: ");
+    io::stdout().flush()?;
+    let mut confirm = String::new();
+    io::stdin().read_line(&mut confirm)?;
+    if matches!(confirm.trim().to_ascii_lowercase().as_str(), "n" | "no") {
+        println!("Cancelled.");
+        return Ok(());
+    }
+    download_tinyasr_model(model.name)?;
+    update_config_tinyasr(model.name)?;
     restart_daemon_if_running().await;
     Ok(())
 }
@@ -7513,6 +8180,7 @@ on_demand_loading = false
         cohere_gguf: true,
         parakeet_gguf: true,
         gguf: true,
+        tinyasr: true,
         openvino: false,
     };
 
@@ -7601,6 +8269,9 @@ on_demand_loading = false
 
 
 --- Handy GGUF families (offline transcribe.cpp) ---
+
+
+--- TinyASR (Telegram INT4 Zipformer, ~35-48 MB, 75+ languages) ---
 
 
 --- OpenVINO Whisper (Intel NPU/CPU/GPU via OpenVINO) ---
@@ -7718,5 +8389,87 @@ on_demand_loading = false
             .expect("GGUF catalog entry should be listed");
         assert_eq!(gguf_entry.description, gguf.description);
         assert!(gguf_entry.size_mb > 0.0);
+    }
+
+    #[test]
+    fn tinyasr_catalog_has_37_pinned_r2_packs_and_tinylid() {
+        assert_eq!(TINYASR_MODELS.len(), 37);
+        let mut names = std::collections::HashSet::new();
+        for pack in TINYASR_MODELS {
+            assert!(pack.name.ends_with(".tzf"), "{}", pack.name);
+            assert!(names.insert(pack.name), "duplicate pack {}", pack.name);
+            assert!(pack.size > 30_000_000, "{} size {}", pack.name, pack.size);
+            assert_eq!(pack.sha256.len(), 64, "{}", pack.name);
+            assert!(
+                pack.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{}",
+                pack.name
+            );
+            assert!(!pack.languages.is_empty(), "{}", pack.name);
+            assert!(!pack.description.is_empty(), "{}", pack.name);
+            assert_eq!(
+                pack.url(),
+                format!("https://models.voxtype.io/tinyasr/{}", pack.name)
+            );
+            assert_eq!(pack.license(), "Apache-2.0");
+            // Both filename and bare stem resolve to the pack.
+            let stem = pack.name.strip_suffix(".tzf").unwrap();
+            assert!(std::ptr::eq(find_tinyasr_model(pack.name).unwrap(), pack));
+            assert!(std::ptr::eq(find_tinyasr_model(stem).unwrap(), pack));
+        }
+
+        // Verify TinyLID companion metadata.
+        assert_eq!(TINYLID_MODEL.name, "tinylid.bin");
+        assert_eq!(TINYLID_MODEL.size, 4_443_098);
+        assert_eq!(TINYLID_MODEL.sha256.len(), 64);
+        assert_eq!(
+            TINYLID_MODEL.url(),
+            "https://models.voxtype.io/tinyasr/tinylid.bin"
+        );
+        assert!(is_tinylid_model("tinylid.bin"));
+        assert!(is_tinylid_model("tinylid"));
+
+        // Verify multilingual vs single-language pack detection.
+        assert!(find_tinyasr_model("en-ru-uk.tzf")
+            .unwrap()
+            .is_multilingual());
+        assert!(!find_tinyasr_model("el.tzf").unwrap().is_multilingual());
+        assert_eq!(
+            model_only_language(TranscriptionEngine::TinyAsr, "el.tzf"),
+            Some("el")
+        );
+        assert_eq!(
+            model_only_language(TranscriptionEngine::TinyAsr, "zh.tzf"),
+            Some("zh")
+        );
+        assert_eq!(
+            model_only_language(TranscriptionEngine::TinyAsr, "en-ru-uk.tzf"),
+            None
+        );
+
+        // Validate TZF and TLID magic/size checks.
+        let tmp = tempfile::tempdir().unwrap();
+        let pack = find_tinyasr_model("en-ru-uk.tzf").unwrap();
+        let tzf_path = tmp.path().join(pack.name);
+        let file = std::fs::File::create(&tzf_path).unwrap();
+        (&file).write_all(b"TZF7").unwrap();
+        file.set_len(pack.size).unwrap();
+        assert!(validate_tinyasr_model(&tzf_path, pack).is_ok());
+        assert!(verify_tinyasr_model(&tzf_path, pack)
+            .unwrap_err()
+            .to_string()
+            .contains("sha256"));
+        file.set_len(pack.size - 1).unwrap();
+        assert!(validate_tinyasr_model(&tzf_path, pack).is_err());
+
+        let lid_path = tmp.path().join(TINYLID_MODEL.name);
+        let lid_file = std::fs::File::create(&lid_path).unwrap();
+        (&lid_file).write_all(b"TLID").unwrap();
+        lid_file.set_len(TINYLID_MODEL.size).unwrap();
+        assert!(validate_tinylid_model(&lid_path).is_ok());
+        assert!(verify_tinylid_model(&lid_path)
+            .unwrap_err()
+            .to_string()
+            .contains("sha256"));
     }
 }

@@ -337,6 +337,7 @@ pub fn model_format(engine: &str, model: &str) -> &'static str {
         "parakeet" | "cohere" | "moonshine" | "sensevoice" | "paraformer" | "dolphin"
         | "omnilingual" => "onnx",
         "whisper" => "ggml",
+        "tinyasr" => "tzf",
         "openvino" => "openvino",
         _ => "remote",
     }

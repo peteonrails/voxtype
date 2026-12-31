@@ -686,6 +686,7 @@ fn copy_section(to: &mut Config, from: &Config, engine: crate::config::Transcrip
         E::Omnilingual => to.omnilingual = from.omnilingual.clone(),
         E::Cohere => to.cohere = from.cohere.clone(),
         E::Gguf => to.gguf = from.gguf.clone(),
+        E::TinyAsr => to.tinyasr = from.tinyasr.clone(),
         E::OpenVino => to.openvino = from.openvino.clone(),
         E::Soniox => to.soniox = from.soniox.clone(),
         E::Deepgram => to.deepgram = from.deepgram.clone(),

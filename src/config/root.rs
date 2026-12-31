@@ -3,8 +3,8 @@ use super::{
     ElevenLabsConfig, EngineLanguage, EngineSection, GgufConfig, HotkeyConfig, MeetingConfig,
     MoonshineConfig, OmnilingualConfig, OpenVinoConfig, OutputConfig, ParaformerConfig,
     ParakeetConfig, Profile, SenseVoiceConfig, SonioxConfig, StatusConfig, StreamingConfig,
-    StreamingRecoveryConfig, TextConfig, TranscriptionEngine, VadConfig, VocabularyConfig,
-    VoxtypeCloudConfig, WhisperConfig, XaiConfig,
+    StreamingRecoveryConfig, TextConfig, TinyAsrConfig, TranscriptionEngine, VadConfig,
+    VocabularyConfig, VoxtypeCloudConfig, WhisperConfig, XaiConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -76,6 +76,10 @@ pub struct Config {
     /// Shared native GGUF configuration (optional, only used for engine = "gguf").
     #[serde(default)]
     pub gguf: Option<GgufConfig>,
+
+    /// Telegram TinyASR configuration (optional, only used when engine = "tinyasr").
+    #[serde(default)]
+    pub tinyasr: Option<TinyAsrConfig>,
 
     /// OpenVINO Whisper configuration (optional, only used when engine = "openvino")
     #[serde(default)]
@@ -269,6 +273,7 @@ impl Default for Config {
             omnilingual: None,
             cohere: None,
             gguf: None,
+            tinyasr: None,
             openvino: None,
             soniox: None,
             xai: None,
@@ -448,6 +453,10 @@ impl Config {
                 }
                 TranscriptionEngine::Cohere => {
                     cfg.cohere.get_or_insert_with(Default::default).language = language.to_string()
+                }
+                TranscriptionEngine::TinyAsr => {
+                    cfg.tinyasr.get_or_insert_with(Default::default).language =
+                        super::LanguageConfig::from_comma_separated(language)
                 }
                 _ => {}
             }
@@ -725,6 +734,7 @@ impl Config {
             TranscriptionEngine::Omnilingual => dyn_ref(&self.omnilingual),
             TranscriptionEngine::Cohere => dyn_ref(&self.cohere),
             TranscriptionEngine::Gguf => dyn_ref(&self.gguf),
+            TranscriptionEngine::TinyAsr => dyn_ref(&self.tinyasr),
             TranscriptionEngine::OpenVino => dyn_ref(&self.openvino),
             TranscriptionEngine::Soniox => dyn_ref(&self.soniox),
             // A missing [deepgram] table runs on the defaults.
@@ -788,6 +798,7 @@ impl Config {
             TranscriptionEngine::Omnilingual => update(&mut self.omnilingual, change),
             TranscriptionEngine::Cohere => update(&mut self.cohere, change),
             TranscriptionEngine::Gguf => update(&mut self.gguf, change),
+            TranscriptionEngine::TinyAsr => update(&mut self.tinyasr, change),
             TranscriptionEngine::OpenVino => update(&mut self.openvino, change),
             TranscriptionEngine::Soniox => update(&mut self.soniox, change),
             TranscriptionEngine::Deepgram => update(&mut self.deepgram, change),
@@ -1690,7 +1701,7 @@ mod tests {
         language.and_then(|l| l.split(['-', '_']).next()) == Some("en")
     }
 
-    const ENGINES: [TranscriptionEngine; 12] = [
+    const ENGINES: [TranscriptionEngine; 13] = [
         TranscriptionEngine::Whisper,
         TranscriptionEngine::Parakeet,
         TranscriptionEngine::Moonshine,
@@ -1700,6 +1711,7 @@ mod tests {
         TranscriptionEngine::Omnilingual,
         TranscriptionEngine::Cohere,
         TranscriptionEngine::Gguf,
+        TranscriptionEngine::TinyAsr,
         TranscriptionEngine::OpenVino,
         TranscriptionEngine::Soniox,
         TranscriptionEngine::Deepgram,
@@ -1723,6 +1735,10 @@ mod tests {
                 config.cohere.as_mut().unwrap().language = language.into()
             }
             TranscriptionEngine::Gguf => config.gguf.as_mut().unwrap().language = language.into(),
+            TranscriptionEngine::TinyAsr => {
+                config.tinyasr.as_mut().unwrap().language =
+                    crate::config::LanguageConfig::Single(language.into())
+            }
             TranscriptionEngine::SenseVoice => {
                 config.sensevoice.as_mut().unwrap().language = language.into()
             }
@@ -1771,6 +1787,10 @@ mod tests {
             },
             TranscriptionEngine::Cohere => config.cohere.as_ref().map(|c| c.language.as_str())?,
             TranscriptionEngine::Gguf => config.gguf.as_ref().map(|g| g.language.as_str())?,
+            TranscriptionEngine::TinyAsr => match &config.tinyasr.as_ref()?.language {
+                crate::config::LanguageConfig::Single(code) => code.as_str(),
+                crate::config::LanguageConfig::Multiple(_) => return None,
+            },
             TranscriptionEngine::SenseVoice => {
                 config.sensevoice.as_ref().map(|s| s.language.as_str())?
             }
@@ -1791,6 +1811,7 @@ mod tests {
             TranscriptionEngine::Whisper => &["auto", "", "en", "en-US", "fr", "pt", "de"],
             TranscriptionEngine::Cohere => &["en", "fr", "de"],
             TranscriptionEngine::Gguf => &["auto", "en", "en-US", "ja", "ru"],
+            TranscriptionEngine::TinyAsr => &["auto", "en", "ru", "sr-Latn"],
             TranscriptionEngine::SenseVoice => &["auto", "en", "zh", "yue"],
             TranscriptionEngine::OpenVino => &["auto", "en", "fr", "pt"],
             TranscriptionEngine::Deepgram => &["auto", "multi", "en", "en-US", "fr"],
@@ -1874,6 +1895,7 @@ mod tests {
         match config.engine {
             TranscriptionEngine::Whisper
             | TranscriptionEngine::Gguf
+            | TranscriptionEngine::TinyAsr
             | TranscriptionEngine::SenseVoice
             | TranscriptionEngine::OpenVino
             | TranscriptionEngine::Deepgram => with_engine_language(config, "auto"),
@@ -2421,6 +2443,7 @@ mod tests {
                 TranscriptionEngine::Whisper
                 | TranscriptionEngine::Cohere
                 | TranscriptionEngine::Gguf
+                | TranscriptionEngine::TinyAsr
                 | TranscriptionEngine::SenseVoice
                 | TranscriptionEngine::OpenVino
                 | TranscriptionEngine::Deepgram => {

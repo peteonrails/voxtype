@@ -1128,6 +1128,77 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
     )
     .for_engine("gguf")
     .gated("gguf"),
+    // tinyasr
+    spec(
+        "tinyasr.model",
+        "tinyasr",
+        "model",
+        KeyType::DynamicEnum { source: "models" },
+        "Engine",
+        "Model",
+        "TinyASR language pack filename (e.g. en-ru-uk.tzf), pack name (en-ru-uk), or path to a .tzf file.",
+    )
+    .for_engine("tinyasr"),
+    spec(
+        "tinyasr.language",
+        "tinyasr",
+        "language",
+        open(WHISPER_LANG_CHOICES),
+        "Engine",
+        "Language",
+        "Language code (e.g. en, sr-Latn), auto to detect with tinylid.bin, or a comma-separated candidate list.",
+    )
+    .for_engine("tinyasr"),
+    spec(
+        "tinyasr.initial_prompt",
+        "tinyasr",
+        "initial_prompt",
+        KeyType::String,
+        "Engine",
+        "Initial prompt",
+        "Optional context biasing text (rare words, proper nouns, domain jargon).",
+    )
+    .for_engine("tinyasr"),
+    spec(
+        "tinyasr.beam_size",
+        "tinyasr",
+        "beam_size",
+        KeyType::Int { min: 1, max: 32 },
+        "Engine",
+        "Beam size",
+        "Beam width for full-context decoding (1 = greedy, default 4).",
+    )
+    .for_engine("tinyasr"),
+    spec(
+        "tinyasr.streaming",
+        "tinyasr",
+        "streaming",
+        KeyType::Bool,
+        "Engine",
+        "Type while speaking",
+        "Enable native live streaming transcription via TinyAsrModel::start_stream.",
+    )
+    .for_engine("tinyasr"),
+    spec(
+        "tinyasr.threads",
+        "tinyasr",
+        "threads",
+        KeyType::Int { min: 1, max: 256 },
+        "Engine",
+        "Threads",
+        "CPU inference threads. Unset falls back to [inference] threads, then auto.",
+    )
+    .for_engine("tinyasr"),
+    spec(
+        "tinyasr.on_demand_loading",
+        "tinyasr",
+        "on_demand_loading",
+        KeyType::Bool,
+        "Engine",
+        "Load model on demand",
+        "Load the model when recording starts and unload when finished.",
+    )
+    .for_engine("tinyasr"),
     // openvino
     spec(
         "openvino.model",
@@ -4677,6 +4748,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
     let om = || cfg.omnilingual.clone().unwrap_or_default();
     let co = || cfg.cohere.clone().unwrap_or_default();
     let gg = || cfg.gguf.clone().unwrap_or_default();
+    let ta = || cfg.tinyasr.clone().unwrap_or_default();
     let ov = || cfg.openvino.clone().unwrap_or_default();
     let so = || cfg.soniox.clone().unwrap_or_default();
     let dg = || cfg.deepgram.clone().unwrap_or_default();
@@ -4832,6 +4904,17 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         },
         "gguf.on_demand_loading" => json!(gg().on_demand_loading),
         "gguf.streaming" => json!(gg().streaming),
+
+        "tinyasr.model" => json!(ta().model),
+        "tinyasr.language" => language_json(&ta().language),
+        "tinyasr.initial_prompt" => opt_str(ta().initial_prompt.as_ref()),
+        "tinyasr.beam_size" => json!(ta().beam_size),
+        "tinyasr.streaming" => json!(ta().streaming),
+        "tinyasr.threads" => match ta().threads {
+            Some(n) => json!(n),
+            None => Json::Null,
+        },
+        "tinyasr.on_demand_loading" => json!(ta().on_demand_loading),
 
         "openvino.model" => json!(ov().model),
         "openvino.device" => json!(ov().device),
@@ -6174,7 +6257,7 @@ mod tests {
         for name in config_set::ENGINE_NAMES {
             if matches!(
                 *name,
-                "whisper" | "deepgram" | "xai" | "assemblyai" | "elevenlabs"
+                "whisper" | "tinyasr" | "deepgram" | "xai" | "assemblyai" | "elevenlabs"
             ) {
                 continue; // unconditional engines have no Cargo feature entry
             }
@@ -6197,6 +6280,7 @@ mod tests {
             if matches!(
                 engine,
                 "whisper"
+                    | "tinyasr"
                     | "soniox"
                     | "deepgram"
                     | "xai"
@@ -6574,6 +6658,7 @@ mod tests {
             "omnilingual",
             "cohere",
             "gguf",
+            "tinyasr",
             "openvino",
             "soniox",
             "deepgram",

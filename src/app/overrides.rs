@@ -423,6 +423,8 @@ fn apply_whisper_overrides(
     if let Some(threads) = cli.threads {
         if config.engine == config::TranscriptionEngine::Gguf {
             config.gguf.get_or_insert_with(Default::default).threads = Some(threads);
+        } else if config.engine == config::TranscriptionEngine::TinyAsr {
+            config.tinyasr.get_or_insert_with(Default::default).threads = Some(threads);
         } else {
             config.whisper.threads = Some(threads);
         }
@@ -443,6 +445,11 @@ fn apply_whisper_overrides(
         if config.engine == config::TranscriptionEngine::Gguf {
             config
                 .gguf
+                .get_or_insert_with(Default::default)
+                .on_demand_loading = true;
+        } else if config.engine == config::TranscriptionEngine::TinyAsr {
+            config
+                .tinyasr
                 .get_or_insert_with(Default::default)
                 .on_demand_loading = true;
         } else {

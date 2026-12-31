@@ -118,6 +118,7 @@ pub const ENGINE_NAMES: &[&str] = &[
     "omnilingual",
     "cohere",
     "gguf",
+    "tinyasr",
     "openvino",
     "deepgram",
     "xai",
@@ -2731,5 +2732,57 @@ type_delay_ms = 5
         let collapsed = reload(&path2);
         assert_eq!(collapsed.hotkey.key, "INSERT");
         assert!(collapsed.hotkey.additional_keys.is_empty());
+    }
+
+    #[test]
+    fn tinyasr_engine_keys_and_select_model_round_trip() {
+        let (_dir, path) = temp_config("[hotkey]\nkey = \"HOME\"\n");
+        set_engine(path.clone(), "tinyasr").unwrap();
+        let cfg = reload(&path);
+        assert_eq!(cfg.engine, TranscriptionEngine::TinyAsr);
+        assert_eq!(cfg.model_name(), "en-ru-uk.tzf");
+
+        set_key(path.clone(), "tinyasr.language", "sr-Latn,hr").unwrap();
+        set_key(path.clone(), "tinyasr.beam_size", "2").unwrap();
+        set_key(path.clone(), "tinyasr.streaming", "true").unwrap();
+        set_key(path.clone(), "tinyasr.initial_prompt", "Voxtype, PipeWire").unwrap();
+        assert!(set_key(path.clone(), "tinyasr.beam_size", "0").is_err());
+
+        let updated = reload(&path);
+        let ta = updated.tinyasr.as_ref().unwrap();
+        assert_eq!(
+            ta.language,
+            crate::config::LanguageConfig::Multiple(vec!["sr-Latn".into(), "hr".into()])
+        );
+        assert_eq!(ta.beam_size, 2);
+        assert!(ta.streaming);
+        assert_eq!(ta.initial_prompt.as_deref(), Some("Voxtype, PipeWire"));
+
+        // select_model_in validates on-disk `.tzf` magic & size.
+        let models = tempfile::tempdir().unwrap();
+        assert!(select_model_in(
+            path.clone(),
+            "tinyasr",
+            "fr-de.tzf",
+            None,
+            models.path(),
+            false
+        )
+        .is_err());
+
+        let pack = crate::setup::model::find_tinyasr_model("fr-de.tzf").unwrap();
+        let f = fs::File::create(models.path().join(pack.name)).unwrap();
+        (&f).write_all(b"TZF7").unwrap();
+        f.set_len(pack.size).unwrap();
+        select_model_in(
+            path.clone(),
+            "tinyasr",
+            "fr-de.tzf",
+            None,
+            models.path(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(reload(&path).model_name(), "fr-de.tzf");
     }
 }

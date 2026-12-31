@@ -412,6 +412,54 @@ or `VOXTYPE_GGUF_ON_DEMAND_LOADING=false`.
 
 ---
 
+## [tinyasr]
+
+The `tinyasr` engine runs Telegram's compact INT4 Zipformer language packs
+(~35–48 MiB per pack, 75+ languages, Apache-2.0) in-process in pure Rust via
+`voxasr::tinyasr`. It supports both full-context offline recognition and
+native live streaming on CPU with minimal memory overhead.
+
+```toml
+engine = "tinyasr"
+
+[tinyasr]
+model = "en-ru-uk.tzf"        # Pack filename, bare stem ("en-ru-uk"), or path to a .tzf file
+language = "auto"             # "auto", a single code ("en", "sr-Latn"), or a list (["en", "ru"])
+initial_prompt = ""           # Optional context biasing terms (names, jargon)
+beam_size = 4                 # Beam width (>= 1; 1 = greedy)
+streaming = false             # Enable native live streaming via TinyAsrModel::start_stream
+# threads = 4                 # CPU threads (falls back to [inference] threads, then auto)
+on_demand_loading = false     # Load per recording (true) or keep resident (false)
+```
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `model` | String | `"en-ru-uk.tzf"` | Language pack filename (`en-ru-uk.tzf`), bare stem (`en-ru-uk`), or path to a `.tzf` file. List all 37 packs with `voxtype info models --engine tinyasr`. |
+| `language` | String or Array | `"auto"` | `"auto"` detects among the pack's languages using `tinylid.bin`; a single code (`"en"`, `"sr-Latn"`, `"zh-CN"`) forces that language (case-insensitive `-`/`_` normalization); a list (`["en", "ru"]` or `"en,ru"`) restricts detection to those candidates. Single-language packs skip `tinylid.bin`. |
+| `initial_prompt` | String | unset | Context biasing text merged with active profile/global vocabulary to bias beam search toward rare words and proper nouns. |
+| `beam_size` | Integer | `4` | Beam width for decoding (`>= 1`; `1` selects greedy decoding). |
+| `streaming` | Bool | `false` | Enable native live streaming (`TinyAsrModel::start_stream`) with incremental partial updates and full-context finalization. |
+| `threads` | Integer | unset | CPU worker threads. Falls back to `[inference] threads`, then automatic (up to 4 cores). |
+| `on_demand_loading` | Bool | `false` | Load the `.tzf` pack on demand for each recording instead of keeping it resident. |
+
+Downloading any multi-language pack with `voxtype setup --download --model <pack>`
+or `voxtype setup model` automatically downloads the companion `tinylid.bin`
+(~4.4 MiB, SHA-256 verified) into the models directory so `language = "auto"`
+and candidate lists work out of the box. If `tinylid.bin` is absent for a
+multi-language pack under `"auto"`, Voxtype logs a warning and falls back to
+the pack's primary language. When `ggml-silero-vad.bin` is present in the
+models directory, TinyASR shares it via `voxasr::silero_vad` and otherwise
+degrades cleanly to its built-in RMS VAD.
+
+Every setting is also configurable via environment variables:
+`VOXTYPE_TINYASR_MODEL`, `VOXTYPE_TINYASR_LANGUAGE`,
+`VOXTYPE_TINYASR_INITIAL_PROMPT`, `VOXTYPE_TINYASR_BEAM_SIZE`,
+`VOXTYPE_TINYASR_STREAMING`, `VOXTYPE_TINYASR_THREADS`, and
+`VOXTYPE_TINYASR_ON_DEMAND_LOADING`. General `--engine tinyasr`, `--model`,
+and `--language` / `VOXTYPE_LANGUAGE` also apply.
+
+---
+
 ## [inference]
 
 Device, thread and GPU memory settings applied across Voxtype's native

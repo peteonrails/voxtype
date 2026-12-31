@@ -164,6 +164,16 @@ model = "parakeet-ultra-Q4_K_M.gguf"
 # Live streaming: false (batch), true (auto), "native", or "window" (uses [streaming])
 # streaming = false
 
+# [tinyasr]
+# Telegram TinyASR (~35-48 MB INT4 Zipformer, 75+ languages, pure Rust CPU)
+# Only used when engine = "tinyasr". Download packs with: voxtype setup --download --model en-ru-uk.tzf
+# model = "en-ru-uk.tzf"
+# language = "auto"             # "auto" (uses tinylid.bin), "en", "sr-Latn", or ["en", "ru"]
+# initial_prompt = ""           # Optional context biasing terms
+# beam_size = 4                 # Beam width (>= 1; 1 = greedy)
+# streaming = false             # Native live streaming
+# on_demand_loading = false
+
 [whisper]
 # Transcription backend: "local" or "remote"
 # - local: Use whisper.cpp locally (default)

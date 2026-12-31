@@ -156,6 +156,7 @@ pub struct Cli {
         Whisper: tiny, base, small, medium, large-v3, large-v3-turbo (and .en variants).\n\
         Parakeet: parakeet-ultra-Q8_0.gguf, parakeet-tdt-0.6b-v3-Q8_0.gguf.\n\
         Cohere: cohere-transcribe-03-2026-Q4_K_M.gguf (set cohere.transcript_mode = clean|verbatim).\n\
+        TinyASR: en-ru-uk.tzf, en-es-it-pt.tzf, fr-de.tzf, ... (37 compact .tzf packs).\n\
         Other engines take the .gguf filenames from `voxtype info models`.\n\
         With `record start`, applies to that one recording on any engine."
     )]
@@ -190,7 +191,7 @@ pub struct Cli {
         value_name = "ENGINE",
         help_heading = "Transcription",
         long_help = "Engine of the local setup, overriding [dictation] local_engine. Active\n\
-        2.0 local engines: whisper, parakeet, cohere, gguf. Retired 1.x ONNX engines\n\
+        2.0 local engines: whisper, parakeet, cohere, gguf, tinyasr. Retired 1.x ONNX engines\n\
         (moonshine, sensevoice, paraformer, dolphin, omnilingual) are kept for config\n\
         migration via `voxtype setup migrate`. Its settings stay in its own table."
     )]
@@ -376,6 +377,7 @@ pub struct Cli {
         \n  whisper     whisper.language: a code, auto, or a set such as en,fr,de\n  \
         cohere      cohere.language: auto (2.0 models) or ar de el en es fr it ja ko nl pl pt vi zh\n  \
         gguf        gguf.language (--gguf-language is more specific and wins)\n  \
+        tinyasr     tinyasr.language: auto, a pack language code (e.g. en, sr-Latn), or a list (en,ru)\n  \
         sensevoice  sensevoice.language: auto, zh, en, ja, ko or yue\n  \
         openvino    openvino.language: a code or auto\n  \
         soniox      soniox.language_hints: a code or a set; auto clears the hints\n\

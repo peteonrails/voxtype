@@ -261,10 +261,19 @@ impl ModelStatus {
             o.insert("languages".into(), serde_json::json!(metadata.languages));
             o.insert("architecture".into(), serde_json::json!(metadata.arch));
         }
+        if let Some(pack) = voxtype::setup::model::find_tinyasr_model(self.name)
+            .filter(|_| self.engine == "tinyasr")
+        {
+            o.insert("languages".into(), serde_json::json!(pack.languages));
+            o.insert("architecture".into(), serde_json::json!("zipformer_int4"));
+            o.insert("size".into(), serde_json::json!(pack.size));
+        }
         if let Some(decoder) = voxtype::setup::model::gguf_decoder(self.name) {
             o.insert("decoder".into(), serde_json::json!(decoder.id()));
         }
-        if let Some((license, url)) = voxtype::setup::model::gguf_license(self.name) {
+        if let Some((license, url)) = voxtype::setup::model::gguf_license(self.name)
+            .or_else(|| voxtype::setup::model::tinyasr_license(self.name))
+        {
             o.insert("license".into(), serde_json::json!(license));
             o.insert("license_url".into(), serde_json::json!(url));
         }

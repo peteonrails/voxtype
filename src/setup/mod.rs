@@ -980,6 +980,8 @@ pub(crate) enum ModelKind {
     CohereGguf,
     ParakeetGguf,
     Gguf,
+    TinyAsr,
+    TinyLid,
     OpenVino,
 }
 
@@ -1020,6 +1022,10 @@ pub(crate) fn classify_model_override(name: &str) -> anyhow::Result<ModelKind> {
         })
     } else if model::is_openvino_model(name) {
         Ok(ModelKind::OpenVino)
+    } else if model::is_tinylid_model(name) {
+        Ok(ModelKind::TinyLid)
+    } else if model::is_tinyasr_model(name) {
+        Ok(ModelKind::TinyAsr)
     } else if let Some(pending) = model::find_pending_gguf_model(name) {
         anyhow::bail!(
             "GGUF model '{}' is pinned but pending publication{}; it is not downloadable or selectable yet.",
@@ -1034,7 +1040,7 @@ pub(crate) fn classify_model_override(name: &str) -> anyhow::Result<ModelKind> {
         anyhow::bail!(
             "Unknown model '{}'.\n  Whisper: {}\n  Parakeet: {}\n  SenseVoice: {}\n  \
              Moonshine: {}\n  Paraformer: {}\n  Dolphin: {}\n  Omnilingual: {}\n  \
-             Cohere: {}\n  OpenVINO: {}",
+             Cohere: {}\n  TinyASR: {}\n  OpenVINO: {}",
             name,
             model::valid_model_names().join(", "),
             model::parakeet_setup_model_names().join(", "),
@@ -1044,6 +1050,7 @@ pub(crate) fn classify_model_override(name: &str) -> anyhow::Result<ModelKind> {
             model::dolphin_setup_model_names().join(", "),
             model::omnilingual_setup_model_names().join(", "),
             model::cohere_setup_model_names().join(", "),
+            model::tinyasr_setup_model_names().join(", "),
             model::valid_openvino_model_names().join(", "),
         )
     }
@@ -1331,21 +1338,26 @@ pub async fn run_setup(
     // summary doesn't report success over it.
     let mut left_damaged = false;
 
-    // Which engine `--model` (or a configured non-Whisper catalog GGUF model
-    // when `--model` is omitted) named, rejecting unknown `--model` overrides.
-    let configured_gguf_model = if model_override.is_none()
+    // Which engine `--model` (or a configured non-Whisper catalog GGUF/TinyASR
+    // model when `--model` is omitted) named, rejecting unknown `--model` overrides.
+    let configured_catalog_model = if model_override.is_none()
         && matches!(
             config.engine,
             crate::config::TranscriptionEngine::Parakeet
                 | crate::config::TranscriptionEngine::Cohere
                 | crate::config::TranscriptionEngine::Gguf
+                | crate::config::TranscriptionEngine::TinyAsr
         ) {
         let configured = config.model_name();
-        model::find_gguf_model(configured).map(|_| configured)
+        if config.engine == crate::config::TranscriptionEngine::TinyAsr {
+            model::find_tinyasr_model(configured).map(|m| m.name)
+        } else {
+            model::find_gguf_model(configured).map(|_| configured)
+        }
     } else {
         None
     };
-    let effective_model = model_override.or(configured_gguf_model);
+    let effective_model = model_override.or(configured_catalog_model);
     let kind = match effective_model {
         Some(name) => Some(classify_model_override(name)?),
         None => None,
@@ -1353,6 +1365,8 @@ pub async fn run_setup(
     let is_parakeet = kind == Some(ModelKind::Parakeet);
     let is_sensevoice = kind == Some(ModelKind::SenseVoice);
     let is_openvino = kind == Some(ModelKind::OpenVino);
+    let is_tinyasr = kind == Some(ModelKind::TinyAsr);
+    let is_tinylid = kind == Some(ModelKind::TinyLid);
     let is_gguf = matches!(
         kind,
         Some(ModelKind::CohereGguf | ModelKind::ParakeetGguf | ModelKind::Gguf)
@@ -1458,6 +1472,89 @@ pub async fn run_setup(
                 print_success(&format!(
                     "Config updated: engine = \"{}\", model = \"{}\"",
                     model.engine, model.name
+                ));
+            }
+        }
+    } else if is_tinylid {
+        let lid_path = models_dir.join(model::TINYLID_MODEL.name);
+        let verification = model::verify_tinylid_model(&lid_path);
+        match &verification {
+            Ok(()) => {
+                if !quiet {
+                    print_success(&format!(
+                        "Model ready: {} ({:.1} MB)",
+                        model::TINYLID_MODEL.name,
+                        model::TINYLID_MODEL.size as f64 / 1e6
+                    ));
+                }
+            }
+            Err(_) if download => model::download_tinylid_model()?,
+            Err(e) if lid_path.exists() => {
+                left_damaged = true;
+                if !quiet {
+                    print_failure(&format!(
+                        "Model '{}' failed verification: {}",
+                        model::TINYLID_MODEL.name,
+                        e
+                    ));
+                    println!(
+                        "       Run: voxtype setup --download --model {}",
+                        model::TINYLID_MODEL.name
+                    );
+                }
+            }
+            Err(_) => {
+                if !quiet {
+                    print_info(&format!(
+                        "Model '{}' not downloaded yet",
+                        model::TINYLID_MODEL.name
+                    ));
+                    println!(
+                        "       Run: voxtype setup --download --model {}",
+                        model::TINYLID_MODEL.name
+                    );
+                }
+            }
+        }
+    } else if is_tinyasr {
+        let name = effective_model.unwrap();
+        let pack = model::find_tinyasr_model(name).unwrap();
+        let path = models_dir.join(pack.name);
+        let verification = model::verify_tinyasr_model(&path, pack);
+        match &verification {
+            Ok(()) => {
+                if !quiet {
+                    print_success(&format!(
+                        "Model ready: {} ({:.1} MB)",
+                        pack.name,
+                        pack.size as f64 / 1e6
+                    ));
+                }
+                if download && pack.is_multilingual() {
+                    model::ensure_tinylid_model_in(&models_dir)?;
+                }
+            }
+            Err(_) if download => model::download_tinyasr_model(pack.name)?,
+            Err(e) if path.exists() => {
+                left_damaged = true;
+                if !quiet {
+                    print_failure(&format!("Model '{}' failed verification: {}", pack.name, e));
+                    println!("       Run: voxtype setup --download --model {}", pack.name);
+                }
+            }
+            Err(_) => {
+                if !quiet {
+                    print_info(&format!("Model '{}' not downloaded yet", pack.name));
+                    println!("       Run: voxtype setup --download --model {}", pack.name);
+                }
+            }
+        }
+        if activate && (verification.is_ok() || download) {
+            model::set_engine_model_config("tinyasr", pack.name)?;
+            if !quiet {
+                print_success(&format!(
+                    "Config updated: engine = \"tinyasr\", model = \"{}\"",
+                    pack.name
                 ));
             }
         }
@@ -2208,6 +2305,7 @@ mod tests {
                     "cohere" => ModelKind::Cohere,
                     "openvino" => ModelKind::OpenVino,
                     "gguf" => ModelKind::Gguf,
+                    "tinyasr" => ModelKind::TinyAsr,
                     other => panic!(
                         "'{}' advertises a download argument but run_setup has no branch for it",
                         other

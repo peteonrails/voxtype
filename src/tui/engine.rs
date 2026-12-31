@@ -132,6 +132,16 @@ pub struct AllFields {
     pub gg_streaming: bool,
     pub gg_section_existed: bool,
 
+    // Telegram TinyASR
+    pub ta_model: String,
+    pub ta_language: String,
+    pub ta_initial_prompt: Option<String>,
+    pub ta_beam_size: i64,
+    pub ta_streaming: bool,
+    pub ta_threads: Option<i64>,
+    pub ta_on_demand_loading: bool,
+    pub ta_section_existed: bool,
+
     // Deepgram (cloud STT)
     pub dg_model: String,
     pub dg_language: String,
@@ -240,6 +250,15 @@ pub enum FieldId {
     GgOnDemandLoading,
     GgStreaming,
 
+    // Telegram TinyASR
+    TaModel,
+    TaLanguage,
+    TaPrompt,
+    TaBeamSize,
+    TaStreaming,
+    TaThreads,
+    TaOnDemandLoading,
+
     // Deepgram
     DgModel,
     DgLanguage,
@@ -341,7 +360,10 @@ const GGUF_BACKEND_CHOICES: &[&str] = &[
 ];
 
 fn is_local_engine(engine: &str) -> bool {
-    matches!(engine, "whisper" | "parakeet" | "cohere" | "gguf")
+    matches!(
+        engine,
+        "whisper" | "parakeet" | "cohere" | "gguf" | "tinyasr"
+    )
 }
 
 fn is_cloud_engine(engine: &str) -> bool {
@@ -357,6 +379,7 @@ fn current_local_model<'a>(engine: &str, f: &'a AllFields) -> Option<&'a str> {
         "parakeet" => Some(f.pk_model.as_str()),
         "cohere" => Some(f.co_model.as_str()),
         "gguf" => Some(f.gg_model.as_str()),
+        "tinyasr" => Some(f.ta_model.as_str()),
         _ => None,
     }
 }
@@ -485,6 +508,16 @@ fn rows_for_engine_with_mode(engine: &str, whisper_mode: &str) -> Vec<FieldId> {
             FieldId::GgThreads,
             FieldId::GgOnDemandLoading,
             FieldId::GgStreaming,
+        ]),
+        "tinyasr" => rows.extend_from_slice(&[
+            FieldId::ModelFamily,
+            FieldId::TaModel,
+            FieldId::TaLanguage,
+            FieldId::TaPrompt,
+            FieldId::TaBeamSize,
+            FieldId::TaStreaming,
+            FieldId::TaThreads,
+            FieldId::TaOnDemandLoading,
         ]),
         "deepgram" => rows.extend_from_slice(&[
             FieldId::DgModel,
@@ -639,6 +672,27 @@ impl EngineState {
             gg_on_demand_loading: ed.get_bool("gguf", "on_demand_loading").unwrap_or(false),
             gg_streaming: ed.get_bool("gguf", "streaming").unwrap_or(false),
             gg_section_existed: ed.get_string("gguf", "model").is_some(),
+
+            // Telegram TinyASR
+            ta_model: ed
+                .get_string("tinyasr", "model")
+                .unwrap_or_else(|| default_model("tinyasr").to_string()),
+            ta_language: ed
+                .get_string("tinyasr", "language")
+                .or_else(|| {
+                    ed.get_string_list("tinyasr", "language")
+                        .map(|list| list.join(","))
+                })
+                .unwrap_or_else(|| "auto".to_string()),
+            ta_initial_prompt: ed.get_string("tinyasr", "initial_prompt"),
+            ta_beam_size: ed
+                .get_int("tinyasr", "beam_size")
+                .unwrap_or(crate::config::DEFAULT_TINYASR_BEAM_SIZE as i64)
+                .max(1),
+            ta_streaming: ed.get_bool("tinyasr", "streaming").unwrap_or(false),
+            ta_threads: ed.get_int("tinyasr", "threads"),
+            ta_on_demand_loading: ed.get_bool("tinyasr", "on_demand_loading").unwrap_or(false),
+            ta_section_existed: ed.raw_table("tinyasr").is_some(),
 
             // Deepgram
             dg_model: ed.get_string("deepgram", "model").unwrap_or(dg.model),
@@ -977,6 +1031,23 @@ impl EngineState {
             ed.set_bool("gguf", "streaming", f.gg_streaming);
         }
 
+        // Telegram TinyASR
+        if self.engine == "tinyasr" || f.ta_section_existed {
+            ed.set_string("tinyasr", "model", &f.ta_model);
+            ed.set_string("tinyasr", "language", f.ta_language.trim());
+            match f.ta_initial_prompt.as_deref() {
+                Some(p) if !p.trim().is_empty() => ed.set_string("tinyasr", "initial_prompt", p),
+                _ => ed.unset("tinyasr", "initial_prompt"),
+            }
+            ed.set_int("tinyasr", "beam_size", f.ta_beam_size.max(1));
+            ed.set_bool("tinyasr", "streaming", f.ta_streaming);
+            match f.ta_threads {
+                Some(n) => ed.set_int("tinyasr", "threads", n),
+                None => ed.unset("tinyasr", "threads"),
+            }
+            ed.set_bool("tinyasr", "on_demand_loading", f.ta_on_demand_loading);
+        }
+
         // Deepgram. Never rewrite api_key_file: the TUI reports where the
         // key comes from but does not edit it.
         if self.engine == "deepgram" || f.dg_section_existed {
@@ -1059,6 +1130,8 @@ impl EngineState {
                     self.fields.co_section_existed = true;
                 } else if self.engine == "gguf" {
                     self.fields.gg_section_existed = true;
+                } else if self.engine == "tinyasr" {
+                    self.fields.ta_section_existed = true;
                 }
                 let active_model = active_model_for_engine(&self.engine, &self.fields);
                 let download_needed = active_model
@@ -1165,6 +1238,9 @@ impl EngineState {
                 | FieldId::GgModel
                 | FieldId::GgArchitecture
                 | FieldId::GgLanguage
+                | FieldId::TaModel
+                | FieldId::TaLanguage
+                | FieldId::TaPrompt
                 | FieldId::DgModel
                 | FieldId::DgEndpoint
                 | FieldId::XaiEndpoint
@@ -1191,6 +1267,9 @@ impl EngineState {
             FieldId::GgModel => self.fields.gg_model.clone(),
             FieldId::GgArchitecture => self.fields.gg_architecture.clone(),
             FieldId::GgLanguage => self.fields.gg_language.clone(),
+            FieldId::TaModel => self.fields.ta_model.clone(),
+            FieldId::TaLanguage => self.fields.ta_language.clone(),
+            FieldId::TaPrompt => self.fields.ta_initial_prompt.clone().unwrap_or_default(),
             FieldId::DgModel => self.fields.dg_model.clone(),
             FieldId::DgEndpoint => self.fields.dg_endpoint.clone(),
             FieldId::XaiEndpoint => self.fields.xai_endpoint.clone(),
@@ -1233,6 +1312,17 @@ impl EngineState {
             }
             FieldId::GgArchitecture => self.fields.gg_architecture = buffer,
             FieldId::GgLanguage => self.fields.gg_language = buffer,
+            FieldId::TaModel => {
+                if let Some(value) = opt {
+                    self.fields.ta_model = value.trim().to_string();
+                }
+            }
+            FieldId::TaLanguage => {
+                self.fields.ta_language = opt
+                    .map(|v| v.trim().to_string())
+                    .unwrap_or_else(|| "auto".to_string());
+            }
+            FieldId::TaPrompt => self.fields.ta_initial_prompt = opt,
             FieldId::DgModel => {
                 if let Some(value) = opt {
                     self.fields.dg_model = value;
@@ -1296,6 +1386,13 @@ impl EngineState {
                         self.fields.gg_language =
                             metadata.languages.first().copied().unwrap_or("auto").into();
                     }
+                }
+            }
+            "tinyasr" => {
+                let model_changed = self.fields.ta_model != model_name;
+                self.fields.ta_model = model_name.to_string();
+                if model_changed {
+                    self.fields.ta_language = "auto".to_string();
                 }
             }
             _ => {}
@@ -1375,6 +1472,7 @@ impl EngineState {
             | FieldId::PkModel
             | FieldId::CoModel
             | FieldId::GgModel
+            | FieldId::TaModel
             | FieldId::RetiredModel => {
                 self.cycle_unified_local_model(delta);
             }
@@ -1433,6 +1531,17 @@ impl EngineState {
             FieldId::GgThreads => f.gg_threads = cycle_threads(f.gg_threads, delta),
             FieldId::GgOnDemandLoading => f.gg_on_demand_loading = !f.gg_on_demand_loading,
             FieldId::GgStreaming => f.gg_streaming = !f.gg_streaming,
+
+            FieldId::TaLanguage | FieldId::TaPrompt => {
+                self.start_edit_if_text_field();
+                return;
+            }
+            FieldId::TaBeamSize => {
+                f.ta_beam_size = (f.ta_beam_size + delta as i64).clamp(1, 32);
+            }
+            FieldId::TaStreaming => f.ta_streaming = !f.ta_streaming,
+            FieldId::TaThreads => f.ta_threads = cycle_threads(f.ta_threads, delta),
+            FieldId::TaOnDemandLoading => f.ta_on_demand_loading = !f.ta_on_demand_loading,
 
             FieldId::DgModel | FieldId::DgEndpoint => {
                 self.start_edit_if_text_field();
@@ -1519,6 +1628,7 @@ fn active_model_for_engine(engine: &str, f: &AllFields) -> Option<String> {
         "parakeet" => Some(f.pk_model.clone()),
         "cohere" => Some(f.co_model.clone()),
         "gguf" => Some(f.gg_model.clone()),
+        "tinyasr" => Some(f.ta_model.clone()),
         _ => None,
     }
 }
@@ -1762,6 +1872,13 @@ fn field_key(fid: FieldId) -> Option<&'static str> {
         FieldId::GgThreads => "gguf.threads",
         FieldId::GgOnDemandLoading => "gguf.on_demand_loading",
         FieldId::GgStreaming => "gguf.streaming",
+        FieldId::TaModel => "tinyasr.model",
+        FieldId::TaLanguage => "tinyasr.language",
+        FieldId::TaPrompt => "tinyasr.initial_prompt",
+        FieldId::TaBeamSize => "tinyasr.beam_size",
+        FieldId::TaStreaming => "tinyasr.streaming",
+        FieldId::TaThreads => "tinyasr.threads",
+        FieldId::TaOnDemandLoading => "tinyasr.on_demand_loading",
         FieldId::DgModel => "deepgram.model",
         FieldId::DgLanguage => "deepgram.language",
         FieldId::DgSmartFormat => "deepgram.smart_format",
@@ -1892,6 +2009,36 @@ fn field_value(state: &EngineState, fid: FieldId) -> String {
         FieldId::GgOnDemandLoading => yesno(f.gg_on_demand_loading),
         FieldId::GgStreaming => yesno(f.gg_streaming),
 
+        FieldId::TaModel => match state.editing.as_ref() {
+            Some(e) if e.field == FieldId::TaModel => e.input.caret_string(),
+            _ => f.ta_model.clone(),
+        },
+        FieldId::TaLanguage => match state.editing.as_ref() {
+            Some(e) if e.field == FieldId::TaLanguage => e.input.caret_string(),
+            _ => language_name(&f.ta_language),
+        },
+        FieldId::TaPrompt => match state.editing.as_ref() {
+            Some(e) if e.field == FieldId::TaPrompt => e.input.caret_string(),
+            _ => f
+                .ta_initial_prompt
+                .as_deref()
+                .map(|s| {
+                    if s.len() > 30 {
+                        format!("{}…", &s[..30])
+                    } else {
+                        s.to_string()
+                    }
+                })
+                .unwrap_or_else(|| common::NOT_SET.to_string()),
+        },
+        FieldId::TaBeamSize => f.ta_beam_size.to_string(),
+        FieldId::TaStreaming => yesno(f.ta_streaming),
+        FieldId::TaThreads => f
+            .ta_threads
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "Automatic".to_string()),
+        FieldId::TaOnDemandLoading => yesno(f.ta_on_demand_loading),
+
         FieldId::DgModel => match state.editing.as_ref() {
             Some(e) if e.field == FieldId::DgModel => e.input.caret_string(),
             _ => f.dg_model.clone(),
@@ -1978,6 +2125,7 @@ pub fn engine_summary(engine: &str) -> &'static str {
         }
         "cohere" => "Cohere Transcribe is very accurate in 14 languages (GGUF, supports clean/verbatim).",
         "gguf" => "GGUF runs Parakeet, Cohere, Moonshine, SenseVoice, Qwen3-ASR and other .gguf models on CPU or Vulkan GPU.",
+        "tinyasr" => "Telegram TinyASR runs compact (~35-48 MB) INT4 Zipformer packs covering 75+ languages on CPU with native streaming.",
         "deepgram" => "Deepgram transcribes in the cloud, with streaming and batch modes.",
         "xai" => "xAI Grok transcribes the finished recording in the cloud.",
         "assemblyai" => "AssemblyAI transcribes and optionally cleans up dictation in the cloud.",
@@ -2170,6 +2318,7 @@ fn model_field_for_engine(engine: &str) -> Option<FieldId> {
         "parakeet" => FieldId::PkModel,
         "cohere" => FieldId::CoModel,
         "gguf" => FieldId::GgModel,
+        "tinyasr" => FieldId::TaModel,
         _ => return None,
     })
 }
@@ -2179,6 +2328,7 @@ fn initial_rec_lang_idx(engine: &str, f: &AllFields) -> usize {
         "whisper" => f.w_language.as_str(),
         "cohere" => f.co_language.as_str(),
         "gguf" => f.gg_language.as_str(),
+        "tinyasr" => f.ta_language.as_str(),
         "deepgram" => f.dg_language.as_str(),
         "xai" => f.xai_language.as_str(),
         "elevenlabs" => f.el_language.as_str(),
@@ -2224,6 +2374,15 @@ impl EngineState {
             streaming: self.fields.gg_streaming,
             ..Default::default()
         });
+        cfg.tinyasr = Some(crate::config::TinyAsrConfig {
+            model: self.fields.ta_model.clone(),
+            language: crate::config::LanguageConfig::from_comma_separated(&self.fields.ta_language),
+            initial_prompt: self.fields.ta_initial_prompt.clone(),
+            beam_size: self.fields.ta_beam_size.max(1) as usize,
+            streaming: self.fields.ta_streaming,
+            threads: self.fields.ta_threads.map(|t| t as usize),
+            on_demand_loading: self.fields.ta_on_demand_loading,
+        });
         cfg
     }
 
@@ -2261,6 +2420,12 @@ impl EngineState {
                             self.fields.gg_model = gg.model.clone();
                             self.fields.gg_architecture = gg.architecture.clone();
                             self.fields.gg_language = gg.language.clone();
+                        }
+                    }
+                    TranscriptionEngine::TinyAsr => {
+                        if let Some(ta) = &next.tinyasr {
+                            self.fields.ta_model = ta.model.clone();
+                            self.fields.ta_language = ta.language.as_vec().join(",");
                         }
                     }
                     _ => {}
@@ -2387,6 +2552,29 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
             }
         }
 
+        FieldId::TaModel => model_guidance(state, &f.ta_model, false),
+        FieldId::TaLanguage => vec![
+            text(
+                "Language code (e.g. en, sr-Latn), auto to detect via tinylid.bin, \
+                 or a comma-separated list (en,ru).",
+            ),
+            dim("Enter types it."),
+        ],
+        FieldId::TaPrompt => vec![
+            text(
+                "Optional context biasing words (rare terms, names, jargon) \
+                 combined with your active vocabulary.",
+            ),
+            dim("Enter types it."),
+        ],
+        FieldId::TaBeamSize => vec![text(
+            "Beam width for full-context decoding (1 = greedy, default 4).",
+        )],
+        FieldId::TaStreaming => vec![text(
+            "Native live streaming via TinyAsrModel::start_stream: emits live \
+             updates as you speak and refines them when you stop.",
+        )],
+
         FieldId::WMode => vec![
             text(
                 "Local runs Whisper on this computer. Remote sends audio to an \
@@ -2404,7 +2592,11 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
             dim("Models ending in .en only do English."),
         ],
         FieldId::WTranslate => vec![text("Writes English whatever language you speak.")],
-        FieldId::WThreads | FieldId::CoThreads | FieldId::PkThreads | FieldId::GgThreads => {
+        FieldId::WThreads
+        | FieldId::CoThreads
+        | FieldId::PkThreads
+        | FieldId::GgThreads
+        | FieldId::TaThreads => {
             vec![text(
                 "How many CPU threads transcription uses. Automatic picks your core \
                  count; lower it to leave room for other work.",
@@ -2424,7 +2616,8 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
         FieldId::WOnDemandLoading
         | FieldId::PkOnDemandLoading
         | FieldId::CoOnDemandLoading
-        | FieldId::GgOnDemandLoading => vec![text(
+        | FieldId::GgOnDemandLoading
+        | FieldId::TaOnDemandLoading => vec![text(
             "Loads the model when you start recording and frees the memory \
              after. Saves memory if you dictate now and then; the first words \
              take a moment longer.",
@@ -2785,6 +2978,7 @@ pub fn display_engine(engine: &str) -> &'static str {
         "omnilingual" => "Omnilingual",
         "cohere" => "Cohere",
         "gguf" => "GGUF",
+        "tinyasr" => "TinyASR",
         "openvino" => "OpenVINO",
         "deepgram" => "Deepgram",
         "xai" => "xAI",
