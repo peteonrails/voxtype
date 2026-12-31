@@ -1,3 +1,24 @@
+voxtype (2.1.0-1) unstable; urgency=medium
+
+  * Add native Telegram TinyASR engine (37 Apache-2.0 packs, 75+ languages,
+    offline and streaming, TinyLID auto-detection) and Moonshine Streaming
+    Small offline and live streaming via voxasr.
+  * Fix long-file transcription on Whisper (quiet-boundary chunking and
+    n-gram hallucination loop recovery) and Parakeet (60s quiet-boundary
+    windowing with timestamp-preserving overlap merges), and add per-model
+    Whisper overrides.
+  * Add Cohere and Parakeet TDT sliding-window streaming, shared [eager]
+    chunking, warm mic with rolling pre-roll, cancelled-take recovery,
+    idle local model unload, incremental Silero VAD, cancellable/skippable
+    post-processing, multiple hotkeys, --format json and --result-json CLI
+    output, Hyprland original-window paste guard, opt-in wl-ime-type driver,
+    software-rendered voxtype-osd-native, Quickshell meetings delete/rename,
+    and nFPM CI packaging.
+  * Include all post-2.0.0 Linux, macOS, and Qwen3-ASR fixes and default
+    new installs to parakeet-ultra-Q4_K_M.gguf.
+
+ -- Peter Jackson <pete@peteonrails.com>  Thu, 31 Dec 2026 12:20:00 -0500
+
 voxtype (2.0.0-1) unstable; urgency=medium
 
   * Unified single-binary 2.0 release backed by voxasr (native GGUF engines,
