@@ -569,6 +569,7 @@ mod tests {
 
     #[test]
     fn should_recommend_portal_only_on_gnome_kde_wayland_without_typers_or_portal() {
+        #[cfg_attr(not(feature = "portal"), allow(unused_mut))]
         let mut cfg = crate::config::Config::default();
         assert!(should_recommend_portal(
             DisplayServer::Wayland,

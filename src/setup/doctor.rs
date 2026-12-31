@@ -1911,6 +1911,7 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
     }
 
     if config.output.mode != OutputMode::File {
+        #[cfg_attr(any(not(feature = "portal"), target_os = "macos"), allow(unused_mut))]
         let mut status = match scope {
             Scope::Full => super::detect_output_chain().await,
             Scope::Startup => super::detect_output_chain_quick(),
