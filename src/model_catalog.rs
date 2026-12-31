@@ -759,10 +759,24 @@ fn language_override_config_for(
     }
     let mut with_language = recording.clone();
     with_language.set_engine_language(language)?;
-    let unchanged = matches!(
-        (serde_json::to_value(&recording), serde_json::to_value(&with_language)),
-        (Ok(a), Ok(b)) if a == b
-    );
+    let unchanged = if recording.engine == crate::config::TranscriptionEngine::Whisper {
+        let model = if recording.whisper.configured_mode() == crate::config::WhisperMode::Remote {
+            recording
+                .whisper
+                .remote_model
+                .as_deref()
+                .filter(|m| !m.is_empty())
+                .unwrap_or("whisper-1")
+        } else {
+            recording.whisper.model.as_str()
+        };
+        recording.whisper.effective_for_model(model).language == with_language.whisper.language
+    } else {
+        matches!(
+            (serde_json::to_value(&recording), serde_json::to_value(&with_language)),
+            (Ok(a), Ok(b)) if a == b
+        )
+    };
     Ok((!unchanged).then_some(with_language))
 }
 
@@ -1459,5 +1473,54 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn recording_language_override_wins_over_whisper_model_overrides() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let breeze_path = dir.path().join("ggml-breeze-asr-25-q8_0.bin");
+        std::fs::write(&breeze_path, b"stub").unwrap();
+        let breeze_str = breeze_path.to_string_lossy().into_owned();
+
+        let mut cfg = Config::default();
+        cfg.whisper.model = "large-v3-turbo".into();
+        cfg.whisper.language = crate::config::LanguageConfig::Single("en".into());
+        cfg.whisper.secondary_model = Some(breeze_str.clone());
+        cfg.whisper.overrides.insert(
+            "ggml-breeze-asr-25-q8_0.bin".into(),
+            crate::config::WhisperModelOverride {
+                language: Some(crate::config::LanguageConfig::Single("zh".into())),
+                initial_prompt: Some("以下是繁體中文的句子。".into()),
+                translate: Some(false),
+            },
+        );
+
+        // Requesting "zh" matches the model's override -> Ok(None) (reuses cached model).
+        assert!(language_override_config(&cfg, Some(&breeze_str), "zh")
+            .unwrap()
+            .is_none());
+
+        // Requesting "en" differs from override "zh" -> returns an explicit override
+        // config with language = "en" while keeping initial_prompt and translate.
+        let forced_en = language_override_config(&cfg, Some(&breeze_str), "en")
+            .unwrap()
+            .expect("explicit --language en must override per-model language zh");
+        let eff = forced_en.whisper.effective_for_model(&breeze_str);
+        assert_eq!(
+            eff.language,
+            crate::config::LanguageConfig::Single("en".into())
+        );
+        assert_eq!(
+            eff.initial_prompt.as_deref(),
+            Some("以下是繁體中文的句子。")
+        );
+        assert!(!eff.translate);
+
+        // override_text_is_english recognizes the secondary model's overridden "zh" language.
+        assert!(!override_text_is_english(
+            &cfg,
+            &breeze_str,
+            &OverrideRoute::WhisperManager
+        ));
     }
 }

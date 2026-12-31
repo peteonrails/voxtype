@@ -682,25 +682,26 @@ pub(crate) fn local_whisper(
     config: &WhisperConfig,
     inference: Option<&crate::config::InferenceConfig>,
 ) -> Result<Box<dyn Transcriber>, TranscribeError> {
+    let config = config.effective_for_model(&config.model);
     let defaults = crate::config::InferenceConfig::default();
     let inference = inference.unwrap_or(&defaults);
-    if let Some(why) = native::NativeWhisper::unsupported(config) {
+    if let Some(why) = native::NativeWhisper::unsupported(&config) {
         return Err(TranscribeError::ConfigError(format!(
             "Whisper model/setting is not supported by voxasr: {why}"
         )));
     }
     let runtime =
-        native::NativeWhisper::runtime(native::NativeWhisper::threads(config, inference))?;
+        native::NativeWhisper::runtime(native::NativeWhisper::threads(&config, inference))?;
     // Listing the devices for gpu_device (or VOXTYPE_VULKAN_DEVICE)
     // and loading share one Vulkan instance.
     let lists =
         config.gpu_device.is_some() || crate::setup::gpu::get_selected_gpu_vendor().is_some();
     let _hold = lists.then(|| runtime.hold_instance());
-    let choice = native::NativeWhisper::device(config, inference, &runtime)
+    let choice = native::NativeWhisper::device(&config, inference, &runtime)
         .map_err(TranscribeError::InitFailed)?;
     tracing::info!("Using the native voxasr engine for Whisper");
     Ok(Box::new(native::NativeWhisper::new(
-        config, inference, choice,
+        &config, inference, choice,
     )?))
 }
 
@@ -736,8 +737,9 @@ fn create_transcriber_with_inference(
                 tracing::info!(
                     "Using subprocess-isolated whisper transcription (gpu_isolation=true)"
                 );
+                let effective = config.effective_for_model(&config.model);
                 Ok(Box::new(subprocess::SubprocessTranscriber::new(
-                    config,
+                    &effective,
                     config_path,
                 )?))
             } else {
@@ -759,7 +761,8 @@ fn create_transcriber_with_inference(
         }
         WhisperMode::Cli => {
             tracing::info!("Using whisper-cli subprocess backend");
-            Ok(Box::new(cli::CliTranscriber::new(config)?))
+            let effective = config.effective_for_model(&config.model);
+            Ok(Box::new(cli::CliTranscriber::new(&effective)?))
         }
     }
 }

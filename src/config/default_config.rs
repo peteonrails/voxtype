@@ -235,6 +235,14 @@ translate = false
 # Seconds before unloading idle secondary models (0 = never auto-unload)
 # Default: 300 (5 minutes). Only applies when gpu_isolation = false.
 # cold_model_timeout_secs = 300
+#
+# Per-model overrides for language, initial_prompt, and translate.
+# Keys match the configured model string, filename/basename, or canonical ggml filename.
+# Unset fields inherit from [whisper]; CLI --language / record start --language still win.
+# [whisper.overrides."ggml-breeze-asr-25-q8_0.bin"]
+# language = "zh"
+# initial_prompt = "以下是繁體中文的句子。"
+# translate = false
 
 # --- Eager processing settings (deprecated; use [eager] below) ---
 #

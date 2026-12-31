@@ -1400,8 +1400,9 @@ impl NativeWhisper {
         inference: &InferenceConfig,
         choice: Choice,
     ) -> Result<Self, TranscribeError> {
-        let threads = Self::threads(config, inference);
-        let flow = WhisperFlow::try_new(config, threads)?;
+        let config = config.effective_for_model(&config.model);
+        let threads = Self::threads(&config, inference);
+        let flow = WhisperFlow::try_new(&config, threads)?;
         let path = super::whisper::resolve_model_path_in(&Config::models_dir(), &config.model)?;
         let path = path.to_string_lossy().into_owned();
         if config.flash_attention {

@@ -583,16 +583,6 @@ impl RemoteTranscriber {
                 )
             })?;
 
-        if let Some(p) = preset {
-            if config.translate && p.translation_model.is_none() {
-                return Err(TranscribeError::ConfigError(format!(
-                    "{} has no translation endpoint. Set translate = false, or pick a \
-                     provider that translates.",
-                    p.name
-                )));
-            }
-        }
-
         // Validate endpoint URL format
         if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
             return Err(TranscribeError::ConfigError(format!(
@@ -614,13 +604,39 @@ impl RemoteTranscriber {
 
         let api_key = resolve_api_key(config, preset, Some(&endpoint), &env)?;
 
+        let base_model = match (set(&config.remote_model), preset) {
+            (Some(model), _) => model,
+            (None, Some(p)) => p.model,
+            (None, None) => "whisper-1",
+        };
+        let effective_translate = config
+            .override_for_model(base_model)
+            .and_then(|ov| ov.translate)
+            .unwrap_or(config.translate);
+
+        if let Some(p) = preset {
+            if effective_translate && p.translation_model.is_none() {
+                return Err(TranscribeError::ConfigError(format!(
+                    "{} has no translation endpoint. Set translate = false, or pick a \
+                     provider that translates.",
+                    p.name
+                )));
+            }
+        }
+
         let model = match (set(&config.remote_model), preset) {
             (Some(model), _) => model.to_string(),
-            (None, Some(p)) if config.translate => {
+            (None, Some(p)) if effective_translate => {
                 p.translation_model.unwrap_or(p.model).to_string()
             }
             (None, Some(p)) => p.model.to_string(),
             (None, None) => "whisper-1".to_string(),
+        };
+
+        let effective = if config.override_for_model(&model).is_some() {
+            config.effective_for_model(&model)
+        } else {
+            config.effective_for_model(base_model)
         };
 
         let timeout = Duration::from_secs(config.remote_timeout_secs.unwrap_or(30));
@@ -634,11 +650,11 @@ impl RemoteTranscriber {
             .collect();
 
         // Warn if language array is configured on models that only accept a single language
-        if config.language.is_multiple() && !is_gpt_transcribe_model(&model) {
+        if effective.language.is_multiple() && !is_gpt_transcribe_model(&model) {
             tracing::warn!(
                 "Remote backend doesn't support language arrays. Using primary language '{}' from {:?}",
-                config.language.primary(),
-                config.language.as_vec()
+                effective.language.primary(),
+                effective.language.as_vec()
             );
         }
 
@@ -661,7 +677,7 @@ impl RemoteTranscriber {
             }
         );
 
-        let initial_prompt = config
+        let initial_prompt = effective
             .initial_prompt
             .as_ref()
             .filter(|s| !s.is_empty())
@@ -678,8 +694,8 @@ impl RemoteTranscriber {
             provider: preset,
             model,
             remote_keywords,
-            language: config.language.clone(),
-            translate: config.translate,
+            language: effective.language,
+            translate: effective.translate,
             api_key,
             initial_prompt,
             active_vocabulary: Mutex::new(Vec::new()),

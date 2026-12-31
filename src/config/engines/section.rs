@@ -383,7 +383,7 @@ impl EngineSection for WhisperConfig {
         self.streaming
     }
     fn language(&self) -> EngineLanguage<'_> {
-        match &self.language {
+        match self.effective_language() {
             LanguageConfig::Single(code) => EngineLanguage::of(code),
             // A constrained detection set is not one language.
             LanguageConfig::Multiple(codes) => {
@@ -393,6 +393,7 @@ impl EngineSection for WhisperConfig {
     }
     fn set_language(&mut self, language: &str, _key: &str) -> Result<(), String> {
         self.language = LanguageConfig::from_comma_separated(language);
+        self.clear_override_language();
         Ok(())
     }
 }

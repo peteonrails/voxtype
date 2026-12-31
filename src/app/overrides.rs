@@ -400,6 +400,7 @@ fn apply_whisper_overrides(
     }
     if let Some(ref prompt) = cli.initial_prompt {
         config.whisper.initial_prompt = Some(prompt.clone());
+        config.whisper.clear_override_initial_prompt();
     }
     apply_language(config, cli, engine_from_env);
     if let Some(ref raw_weights) = cli.language_weights {
@@ -417,6 +418,7 @@ fn apply_whisper_overrides(
     }
     if cli.translate {
         config.whisper.translate = true;
+        config.whisper.clear_override_translate();
     }
     if let Some(threads) = cli.threads {
         if config.engine == config::TranscriptionEngine::Gguf {
@@ -1529,5 +1531,56 @@ mod dictation_flag_tests {
         apply_cli_overrides(&mut config, &cli);
         assert_eq!(config.audio.warm_mic_secs, 45);
         assert_eq!(config.audio.pre_roll_ms, 500);
+    }
+
+    #[test]
+    fn cli_flags_win_over_whisper_per_model_overrides() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let breeze = dir.path().join("ggml-breeze-asr-25-q8_0.bin");
+        std::fs::write(&breeze, b"stub").unwrap();
+        let breeze_str = breeze.to_string_lossy().into_owned();
+
+        let base_toml = r#"
+[whisper]
+model = "large-v3-turbo"
+language = "en"
+
+[whisper.overrides."ggml-breeze-asr-25-q8_0.bin"]
+language = "zh"
+initial_prompt = "以下是繁體中文的句子。"
+translate = false
+"#;
+
+        // `voxtype --model <breeze> transcribe audio.wav` inherits per-model overrides.
+        let mut cfg: config::Config = toml::from_str(base_toml).unwrap();
+        let cli = Cli::parse_from(["voxtype", "--model", &breeze_str, "transcribe", "a.wav"]);
+        apply_cli_overrides(&mut cfg, &cli);
+        let eff = cfg.whisper.effective_for_model(&cfg.whisper.model);
+        assert_eq!(eff.language, config::LanguageConfig::Single("zh".into()));
+        assert_eq!(
+            eff.initial_prompt.as_deref(),
+            Some("以下是繁體中文的句子。")
+        );
+        assert!(!eff.translate);
+
+        // Explicit CLI --language, --initial-prompt, and --translate win over [whisper.overrides].
+        let mut cfg: config::Config = toml::from_str(base_toml).unwrap();
+        let cli = Cli::parse_from([
+            "voxtype",
+            "--model",
+            &breeze_str,
+            "--language",
+            "ja",
+            "--initial-prompt",
+            "CLI prompt",
+            "--translate",
+            "transcribe",
+            "a.wav",
+        ]);
+        apply_cli_overrides(&mut cfg, &cli);
+        let eff = cfg.whisper.effective_for_model(&cfg.whisper.model);
+        assert_eq!(eff.language, config::LanguageConfig::Single("ja".into()));
+        assert_eq!(eff.initial_prompt.as_deref(), Some("CLI prompt"));
+        assert!(eff.translate);
     }
 }

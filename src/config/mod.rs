@@ -97,7 +97,7 @@ pub use vad::{VadBackend, VadConfig};
 pub use whisper::{
     format_language_weights, normalize_language_weight_key, parse_language_weights,
     parse_remote_keywords, validate_language_weight_value, validate_language_weights,
-    RemoteAudioFormat, WhisperConfig, WhisperMode,
+    RemoteAudioFormat, WhisperConfig, WhisperMode, WhisperModelOverride,
 };
 pub use xkb_hint::{default_language_to_layout, AppliedLanguageXkbHint};
 

@@ -42,6 +42,27 @@ pub enum RemoteAudioFormat {
     Opus,
 }
 
+/// Per-model overrides for Whisper transcription settings
+/// (`[whisper.overrides."<model-or-filename>"]`).
+///
+/// Unset fields inherit from the parent `[whisper]` section (#855).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct WhisperModelOverride {
+    /// Override `[whisper] language` for this model (single code, `"auto"`, or array).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<LanguageConfig>,
+
+    /// Override `[whisper] initial_prompt` for this model.
+    /// Set to `""` to suppress an inherited `[whisper] initial_prompt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_prompt: Option<String>,
+
+    /// Override `[whisper] translate` for this model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translate: Option<bool>,
+}
+
 /// Whisper speech-to-text configuration
 #[derive(Clone, Deserialize, Serialize)]
 pub struct WhisperConfig {
@@ -260,6 +281,13 @@ pub struct WhisperConfig {
     #[serde(default = "default_cold_model_timeout")]
     pub cold_model_timeout_secs: u64,
 
+    /// Per-model `language`, `initial_prompt`, and `translate` overrides keyed
+    /// by model alias, filename, or configured path
+    /// (`[whisper.overrides."<model-or-filename>"]`). Unset fields inherit
+    /// from `[whisper]` (#855).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub overrides: BTreeMap<String, WhisperModelOverride>,
+
     // --- Remote backend settings ---
     /// Remote server endpoint URL (e.g., "http://192.168.1.100:8080")
     /// Required when mode = "remote"
@@ -384,6 +412,7 @@ impl std::fmt::Debug for WhisperConfig {
             available_models,
             max_loaded_models,
             cold_model_timeout_secs,
+            overrides,
             remote_endpoint,
             remote_model,
             remote_keywords,
@@ -430,6 +459,7 @@ impl std::fmt::Debug for WhisperConfig {
             .field("available_models", available_models)
             .field("max_loaded_models", max_loaded_models)
             .field("cold_model_timeout_secs", cold_model_timeout_secs)
+            .field("overrides", overrides)
             .field("remote_endpoint", remote_endpoint)
             .field("remote_model", remote_model)
             .field("remote_keywords", remote_keywords)
@@ -477,6 +507,108 @@ impl WhisperConfig {
         }
         self.configured_mode()
     }
+
+    /// Look up the matching `[whisper.overrides."..."]` entry for `model`,
+    /// checking in precedence order:
+    /// 1. Exact `model` string (alias or full configured path),
+    /// 2. Basename / filename of `model` (e.g. `"ggml-breeze-asr-25-q8_0.bin"`),
+    /// 3. Canonical Whisper filename via `get_model_filename(model)` /
+    ///    `model_filename(model)` (e.g. `"ggml-large-v3-turbo.bin"` for
+    ///    `"large-v3-turbo"`).
+    pub fn override_for_model(&self, model: &str) -> Option<&WhisperModelOverride> {
+        if self.overrides.is_empty() {
+            return None;
+        }
+        if let Some(ov) = self.overrides.get(model) {
+            return Some(ov);
+        }
+        if let Some(file_name) = std::path::Path::new(model)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|&name| name != model)
+        {
+            if let Some(ov) = self.overrides.get(file_name) {
+                return Some(ov);
+            }
+        }
+        let canonical = crate::transcribe::whisper::get_model_filename(model);
+        if canonical != model {
+            if let Some(ov) = self.overrides.get(&canonical) {
+                return Some(ov);
+            }
+        }
+        if let Some(mapped) = crate::transcribe::whisper::model_filename(model) {
+            let mapped = mapped.as_ref();
+            if mapped != model && mapped != canonical {
+                if let Some(ov) = self.overrides.get(mapped) {
+                    return Some(ov);
+                }
+            }
+        }
+        None
+    }
+
+    /// Build the effective `WhisperConfig` for `model` by merging any matching
+    /// `[whisper.overrides."..."]` entry on top of `[whisper]`. Unset fields
+    /// in the override inherit from `[whisper]`.
+    pub fn effective_for_model(&self, model: &str) -> Self {
+        let mut resolved = self.clone();
+        resolved.model = model.to_string();
+        if let Some(ov) = self.override_for_model(model) {
+            if let Some(ref language) = ov.language {
+                resolved.language = language.clone();
+            }
+            if let Some(ref prompt) = ov.initial_prompt {
+                resolved.initial_prompt = (!prompt.is_empty()).then(|| prompt.clone());
+            }
+            if let Some(translate) = ov.translate {
+                resolved.translate = translate;
+            }
+        }
+        resolved.overrides.clear();
+        resolved
+    }
+
+    /// The effective language for this section's currently active model,
+    /// accounting for `[whisper.overrides]`.
+    pub(crate) fn effective_language(&self) -> &LanguageConfig {
+        let active_model = if self.configured_mode() == WhisperMode::Remote {
+            self.remote_model
+                .as_deref()
+                .filter(|m| !m.is_empty())
+                .unwrap_or("whisper-1")
+        } else {
+            &self.model
+        };
+        self.override_for_model(active_model)
+            .and_then(|ov| ov.language.as_ref())
+            .unwrap_or(&self.language)
+    }
+
+    /// Clear per-model `language` overrides so an explicit CLI, environment,
+    /// or runtime `--language` override takes precedence while keeping other
+    /// per-model fields (`initial_prompt`, `translate`) intact.
+    pub fn clear_override_language(&mut self) {
+        for ov in self.overrides.values_mut() {
+            ov.language = None;
+        }
+    }
+
+    /// Clear per-model `initial_prompt` overrides so an explicit CLI
+    /// `--initial-prompt` takes precedence.
+    pub fn clear_override_initial_prompt(&mut self) {
+        for ov in self.overrides.values_mut() {
+            ov.initial_prompt = None;
+        }
+    }
+
+    /// Clear per-model `translate` overrides so an explicit CLI `--translate`
+    /// or `VOXTYPE_TRANSLATE` takes precedence.
+    pub fn clear_override_translate(&mut self) {
+        for ov in self.overrides.values_mut() {
+            ov.translate = None;
+        }
+    }
 }
 
 impl Default for WhisperConfig {
@@ -512,6 +644,7 @@ impl Default for WhisperConfig {
             available_models: vec![],
             max_loaded_models: default_max_loaded_models(),
             cold_model_timeout_secs: default_cold_model_timeout(),
+            overrides: BTreeMap::new(),
             remote_endpoint: None,
             remote_model: None,
             remote_keywords: Vec::new(),
@@ -761,6 +894,7 @@ impl WhisperConfig {
         }
         if let Some(val) = env.var("VOXTYPE_TRANSLATE") {
             self.translate = crate::config::load::parse_bool_env(&val);
+            self.clear_override_translate();
         }
         if let Some(raw) = env.var("VOXTYPE_LANGUAGE_WEIGHTS") {
             match parse_language_weights(&raw) {
@@ -1330,5 +1464,137 @@ mod tests {
             validate_language_weights(&valid).unwrap(),
             BTreeMap::from([("en".to_string(), 1.0), ("pl".to_string(), 0.0)])
         );
+    }
+
+    #[test]
+    fn whisper_model_overrides_parse_inherit_and_resolve_by_precedence() {
+        // Backwards compatibility: omitting [whisper.overrides] yields empty map.
+        let bare: Config = toml::from_str("[whisper]\nmodel = \"base.en\"\n").unwrap();
+        assert!(bare.whisper.overrides.is_empty());
+
+        let toml_str = r#"
+            [whisper]
+            model = "large-v3-turbo"
+            language = "en"
+            initial_prompt = "Default English prompt."
+            translate = true
+            secondary_model = "/home/me/.local/share/voxtype/models/ggml-breeze-asr-25-q8_0.bin"
+
+            [whisper.overrides."ggml-breeze-asr-25-q8_0.bin"]
+            language = "zh"
+            initial_prompt = "以下是繁體中文的句子。"
+            translate = false
+
+            [whisper.overrides."ggml-large-v3-turbo.bin"]
+            language = ["en", "de"]
+
+            [whisper.overrides."large-v3"]
+            initial_prompt = ""
+        "#;
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+
+        // 1. Basename match for full path secondary model
+        let breeze = cfg.whisper.effective_for_model(
+            "/home/me/.local/share/voxtype/models/ggml-breeze-asr-25-q8_0.bin",
+        );
+        assert_eq!(
+            breeze.model,
+            "/home/me/.local/share/voxtype/models/ggml-breeze-asr-25-q8_0.bin"
+        );
+        assert_eq!(breeze.language, LanguageConfig::Single("zh".into()));
+        assert_eq!(
+            breeze.initial_prompt.as_deref(),
+            Some("以下是繁體中文的句子。")
+        );
+        assert!(!breeze.translate);
+        assert!(breeze.overrides.is_empty());
+
+        // 2. Canonical filename resolution (alias "large-v3-turbo" -> "ggml-large-v3-turbo.bin")
+        //    Unset fields (initial_prompt, translate) inherit from [whisper].
+        let turbo = cfg.whisper.effective_for_model("large-v3-turbo");
+        assert_eq!(
+            turbo.language,
+            LanguageConfig::Multiple(vec!["en".into(), "de".into()])
+        );
+        assert_eq!(
+            turbo.initial_prompt.as_deref(),
+            Some("Default English prompt.")
+        );
+        assert!(turbo.translate);
+
+        // 3. Exact match beats basename / canonical filename, and empty prompt clears inherited prompt.
+        let large = cfg.whisper.effective_for_model("large-v3");
+        assert_eq!(large.language, LanguageConfig::Single("en".into()));
+        assert_eq!(large.initial_prompt, None);
+        assert!(large.translate);
+
+        // 4. Unmatched model inherits all [whisper] settings unchanged.
+        let base = cfg.whisper.effective_for_model("base.en");
+        assert_eq!(base.model, "base.en");
+        assert_eq!(base.language, LanguageConfig::Single("en".into()));
+        assert_eq!(
+            base.initial_prompt.as_deref(),
+            Some("Default English prompt.")
+        );
+        assert!(base.translate);
+    }
+
+    #[test]
+    fn whisper_model_override_exact_path_wins_over_basename() {
+        let toml_str = r#"
+            [whisper]
+            model = "base.en"
+            language = "en"
+
+            [whisper.overrides."ggml-custom.bin"]
+            language = "fr"
+
+            [whisper.overrides."/opt/models/ggml-custom.bin"]
+            language = "ja"
+        "#;
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(
+            cfg.whisper
+                .effective_for_model("/opt/models/ggml-custom.bin")
+                .language,
+            LanguageConfig::Single("ja".into())
+        );
+        assert_eq!(
+            cfg.whisper
+                .effective_for_model("/other/dir/ggml-custom.bin")
+                .language,
+            LanguageConfig::Single("fr".into())
+        );
+    }
+
+    #[test]
+    fn explicit_language_override_clears_per_model_language_but_keeps_prompt_and_translate() {
+        let toml_str = r#"
+            [whisper]
+            model = "/models/ggml-breeze-asr-25-q8_0.bin"
+            language = "en"
+            translate = true
+
+            [whisper.overrides."ggml-breeze-asr-25-q8_0.bin"]
+            language = "zh"
+            initial_prompt = "以下是繁體中文的句子。"
+            translate = false
+        "#;
+        let mut cfg: Config = toml::from_str(toml_str).unwrap();
+        // Before CLI/runtime override: text_language sees per-model "zh".
+        assert_eq!(cfg.text_language(), Some("zh"));
+
+        // Explicit --language / record start --language wins over [whisper.overrides].
+        cfg.set_engine_language("en").unwrap();
+        assert_eq!(cfg.text_language(), Some("en"));
+        let eff = cfg
+            .whisper
+            .effective_for_model("/models/ggml-breeze-asr-25-q8_0.bin");
+        assert_eq!(eff.language, LanguageConfig::Single("en".into()));
+        assert_eq!(
+            eff.initial_prompt.as_deref(),
+            Some("以下是繁體中文的句子。")
+        );
+        assert!(!eff.translate);
     }
 }

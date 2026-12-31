@@ -178,8 +178,7 @@ impl ModelManager {
 
     /// Create a CLI transcriber with model override
     fn create_cli_transcriber(&self, model: &str) -> Result<Arc<dyn Transcriber>, TranscribeError> {
-        let mut config = self.config.clone();
-        config.model = model.to_string();
+        let config = self.config.effective_for_model(model);
         tracing::info!("Using whisper-cli subprocess backend");
         let transcriber = transcribe::cli::CliTranscriber::new(&config)?;
         Ok(Arc::new(transcriber))
@@ -190,8 +189,7 @@ impl ModelManager {
         &self,
         model: &str,
     ) -> Result<Arc<dyn Transcriber>, TranscribeError> {
-        let mut config = self.config.clone();
-        config.model = model.to_string();
+        let config = self.config.effective_for_model(model);
         let transcriber =
             transcribe::subprocess::SubprocessTranscriber::new(&config, self.config_path.clone())?;
         Ok(Arc::new(transcriber))
@@ -211,10 +209,9 @@ impl ModelManager {
             self.evict_lru();
         }
 
-        // Load the model
+        // Load the model with any matching per-model overrides (#855).
         tracing::info!("Loading model '{}' into cache", model);
-        let mut config = self.config.clone();
-        config.model = model.to_string();
+        let config = self.config.effective_for_model(model);
 
         let inference = self.inference.clone();
         let engine = transcribe::local_whisper(&config, Some(&inference))?;
@@ -783,6 +780,47 @@ mod tests {
         let body = body_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(body.contains("name=\"model\"\r\n\r\nwhisper-large-v3-turbo\r\n"));
         assert!(!body.contains("name=\"model\"\r\n\r\nlarge-v3-turbo\r\n"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn test_remote_model_manager_applies_per_model_overrides_for_secondary_model() {
+        let (endpoint, body_rx, server) = spawn_remote_transcription_server();
+        let mut config = WhisperConfig {
+            mode: Some(WhisperMode::Remote),
+            model: "large-v3-turbo".to_string(),
+            secondary_model: Some("breeze-asr-25".to_string()),
+            language: crate::config::LanguageConfig::Single("en".into()),
+            initial_prompt: Some("English default".into()),
+            remote_endpoint: Some(endpoint),
+            remote_model: Some("whisper-large-v3-turbo".to_string()),
+            ..Default::default()
+        };
+        config.overrides.insert(
+            "breeze-asr-25".to_string(),
+            crate::config::WhisperModelOverride {
+                language: Some(crate::config::LanguageConfig::Single("zh".into())),
+                initial_prompt: Some("以下是繁體中文的句子。".into()),
+                translate: Some(false),
+            },
+        );
+        let mut manager = ModelManager::new(&config, None);
+
+        let transcriber = manager
+            .get_prepared_transcriber(Some("breeze-asr-25"))
+            .unwrap();
+        assert_eq!(transcriber.transcribe(&[0.0; 160]).unwrap(), "ok");
+
+        let body = body_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(
+            body.contains("name=\"model\"\r\n\r\nbreeze-asr-25\r\n"),
+            "{body}"
+        );
+        assert!(body.contains("name=\"language\"\r\n\r\nzh\r\n"), "{body}");
+        assert!(
+            body.contains("name=\"prompt\"\r\n\r\n以下是繁體中文的句子。\r\n"),
+            "{body}"
+        );
         server.join().unwrap();
     }
 }

@@ -97,7 +97,7 @@ impl SubprocessTranscriber {
         config: &WhisperConfig,
         config_path: Option<std::path::PathBuf>,
     ) -> Result<Self, TranscribeError> {
-        let mut config = config.clone();
+        let mut config = config.effective_for_model(&config.model);
         config.language_weights =
             crate::config::validate_language_weights(&config.language_weights)
                 .map_err(TranscribeError::ConfigError)?;
@@ -699,5 +699,35 @@ mod tests {
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert!(!plain_args.iter().any(|a| a == "--language-weights"));
+    }
+
+    #[test]
+    fn worker_command_applies_per_model_overrides() {
+        let mut cfg = WhisperConfig {
+            model: "/home/me/.local/share/voxtype/models/ggml-breeze-asr-25-q8_0.bin".into(),
+            language: crate::config::LanguageConfig::Single("en".into()),
+            initial_prompt: Some("English prompt".into()),
+            translate: true,
+            ..Default::default()
+        };
+        cfg.overrides.insert(
+            "ggml-breeze-asr-25-q8_0.bin".into(),
+            crate::config::WhisperModelOverride {
+                language: Some(crate::config::LanguageConfig::Single("zh".into())),
+                initial_prompt: Some("以下是繁體中文的句子。".into()),
+                translate: Some(false),
+            },
+        );
+        let engine = SubprocessTranscriber::new(&cfg, None).unwrap();
+        let cmd = engine.build_worker_command().unwrap();
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let lang_idx = args.iter().position(|a| a == "--language").unwrap();
+        assert_eq!(args[lang_idx + 1], "zh");
+        let prompt_idx = args.iter().position(|a| a == "--initial-prompt").unwrap();
+        assert_eq!(args[prompt_idx + 1], "以下是繁體中文的句子。");
+        assert!(!args.iter().any(|a| a == "--translate"));
     }
 }

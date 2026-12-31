@@ -195,6 +195,13 @@ on_demand_loading = false
 # loops. Enable if you want faster transcription and don't experience issues.
 # context_window_optimization = true
 
+# Per-model overrides for language, initial_prompt, and translate
+# Match by model alias, filename, or configured path; unset fields inherit from [whisper].
+# [whisper.overrides."ggml-breeze-asr-25-q8_0.bin"]
+# language = "zh"
+# initial_prompt = "以下是繁體中文的句子。"
+# translate = false
+
 # --- Remote mode settings (used when mode = "remote") ---
 # remote_endpoint = "http://192.168.1.100:8080"  # Required
 # remote_model = "whisper-1"                      # Model to request from server

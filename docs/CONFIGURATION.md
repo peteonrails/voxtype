@@ -1877,6 +1877,42 @@ cold_model_timeout_secs = 60  # Evict unused models after 1 minute
 - The primary model is never evicted
 - Helps free memory when switching models infrequently
 
+### Per-Model Overrides (`[whisper.overrides."<model>"]`)
+
+**Type:** Table of override tables
+**Default:** None (empty)
+**Required:** No
+
+Override `language`, `initial_prompt`, and/or `translate` for a specific Whisper model while keeping shared defaults in `[whisper]`. Useful when your primary model and `secondary_model` (or models in `available_models` / `voxtype --model ... transcribe`) target different languages or fine-tuned checkpoints.
+
+**Supported fields in each override table:**
+- `language` — single language code (`"zh"`), `"auto"`, or constrained array (`["en", "zh"]`)
+- `initial_prompt` — model-specific prompt string (set to `""` to suppress an inherited `[whisper] initial_prompt`)
+- `translate` — `true` or `false`
+
+Unset fields inherit from `[whisper]`.
+
+**Key resolution order:**
+1. Exact model string (alias such as `"large-v3-turbo"` or exact configured path)
+2. Filename / basename (e.g. `"ggml-breeze-asr-25-q8_0.bin"` when `secondary_model` is an absolute path)
+3. Canonical Whisper filename (e.g. `"ggml-large-v3-turbo.bin"` when `model = "large-v3-turbo"`)
+
+**Example:**
+```toml
+[whisper]
+model = "large-v3-turbo"
+language = "en"
+secondary_model = "/home/me/.local/share/voxtype/models/ggml-breeze-asr-25-q8_0.bin"
+
+[whisper.overrides."ggml-breeze-asr-25-q8_0.bin"]
+language = "zh"
+initial_prompt = "以下是繁體中文的句子。"
+translate = false
+```
+
+**Precedence:**
+- Explicit CLI flags (`--language`, `--initial-prompt`, `--translate`), environment overrides (`VOXTYPE_LANGUAGE`, `VOXTYPE_TRANSLATE`), hotkey `language_modifiers`, and runtime `voxtype record start --language` still take precedence over `[whisper.overrides]`.
+
 ---
 
 ## Remote Backend Settings
