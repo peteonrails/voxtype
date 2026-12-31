@@ -59,6 +59,7 @@ pub fn read_pid() -> Option<i32> {
 
 /// Parse `/proc/<pid>/stat` and return `true` if the process is a zombie (`Z`)
 /// or dead (`X`/`x`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn parse_proc_stat_is_zombie(stat: &str) -> bool {
     // Field 2 is the command name in parentheses (which may contain spaces or
     // nested ')'), so locate the final ')' and read the next token (state).
