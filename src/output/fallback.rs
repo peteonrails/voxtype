@@ -176,6 +176,15 @@ fn method_line(skip: &SkippedMethod, env: &FixEnv) -> Option<String> {
                     "xclip: not installed. Fix: {}",
                     install_command(os, "xclip")
                 ),
+                "paste (pbcopy + Cmd+V)" => format!(
+                    "paste: needs pbcopy and Accessibility permission. {}",
+                    super::macos_paste::accessibility_remediation(None)
+                ),
+                "cgevent (macOS native)" | "osascript (macOS)" => format!(
+                    "{}: {}",
+                    skip.name,
+                    super::macos_paste::accessibility_remediation(None)
+                ),
                 n if n.starts_with("paste") && env.session == DisplaySession::X11 => format!(
                     "paste: needs xclip or xsel plus ydotool. Fix: {}",
                     install_command(os, "xclip ydotool")
@@ -996,5 +1005,43 @@ mod tests {
         ];
         let (_, delivered) = run_chain(&chain, "szöveg őrült", false, None).await;
         assert_eq!(delivered.unwrap().driver, "dotool");
+    }
+
+    #[test]
+    fn macos_fallback_notice_fires_for_cgevent_and_paste_without_linux_hints() {
+        let paste_report = OutputReport {
+            delivered_by: Some("clipboard (pbcopy)"),
+            skipped: vec![unavailable("paste (pbcopy + Cmd+V)")],
+            modifier_skip: false,
+        };
+        assert!(paste_report.fell_back_to_clipboard());
+        let notice = fallback_notice(&paste_report, &env(DisplaySession::Wayland, false))
+            .expect("macOS paste fallback must notify");
+        assert!(notice.body.contains("Accessibility"), "{}", notice.body);
+        assert!(!notice.body.contains("wl-clipboard"), "{}", notice.body);
+        assert!(!notice.body.contains("wtype"), "{}", notice.body);
+
+        let type_report = OutputReport {
+            delivered_by: Some("clipboard (pbcopy)"),
+            skipped: vec![
+                SkippedMethod {
+                    name: "cgevent (macOS native)",
+                    reason: SkipReason::Failed("Accessibility permission required".into()),
+                },
+                SkippedMethod {
+                    name: "osascript (macOS)",
+                    reason: SkipReason::Failed("not allowed".into()),
+                },
+            ],
+            modifier_skip: false,
+        };
+        assert!(type_report.fell_back_to_clipboard());
+        let notice = fallback_notice(&type_report, &env(DisplaySession::Wayland, false))
+            .expect("macOS type fallback to pbcopy must notify");
+        assert!(
+            notice.body.contains("cgevent (macOS native)"),
+            "{}",
+            notice.body
+        );
     }
 }

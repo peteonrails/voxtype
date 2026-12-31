@@ -34,8 +34,8 @@ This guide covers installing Voxtype on Linux and macOS.
 
 Voxtype 2.0 ships one unified Linux binary per architecture backed by `voxasr`:
 
-- `voxtype-2.0.0-linux-x86_64` (requires **x86-64-v2**: SSE4.2, POPCNT, SSSE3, CMPXCHG16B - Intel Nehalem 2008+ or AMD Bulldozer 2011+ and newer)
-- `voxtype-2.0.0-linux-aarch64` (ARM64 / Snapdragon X / Raspberry Pi 4 and 5 / Ampere / Graviton)
+- `voxtype-2.0.1-linux-x86_64` (requires **x86-64-v2**: SSE4.2, POPCNT, SSSE3, CMPXCHG16B - Intel Nehalem 2008+ or AMD Bulldozer 2011+ and newer)
+- `voxtype-2.0.1-linux-aarch64` (ARM64 / Snapdragon X / Raspberry Pi 4 and 5 / Ampere / Graviton)
 
 CPU SIMD kernels (AVX-512, AVX2, ARM64 NEON / `FEAT_DotProd` / `FEAT_I8MM`) and Vulkan GPU (`libvulkan` via `dlopen`) are detected at runtime. Hexagon NPU is detected automatically on Snapdragon X laptops. No separate `avx2`, `avx512`, `vulkan`, `onnx-cuda`, or `onnx-migraphx` binary variants are needed. Below x86-64-v2, [build from source](#build-from-source) with `-C target-cpu=native`. Voxtype installs a SIGILL handler at startup that prints which case you hit instead of a raw "Illegal instruction" crash.
 
@@ -90,13 +90,13 @@ For the GTK4 OSD frontend, additionally install `gtk4` + `gtk4-layer-shell`.
 Pick your distro from the list below. The fastest path on each:
 
 - **Arch:** `paru -S voxtype-bin`
-- **Debian/Ubuntu:** `sudo apt install ./voxtype_2.0.0-1_amd64.deb` (or `voxtype_2.0.0-1_arm64.deb` on ARM64)
-- **Fedora / openSUSE / AlmaLinux / RHEL:** `sudo dnf install ./voxtype-2.0.0-1.x86_64.rpm` or `sudo zypper install ./voxtype-2.0.0-1.x86_64.rpm` (or `aarch64.rpm` on ARM64)
+- **Debian/Ubuntu:** `sudo apt install ./voxtype_2.0.1-1_amd64.deb` (or `voxtype_2.0.1-1_arm64.deb` on ARM64)
+- **Fedora / openSUSE / AlmaLinux / RHEL:** `sudo dnf install ./voxtype-2.0.1-1.x86_64.rpm` or `sudo zypper install ./voxtype-2.0.1-1.x86_64.rpm` (or `aarch64.rpm` on ARM64)
 - **Homebrew (Linux & macOS CLI):** `brew install peteonrails/voxtype/voxtype`
 - **macOS (App):** `brew install --cask peteonrails/voxtype/voxtype`
-- **NixOS:** `nix profile install github:peteonrails/voxtype/v2.0.0`
-- **Standalone Linux binaries:** `voxtype-2.0.0-linux-x86_64` and `voxtype-2.0.0-linux-aarch64` from [GitHub Releases](https://github.com/peteonrails/voxtype/releases/tag/v2.0.0)
-- **AppImage (Linux / Silverblue / Bazzite):** `voxtype-2.0.0-x86_64.AppImage` or `voxtype-2.0.0-aarch64.AppImage` from [GitHub Releases](https://github.com/peteonrails/voxtype/releases/tag/v2.0.0); see [AppImage](#appimage)
+- **NixOS:** `nix profile install github:peteonrails/voxtype/v2.0.1`
+- **Standalone Linux binaries:** `voxtype-2.0.1-linux-x86_64` and `voxtype-2.0.1-linux-aarch64` from [GitHub Releases](https://github.com/peteonrails/voxtype/releases/tag/v2.0.1)
+- **AppImage (Linux / Silverblue / Bazzite):** `voxtype-2.0.1-x86_64.AppImage` or `voxtype-2.0.1-aarch64.AppImage` from [GitHub Releases](https://github.com/peteonrails/voxtype/releases/tag/v2.0.1); see [AppImage](#appimage)
 
 After install, see [Post-Install Setup](#post-install-setup) for the model download, hotkey, and systemd-service steps.
 
@@ -173,12 +173,12 @@ Core `voxtype` runs on Ubuntu 22.04+ and Debian 12+ (glibc 2.34+). Optional GTK4
 
 ```bash
 # x86_64
-wget https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype_2.0.0-1_amd64.deb
-sudo apt install ./voxtype_2.0.0-1_amd64.deb
+wget https://github.com/peteonrails/voxtype/releases/download/v2.0.1/voxtype_2.0.1-1_amd64.deb
+sudo apt install ./voxtype_2.0.1-1_amd64.deb
 
 # ARM64 / Snapdragon X
-wget https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype_2.0.0-1_arm64.deb
-sudo apt install ./voxtype_2.0.0-1_arm64.deb
+wget https://github.com/peteonrails/voxtype/releases/download/v2.0.1/voxtype_2.0.1-1_arm64.deb
+sudo apt install ./voxtype_2.0.1-1_arm64.deb
 ```
 
 Recommended optional packages:
@@ -195,15 +195,15 @@ The `.rpm` uses ELF soname dependencies and weak `Recommends`, so it installs cl
 
 ```bash
 # x86_64 (Fedora / AlmaLinux / RHEL)
-wget https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-1.x86_64.rpm
-sudo dnf install ./voxtype-2.0.0-1.x86_64.rpm
+wget https://github.com/peteonrails/voxtype/releases/download/v2.0.1/voxtype-2.0.1-1.x86_64.rpm
+sudo dnf install ./voxtype-2.0.1-1.x86_64.rpm
 
 # x86_64 (openSUSE Tumbleweed / Leap)
-sudo zypper install --allow-unsigned-rpm ./voxtype-2.0.0-1.x86_64.rpm
+sudo zypper install --allow-unsigned-rpm ./voxtype-2.0.1-1.x86_64.rpm
 
 # ARM64 / Snapdragon X
-wget https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-1.aarch64.rpm
-sudo dnf install ./voxtype-2.0.0-1.aarch64.rpm
+wget https://github.com/peteonrails/voxtype/releases/download/v2.0.1/voxtype-2.0.1-1.aarch64.rpm
+sudo dnf install ./voxtype-2.0.1-1.aarch64.rpm
 ```
 
 Recommended optional packages:
@@ -227,11 +227,11 @@ voxtype configure
 
 Installing downloads no speech model. Until there is a model or a cloud engine, Voxtype asks how to transcribe in a dialog: **Download a model** (the recommended one for this Mac, with progress notifications), **Use the cloud** (opens `voxtype configure` in Terminal) or **Later**, which leaves a notification naming the two commands above. `voxtype setup first-run` on its own shows the recommended model and why.
 
-Or download the universal macOS disk image (`voxtype-2.0.0-macos-universal.dmg`) from the [latest release](https://github.com/peteonrails/voxtype/releases/latest). First launch opens a setup wizard that walks you through accessibility permissions and the FN-key hotkey. Run `voxtype setup first-run --download` (or `voxtype configure` for the cloud) to choose how to transcribe.
+Or download the universal macOS disk image (`voxtype-2.0.1-macos-universal.dmg`) from the [latest release](https://github.com/peteonrails/voxtype/releases/latest). First launch opens a setup wizard that walks you through accessibility permissions and the FN-key hotkey. Run `voxtype setup first-run --download` (or `voxtype configure` for the cloud) to choose how to transcribe.
 
 ### Snapdragon X and ARM64 Linux
 
-Voxtype 2.0 ships first-class ARM64 packages (`voxtype_2.0.0-1_arm64.deb`, `voxtype-2.0.0-1.aarch64.rpm`) and a standalone unified binary (`voxtype-2.0.0-linux-aarch64`):
+Voxtype 2.0 ships first-class ARM64 packages (`voxtype_2.0.1-1_arm64.deb`, `voxtype-2.0.1-1.aarch64.rpm`) and a standalone unified binary (`voxtype-2.0.1-linux-aarch64`):
 
 - Runtime-dispatched ARM64 NEON, `FEAT_DotProd`, and `FEAT_I8MM` kernels (`voxasr-arm`) run out of the box.
 - Runtime `dlopen` Vulkan GPU support and Hexagon NPU detection on Snapdragon X laptops.
@@ -244,13 +244,13 @@ A flake ships the unified `voxasr` binary with runtime `vulkan-loader` support b
 
 ```bash
 # Imperative install
-nix profile install github:peteonrails/voxtype/v2.0.0
+nix profile install github:peteonrails/voxtype/v2.0.1
 
 # Optional GTK4 companion
-nix build github:peteonrails/voxtype/v2.0.0#meetings-gtk4
+nix build github:peteonrails/voxtype/v2.0.1#meetings-gtk4
 
 # Or pin in your flake inputs
-inputs.voxtype.url = "github:peteonrails/voxtype/v2.0.0";
+inputs.voxtype.url = "github:peteonrails/voxtype/v2.0.1";
 ```
 
 #### Binary Cache (Cachix)
@@ -279,14 +279,14 @@ If you prefer a standalone binary over `.deb`, `.rpm`, or AUR, grab the unified 
 
 ```bash
 # x86_64
-curl -L https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-linux-x86_64 \
+curl -L https://github.com/peteonrails/voxtype/releases/download/v2.0.1/voxtype-2.0.1-linux-x86_64 \
   -o /tmp/voxtype
 chmod 755 /tmp/voxtype
 sudo mv /tmp/voxtype /usr/local/bin/voxtype
 voxtype --version
 
 # aarch64 (Snapdragon X, Raspberry Pi 4/5, Ampere, AWS Graviton)
-curl -L https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-linux-aarch64 \
+curl -L https://github.com/peteonrails/voxtype/releases/download/v2.0.1/voxtype-2.0.1-linux-aarch64 \
   -o /tmp/voxtype
 chmod 755 /tmp/voxtype
 sudo mv /tmp/voxtype /usr/local/bin/voxtype
@@ -299,28 +299,28 @@ Once installed, the rest of the setup (models, keybinding) is the same on both a
 
 Official GPG-signed Voxtype 2.0 single-binary AppImages ship for both `x86_64` and `aarch64`:
 
-- `voxtype-2.0.0-x86_64.AppImage` (x86-64-v2+ Linux)
-- `voxtype-2.0.0-aarch64.AppImage` (ARM64 / Snapdragon X / Raspberry Pi 4 and 5)
+- `voxtype-2.0.1-x86_64.AppImage` (x86-64-v2+ Linux)
+- `voxtype-2.0.1-aarch64.AppImage` (ARM64 / Snapdragon X / Raspberry Pi 4 and 5)
 
-Each AppImage uses the static-FUSE3 `type2-runtime` (works out of the box with `fuse3`—no `libfuse.so.2` or `fuse-libs` package required), detects CPU SIMD, Vulkan GPU, and Hexagon NPU at runtime with no variant suffix selection, and embeds `.zsync` update metadata (`voxtype-2.0.0-x86_64.AppImage.zsync` / `voxtype-2.0.0-aarch64.AppImage.zsync`).
+Each AppImage uses the static-FUSE3 `type2-runtime` (works out of the box with `fuse3`, no `libfuse.so.2` or `fuse-libs` package required), detects CPU SIMD, Vulkan GPU, and Hexagon NPU at runtime with no variant suffix selection, and embeds `.zsync` update metadata (`voxtype-2.0.1-x86_64.AppImage.zsync` / `voxtype-2.0.1-aarch64.AppImage.zsync`).
 
 #### Download and verify (GPG + SHA-256)
 
 ```bash
 # x86_64:
-curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-x86_64.AppImage
-curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-x86_64.AppImage.asc
+curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.1/voxtype-2.0.1-x86_64.AppImage
+curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.1/voxtype-2.0.1-x86_64.AppImage.asc
 
 # aarch64 (uncomment instead of x86_64 on ARM64):
-# curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-aarch64.AppImage
-# curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-aarch64.AppImage.asc
+# curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.1/voxtype-2.0.1-aarch64.AppImage
+# curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.1/voxtype-2.0.1-aarch64.AppImage.asc
 
-curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/SHA256SUMS.txt
-curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/SHA256SUMS.txt.asc
+curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.1/SHA256SUMS.txt
+curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.1/SHA256SUMS.txt.asc
 
 # Verify the GPG signatures and SHA-256 checksum
 gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
-gpg --verify voxtype-2.0.0-x86_64.AppImage.asc voxtype-2.0.0-x86_64.AppImage
+gpg --verify voxtype-2.0.1-x86_64.AppImage.asc voxtype-2.0.1-x86_64.AppImage
 sha256sum -c --ignore-missing SHA256SUMS.txt
 ```
 
@@ -328,13 +328,13 @@ sha256sum -c --ignore-missing SHA256SUMS.txt
 
 ```bash
 mkdir -p ~/.local/bin
-chmod +x voxtype-2.0.0-x86_64.AppImage
-mv voxtype-2.0.0-x86_64.AppImage ~/.local/bin/voxtype.AppImage
+chmod +x voxtype-2.0.1-x86_64.AppImage
+mv voxtype-2.0.1-x86_64.AppImage ~/.local/bin/voxtype.AppImage
 ln -sf ~/.local/bin/voxtype.AppImage ~/.local/bin/voxtype
 voxtype --version
 ```
 
-Ensure `~/.local/bin` is in your `PATH`. To manage desktop integration and delta updates via the embedded `.zsync` metadata (`voxtype-2.0.0-x86_64.AppImage.zsync` or `voxtype-2.0.0-aarch64.AppImage.zsync`), open the `.AppImage` file in **Gear Lever** instead of moving it manually, or update later with `appimageupdatetool`.
+Ensure `~/.local/bin` is in your `PATH`. To manage desktop integration and delta updates via the embedded `.zsync` metadata (`voxtype-2.0.1-x86_64.AppImage.zsync` or `voxtype-2.0.1-aarch64.AppImage.zsync`), open the `.AppImage` file in **Gear Lever** instead of moving it manually, or update later with `appimageupdatetool`.
 
 #### Fedora Silverblue / Bluefin / Bazzite / Aurora
 
@@ -344,8 +344,8 @@ Voxtype 2.0 AppImages run on immutable ostree/bootc desktops without `rpm-ostree
 
    ```bash
    mkdir -p ~/.local/bin
-   chmod +x voxtype-2.0.0-x86_64.AppImage
-   mv voxtype-2.0.0-x86_64.AppImage ~/.local/bin/voxtype.AppImage
+   chmod +x voxtype-2.0.1-x86_64.AppImage
+   mv voxtype-2.0.1-x86_64.AppImage ~/.local/bin/voxtype.AppImage
    ln -sf ~/.local/bin/voxtype.AppImage ~/.local/bin/voxtype
    restorecon -v ~/.local/bin/voxtype.AppImage
    ```

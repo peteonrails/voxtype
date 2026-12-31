@@ -834,11 +834,11 @@ pub fn default_config_content() -> String {
             .replace("key = \"SCROLLLOCK\"", "key = \"FN\"")
             .replace(
                 "# Common choices: SCROLLLOCK, PAUSE, RIGHTALT, F13-F24",
-                "# Common choices: FN, RIGHTALT, F13-F24",
+                "# Common choices: FN, RIGHTALT, F13-F20",
             )
             .replace(
                 "# Use `evtest` to find key names for your keyboard",
-                "# FN (Globe key) is recommended on macOS",
+                "# FN (Globe key) works on Apple/Magic Keyboards; use F13-F20 on third-party keyboards",
             )
     }
     #[cfg(not(target_os = "macos"))]

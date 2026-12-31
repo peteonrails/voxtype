@@ -32,7 +32,9 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::oneshot;
 
+#[cfg(not(target_os = "macos"))]
 use super::clipboard::WL_COPY_TEXT_MIME;
+#[cfg(not(target_os = "macos"))]
 use super::session::{detect, DisplaySession};
 
 /// How long one clipboard read may take. Answering a selection request is
@@ -44,6 +46,7 @@ pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_CLIPBOARD_SIZE: usize = 100 * 1024 * 1024;
 
 /// Text types in the order a restore prefers them.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const TEXT_TYPES: &[&str] = &[
     "text/plain;charset=utf-8",
     "text/plain",
@@ -142,6 +145,7 @@ async fn run_bounded(program: &str, args: &[&str]) -> Result<std::process::Outpu
 /// Whether wl-paste's stderr says the clipboard is empty, as opposed to a
 /// real failure. wl-clipboard prints "Nothing is copied" (and "No selection"
 /// in older releases).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn wl_paste_says_empty(stderr: &str) -> bool {
     let stderr = stderr.to_ascii_lowercase();
     stderr.contains("nothing is copied") || stderr.contains("no selection")
@@ -149,6 +153,7 @@ fn wl_paste_says_empty(stderr: &str) -> bool {
 
 /// Pick the representation to save from `wl-paste --list-types` output:
 /// the most specific text type offered, else the first type.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn preferred_mime(types: &str) -> Option<String> {
     let offered: Vec<&str> = types
         .lines()
@@ -169,6 +174,31 @@ pub(crate) fn preferred_mime(types: &str) -> Option<String> {
 }
 
 /// Read the clipboard before a paste.
+#[cfg(target_os = "macos")]
+pub(crate) async fn snapshot() -> Snapshot {
+    match read_pbpaste().await {
+        Ok(Some(data)) => saved(data, "text/plain;charset=utf-8".to_string()),
+        Ok(None) => Snapshot::Empty,
+        Err(e) => Snapshot::Failed(e),
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn read_pbpaste() -> Result<Option<Vec<u8>>, String> {
+    match run_bounded("pbpaste", &[]).await {
+        Ok(output) if output.status.success() => {
+            Ok((!output.stdout.is_empty()).then_some(output.stdout))
+        }
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            Err(format!("pbpaste: {}", stderr.trim()))
+        }
+        Err(e) => Err(format!("pbpaste: {e}")),
+    }
+}
+
+/// Read the clipboard before a paste.
+#[cfg(not(target_os = "macos"))]
 pub(crate) async fn snapshot() -> Snapshot {
     if detect() == DisplaySession::X11 {
         return snapshot_xclip().await;
@@ -180,6 +210,7 @@ pub(crate) async fn snapshot() -> Snapshot {
     snapshot_wl_paste().await
 }
 
+#[cfg(not(target_os = "macos"))]
 async fn snapshot_wl_paste() -> Snapshot {
     let types = match run_bounded("wl-paste", &["--list-types"]).await {
         Ok(output) => output,
@@ -203,6 +234,7 @@ async fn snapshot_wl_paste() -> Snapshot {
 }
 
 /// Read one representation. `Ok(None)` when the clipboard is empty.
+#[cfg(not(target_os = "macos"))]
 async fn read_wl_paste(mime_type: &str) -> Result<Option<Vec<u8>>, String> {
     match run_bounded("wl-paste", &["--no-newline", "--type", mime_type]).await {
         Ok(output) if output.status.success() => Ok(Some(output.stdout)),
@@ -218,6 +250,7 @@ async fn read_wl_paste(mime_type: &str) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 async fn snapshot_xclip() -> Snapshot {
     if std::env::var_os("DISPLAY").is_none() {
         return Snapshot::Failed("no Wayland or X11 display to read the clipboard from".into());
@@ -236,6 +269,7 @@ async fn snapshot_xclip() -> Snapshot {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 async fn read_xclip() -> Result<Option<Vec<u8>>, String> {
     match run_bounded("xclip", &["-selection", "clipboard", "-o"]).await {
         Ok(output) if output.status.success() => {
@@ -270,6 +304,9 @@ fn saved(data: Vec<u8>, mime_type: String) -> Snapshot {
 /// Whether the clipboard still holds `pasted`, the transcript this paste put
 /// there. `None` when that cannot be told (the read failed).
 async fn still_holds(pasted: &[u8]) -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    let current = read_pbpaste().await;
+    #[cfg(not(target_os = "macos"))]
     let current =
         if detect() == DisplaySession::X11 || std::env::var_os("WAYLAND_DISPLAY").is_none() {
             read_xclip().await
@@ -286,6 +323,9 @@ async fn still_holds(pasted: &[u8]) -> Option<bool> {
 
 /// Put `content` back on the clipboard.
 async fn write_back(content: &ClipboardContent) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let (program, args): (&str, Vec<&str>) = ("pbcopy", Vec::new());
+    #[cfg(not(target_os = "macos"))]
     let (program, args): (&str, Vec<&str>) =
         if detect() == DisplaySession::X11 || std::env::var_os("WAYLAND_DISPLAY").is_none() {
             ("xclip", vec!["-selection", "clipboard"])

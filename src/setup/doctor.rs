@@ -665,9 +665,7 @@ pub fn output_check_for_compositor(
             "Install wtype: {} (or eitype: cargo install eitype)",
             install_command(distro, &Package::same("wtype"))
         ),
-        DisplayServer::MacOS => {
-            "Grant Accessibility permission to voxtype in System Settings".to_string()
-        }
+        DisplayServer::MacOS => crate::output::macos_paste::accessibility_remediation(None),
         _ => format!(
             "Install dotool, or ydotool and start ydotoold: {}",
             install_command(distro, &Package::same("ydotool"))
@@ -703,6 +701,41 @@ pub fn output_check_for_compositor(
         ),
         Some(method) => Check::ok(ID, format!("Output method: {method}")),
     }
+}
+
+/// Check macOS Accessibility permission for typing/paste output and global
+/// hotkeys, surfacing clear remediation when ad-hoc signing or a CLI/Homebrew
+/// symlink causes a TCC mismatch (#1315).
+pub fn macos_accessibility_check(
+    trusted: bool,
+    exe_path: Option<&Path>,
+    mode: OutputMode,
+    hotkey_enabled: bool,
+) -> Option<Check> {
+    const ID: &str = "output.macos_accessibility";
+    let needs_accessibility =
+        hotkey_enabled || matches!(mode, OutputMode::Type | OutputMode::Paste);
+    if !needs_accessibility {
+        return None;
+    }
+
+    if trusted {
+        return Some(Check::ok(ID, "macOS Accessibility permission granted"));
+    }
+
+    let message = match exe_path {
+        Some(path) => format!(
+            "macOS Accessibility permission is not granted for {} (typing, paste, and global hotkeys will fall back or fail)",
+            path.display()
+        ),
+        None => "macOS Accessibility permission is not granted (typing, paste, and global hotkeys will fall back or fail)"
+            .to_string(),
+    };
+    Some(Check::error(
+        ID,
+        message,
+        crate::output::macos_paste::accessibility_remediation(exe_path),
+    ))
 }
 
 /// The daemon types through tools that need the graphical session's env.
@@ -754,6 +787,23 @@ pub fn parse_show_environment(text: &str) -> (bool, bool) {
         })
     };
     (has("WAYLAND_DISPLAY"), has("DISPLAY"))
+}
+
+/// Warn when `[hotkey] key` is unsupported or unreliable on macOS (e.g.
+/// `INSERT`, `SCROLLLOCK`, `PAUSE`, `F21`–`F24`) (#1317).
+pub fn macos_hotkey_check(hotkey_enabled: bool, key: &str) -> Option<Check> {
+    const ID: &str = "input.macos_hotkey";
+    if !hotkey_enabled {
+        return None;
+    }
+    match crate::config::macos_hotkey_issue(key) {
+        Some(issue) => Some(Check::warn(
+            ID,
+            issue,
+            crate::config::MACOS_HOTKEY_RECOMMENDATION,
+        )),
+        None => Some(Check::ok(ID, format!("Hotkey: {key}"))),
+    }
 }
 
 /// evdev hotkey: the daemon needs to read at least one /dev/input/event*.
@@ -1892,6 +1942,23 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
             ) {
                 checks.push(kwin_check);
             }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        checks.extend(macos_hotkey_check(
+            config.hotkey.enabled,
+            &config.hotkey.key,
+        ));
+        if scope == Scope::Full {
+            let exe = std::env::current_exe().ok();
+            checks.extend(macos_accessibility_check(
+                crate::output::macos_paste::is_accessibility_trusted(),
+                exe.as_deref(),
+                config.output.mode,
+                config.hotkey.enabled,
+            ));
         }
     }
 
@@ -4018,5 +4085,78 @@ mod tests {
             true,
         )
         .is_none());
+    }
+
+    #[test]
+    fn output_check_accepts_macos_paste_mode_with_pbcopy() {
+        let mut config = Config::default();
+        config.output.mode = OutputMode::Paste;
+        let status = chain(DisplayServer::MacOS, &["osascript", "pbcopy"]);
+        let check = output_check(&status, &config, None);
+        assert_eq!(check.severity, Severity::Ok);
+        assert_eq!(check.message, "Output method: paste");
+    }
+
+    #[test]
+    fn macos_accessibility_check_reports_tcc_and_homebrew_mismatch() {
+        // Trusted -> Ok
+        let ok = macos_accessibility_check(
+            true,
+            Some(Path::new(
+                "/Applications/Voxtype.app/Contents/MacOS/voxtype-bin",
+            )),
+            OutputMode::Paste,
+            true,
+        )
+        .unwrap();
+        assert_eq!(ok.severity, Severity::Ok);
+
+        // Untrusted via Homebrew CLI -> Error with terminal + tccutil remediation
+        let brew = macos_accessibility_check(
+            false,
+            Some(Path::new("/opt/homebrew/bin/voxtype")),
+            OutputMode::Paste,
+            false,
+        )
+        .unwrap();
+        assert_eq!(brew.severity, Severity::Error);
+        assert!(brew.message.contains("/opt/homebrew/bin/voxtype"));
+        let fix = brew.fix.unwrap();
+        assert!(fix.contains("terminal"), "{fix}");
+        assert!(
+            fix.contains("tccutil reset Accessibility io.voxtype.daemon"),
+            "{fix}"
+        );
+
+        // Clipboard-only with built-in hotkey disabled needs no Accessibility
+        assert!(macos_accessibility_check(false, None, OutputMode::Clipboard, false).is_none());
+        assert!(macos_accessibility_check(false, None, OutputMode::File, false).is_none());
+    }
+
+    #[test]
+    fn macos_hotkey_check_warns_on_insert_and_recommends_alternatives() {
+        assert!(macos_hotkey_check(false, "INSERT").is_none());
+
+        let insert = macos_hotkey_check(true, "INSERT").unwrap();
+        assert_eq!(insert.severity, Severity::Warn);
+        assert_eq!(heading(insert.id), "Input");
+        assert!(insert.message.contains("INSERT"), "{}", insert.message);
+        let fix = insert.fix.unwrap();
+        assert!(fix.contains("F13-F20"), "{fix}");
+        assert!(fix.contains("FN"), "{fix}");
+        assert!(fix.contains("Logitech MX Keys"), "{fix}");
+        assert!(fix.contains("voxtype record toggle"), "{fix}");
+
+        let scroll = macos_hotkey_check(true, "SCROLLLOCK").unwrap();
+        assert_eq!(scroll.severity, Severity::Warn);
+
+        let f24 = macos_hotkey_check(true, "F24").unwrap();
+        assert_eq!(f24.severity, Severity::Warn);
+
+        let f13 = macos_hotkey_check(true, "F13").unwrap();
+        assert_eq!(f13.severity, Severity::Ok);
+
+        let fn_key = macos_hotkey_check(true, "FN").unwrap();
+        assert_eq!(fn_key.severity, Severity::Ok);
     }
 }

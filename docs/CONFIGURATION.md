@@ -4260,6 +4260,8 @@ shift_enter_newlines = true  # Use Shift+Enter for newlines
 
 Prefix wtype output with a Shift key press and release. This is a workaround for apps (notably Discord) that drop the first CJK character when wtype types text. The Shift press/release has no visible effect on the output but prevents the first character from being swallowed.
 
+On `wtype >= 0.5`, Voxtype skips the `-P Shift_L -p Shift_L` prefix automatically so it does not trigger the `atx/wtype#71` keycode mapping bug.
+
 Only affects the wtype output driver. Has no effect when using dotool, ydotool, or clipboard modes.
 
 **Example:**

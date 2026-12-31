@@ -124,7 +124,7 @@ All local models run in-process through `voxasr` without ONNX Runtime:
 
 | Situation | Recommended model(s) |
 |-----------|----------------------|
-| English or 25 European languages (best all-around) | Parakeet GGUF: `parakeet-ultra-Q8_0.gguf`, `parakeet-tdt-0.6b-v3` (GGUF), or `parakeet-tdt-0.6b-v2` (English). Also NVIDIA `canary-1b-v2` (25 European languages + speech translation) |
+| English or 25 European languages (best all-around) | Parakeet GGUF: `parakeet-ultra-Q4_K_M.gguf` (486 MB, default for new installs), `parakeet-ultra-Q8_0.gguf`, `parakeet-tdt-0.6b-v3` (GGUF), or `parakeet-tdt-0.6b-v2` (English). Also NVIDIA `canary-1b-v2` (25 European languages + speech translation) |
 | High-accuracy multilingual (14 languages) with built-in Clean Verbatim | Cohere Transcribe 2.0 / 2.0 Nano GGUF (`[cohere] transcript_mode = "clean"` or `"verbatim"`) |
 | Chinese, Japanese, Korean, Cantonese | `SenseVoiceSmall-Q8_0.gguf`, `Qwen3-ASR` GGUF (~30 languages), `moonshine-base-ja-Q8_0.gguf`, `paraformer` GGUF, or `whisper` `large-v3-turbo` |
 | Broadest multilingual / rare languages | Whisper (`large-v3-turbo` on GPU, `small` on CPU), `omnilingual-300m-Q8_0.gguf`, `dolphin-base-Q8_0.gguf`, `voxtral-mini-3b`, or `kyutai-stt-1b` |
@@ -138,7 +138,7 @@ records short voice samples and benchmarks installed models locally.
 
 ### Acceleration
 
-In 2.0, GPU acceleration is built into the single binary via `dlopen` Vulkan —
+In 2.0, GPU acceleration is built into the single binary via `dlopen` Vulkan -
 never run `sudo voxtype setup gpu` or swap binaries:
 
 | Hardware | Configuration |
@@ -250,7 +250,7 @@ After the user approves the plan:
 1. Ask the user to dictate one sentence. Acceleration is verified after a model loads.
 2. Run `voxtype info accel` to confirm CPU SIMD / Vulkan / Hexagon selection.
 3. Run `voxtype status --format json --extended` to confirm active engine and model.
-4. Run `voxtype doctor` — every active check should be `✓`.
+4. Run `voxtype doctor` - every active check should be `✓`.
 5. If the daemon fails to start, read `journalctl --user -u voxtype -n 50` (or
    `journalctl _SYSTEMD_USER_UNIT=voxtype.service -n 50`). To undo everything,
    restore `config.toml.bak` and restart.
@@ -273,7 +273,7 @@ the user choose. Every `output.*` setting requires a daemon restart.
   set `output.paste_keys` to `ctrl+shift+v` or `shift+insert`.
 - **Keep the clipboard:** `voxtype config set output.restore_clipboard true`.
 - **Typing drivers and order (`output.driver_order`):**
-  - `wtype` (wlroots Wayland: Hyprland, Sway, River — best Unicode/CJK)
+  - `wtype` (wlroots Wayland: Hyprland, Sway, River - best Unicode/CJK)
   - `kwin-type` (opt-in KDE Plasma Wayland driver)
   - `eitype` (GNOME, KDE via libei)
   - `uinput` (opt-in clipboard-free Linux kernel driver)

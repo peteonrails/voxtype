@@ -9,16 +9,16 @@
     <!-- Open Graph / Social Media -->
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://voxtype.io/news/">
-    <meta property="og:title" content="Voxtype v2.0.0: One Unified Binary, Native GGUF Engines, Voxtype Cloud Plans">
-    <meta property="og:description" content="One unified binary per architecture backed by voxasr with runtime CPU SIMD, dlopen Vulkan GPU, and Snapdragon X Hexagon NPU detection. Zero ONNX Runtime, CUDA, or ROCm companion libraries. Adds Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai STT, and Voxtype Cloud Pro/Enterprise previews.">
+    <meta property="og:title" content="Voxtype v2.0.1: Parakeet Ultra Default, wtype Hardening, Qwen3-ASR Q8_0, and macOS Fixes">
+    <meta property="og:description" content="Fixes every launch-day 2.0.0 bug across Linux and macOS, defaults new installs to parakeet-ultra-Q4_K_M.gguf, pipes wtype over stdin, loads Handy Qwen3-ASR Q8_0 GGUFs natively, and fixes macOS paste mode, daemon lock reaping, and invalid hotkey checks.">
     <meta property="og:image" content="https://voxtype.io/images/gpu-isolation.png">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
 
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="Voxtype v2.0.0: One Unified Binary, Native GGUF Engines, Voxtype Cloud Plans">
-    <meta name="twitter:description" content="One unified binary per architecture backed by voxasr with runtime CPU SIMD, dlopen Vulkan GPU, and Snapdragon X Hexagon NPU detection. Zero ONNX Runtime, CUDA, or ROCm companion libraries. Adds Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai STT, and Voxtype Cloud Pro/Enterprise previews.">
+    <meta name="twitter:title" content="Voxtype v2.0.1: Parakeet Ultra Default, wtype Hardening, Qwen3-ASR Q8_0, and macOS Fixes">
+    <meta name="twitter:description" content="Fixes every launch-day 2.0.0 bug across Linux and macOS, defaults new installs to parakeet-ultra-Q4_K_M.gguf, pipes wtype over stdin, loads Handy Qwen3-ASR Q8_0 GGUFs natively, and fixes macOS paste mode, daemon lock reaping, and invalid hotkey checks.">
     <meta name="twitter:image" content="https://voxtype.io/images/gpu-isolation.png">
 
     <title>News & Updates | Voxtype</title>
@@ -74,6 +74,40 @@
     <!-- News Articles -->
     <main class="news-content">
         <div class="container">
+
+            <article class="news-article" id="v201">
+                <div class="article-meta">
+                    <time datetime="2026-12-30">December 30, 2026</time>
+                    <span class="article-tag">Release</span>
+                </div>
+                <h2>v2.0.1: Parakeet Ultra Default, wtype Hardening, Qwen3-ASR Q8_0, and macOS Fixes</h2>
+                <div class="article-body">
+                    <p>Voxtype 2.0.1 is out. It fixes every launch-day bug reported against 2.0.0 across Linux and macOS, and switches fresh installs to <code>parakeet-ultra-Q4_K_M.gguf</code> as the default model.</p>
+                    <p>Grab the updated binaries, <code>.deb</code>/<code>.rpm</code> packages, FUSE3 AppImages, or macOS disk image on <a href="https://github.com/peteonrails/voxtype/releases/tag/v2.0.1">GitHub Releases</a>.</p>
+
+                    <h3>Parakeet Ultra Q4_K_M for new installs</h3>
+                    <p>New installs, <code>voxtype setup first-run</code>, and <code>voxtype setup --download</code> now default to <code>parakeet-ultra-Q4_K_M.gguf</code> (486 MB, 25 European languages with automatic language detection). Existing <code>config.toml</code> files are untouched and keep whatever model you configured.</p>
+
+                    <h3>Linux typing, tray, and KDE Plasma fixes</h3>
+                    <ul>
+                        <li><strong>wtype stdin piping (#1306):</strong> Dictated text is now piped to <code>wtype -</code> over stdin with <code>LC_ALL=C.UTF-8</code> instead of passed in CLI arguments, and debug logs record only character and byte counts. Your transcripts no longer appear in <code>/proc/&lt;pid&gt;/cmdline</code> or <code>ps</code>.</li>
+                        <li><strong>wtype 0.5 and Hyprland hardening (#1307):</strong> <code>auto_submit</code> sends a literal newline over stdin instead of <code>-k Return</code>, <code>wtype &gt;= 0.5</code> skips the <code>-P Shift_L -p Shift_L</code> prefix that tripped <code>atx/wtype#71</code>, and focused XWayland windows on Hyprland return <code>InjectionFailed</code> so fallback output runs cleanly instead of typing garbled keycodes.</li>
+                        <li><strong>Clipboard fallback stays on clipboard (#1308):</strong> <code>fallback_to_clipboard = true</code> in <code>mode = "type"</code> copies to the clipboard instead of inserting an automatic <code>Ctrl+V</code> paste, and an explicit <code>driver_order</code> with no typing drivers stays narrowed to clipboard. Thanks to <a href="https://github.com/xxtj1xx">@xxtj1xx</a>.</li>
+                        <li><strong>Tray dismiss deadlock fixed (#1309):</strong> Clicking "Dismiss reminder" in the Linux system tray no longer freezes the tray D-Bus loop.</li>
+                        <li><strong>KDE Plasma taskbar icons (#1318):</strong> Desktop entries now match their Wayland window <code>app_id</code> (<code>io.voxtype.Settings.desktop</code>, <code>io.voxtype.Meetings.desktop</code>, <code>io.voxtype.History.desktop</code>) so KDE Plasma shows the Voxtype icon instead of a generic Wayland icon. Thanks to <a href="https://github.com/jidckii">@jidckii</a>.</li>
+                    </ul>
+
+                    <h3>Handy Qwen3-ASR Q8_0 GGUF loading (#1310)</h3>
+                    <p>Bumped <a href="https://github.com/peteonrails/voxasr">voxasr</a> to <code>864c5105</code> with support for Handy's <code>stt.qwen3_asr.*</code> metadata layout and explicit 30-language hinting. Both <code>Qwen3-ASR-0.6B-Q8_0.gguf</code> and <code>Qwen3-ASR-1.7B-Q8_0.gguf</code> now load natively on CPU and Vulkan GPU.</p>
+
+                    <h3>macOS fixes</h3>
+                    <ul>
+                        <li><strong>Native paste mode and Accessibility checks (#1315):</strong> <code>output.mode = "paste"</code> now uses a native macOS driver (<code>pbcopy</code> + <code>Cmd+V</code> via <code>CGEvent</code> with <code>osascript</code> fallback and clipboard restoration) instead of trying Linux paste tools. <code>voxtype doctor</code> checks Accessibility permission and gives TCC fix steps for Homebrew symlinks and ad-hoc signatures.</li>
+                        <li><strong>Daemon lock reaping (#1316):</strong> <code>Voxtype.app</code> and <code>menubar</code> reap exited daemon child processes, and <code>voxtype.lock</code> / <code>menubar.lock</code> now use kernel-released <code>flock(2)</code> locks so a stopped daemon cannot stay stuck as a zombie blocking restart.</li>
+                        <li><strong>Unusable hotkey warnings (#1317):</strong> <code>voxtype doctor</code> and daemon startup warn on macOS-unusable keys like <code>INSERT</code>, <code>F21</code>-<code>F24</code>, and PC-only keys, and Carbon virtual keycode mappings are fixed for <code>RIGHTCTRL</code>, <code>HOME</code>, <code>END</code>, <code>PAGEUP</code>, <code>PAGEDOWN</code>, and <code>DELETE</code>.</li>
+                    </ul>
+                </div>
+            </article>
 
             <article class="news-article" id="v200">
                 <div class="article-meta">

@@ -1,5 +1,5 @@
 Name:           voxtype
-Version:        2.0.0
+Version:        2.0.1
 Release:        1%{?dist}
 Summary:        Push-to-talk voice-to-text for Linux
 
@@ -175,8 +175,8 @@ install -D -m 644 packaging/completions/voxtype.fish \
     %{buildroot}%{_datadir}/fish/vendor_completions.d/voxtype.fish
 
 # Install configuration TUI launcher (.desktop entry + terminal-picker script)
-install -D -m 644 packaging/voxtype-configure.desktop \
-    %{buildroot}%{_datadir}/applications/voxtype-configure.desktop
+install -D -m 644 packaging/io.voxtype.Settings.desktop \
+    %{buildroot}%{_datadir}/applications/io.voxtype.Settings.desktop
 # Daemon desktop entry: gives the XDG portal an app-id ("voxtype") to name,
 # so consent dialogs show "Voxtype" instead of "some application".
 install -D -m 644 packaging/voxtype.desktop \
@@ -189,9 +189,11 @@ install -D -m 755 packaging/scripts/voxtype-configure-launcher \
 install -D -m 755 packaging/scripts/meeting-speaker-host \
     %{buildroot}%{vt_libdir}/meeting-speaker-host
 
-# Voxtype Meetings launcher entry, and the icon both entries use
-install -D -m 644 packaging/voxtype-meetings.desktop \
-    %{buildroot}%{_datadir}/applications/voxtype-meetings.desktop
+# Voxtype Meetings launcher entry, the History entry, and the icon they use
+install -D -m 644 packaging/io.voxtype.Meetings.desktop \
+    %{buildroot}%{_datadir}/applications/io.voxtype.Meetings.desktop
+install -D -m 644 packaging/io.voxtype.History.desktop \
+    %{buildroot}%{_datadir}/applications/io.voxtype.History.desktop
 install -D -m 644 assets/icon.svg \
     %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/voxtype.svg
 install -D -m 644 assets/icon.png \
@@ -317,10 +319,11 @@ fi
 %{_datadir}/bash-completion/completions/voxtype
 %{_datadir}/zsh/site-functions/_voxtype
 %{_datadir}/fish/vendor_completions.d/voxtype.fish
-%{_datadir}/applications/voxtype-configure.desktop
+%{_datadir}/applications/io.voxtype.Settings.desktop
 %{_datadir}/applications/voxtype.desktop
 %{_bindir}/voxtype-configure-launcher
-%{_datadir}/applications/voxtype-meetings.desktop
+%{_datadir}/applications/io.voxtype.Meetings.desktop
+%{_datadir}/applications/io.voxtype.History.desktop
 %{_datadir}/icons/hicolor/scalable/apps/voxtype.svg
 %{_datadir}/icons/hicolor/128x128/apps/voxtype.png
 
@@ -331,6 +334,19 @@ fi
 %{vt_libdir}/voxtype-meetings-gtk4
 
 %changelog
+* Wed Dec 30 2026 Peter Jackson <pete@peteonrails.com> - 2.0.1-1
+- Default new installs and `setup --download` to `parakeet-ultra-Q4_K_M.gguf`
+  while preserving existing configurations.
+- Pipe `wtype` text via stdin (`#1306`), harden `wtype 0.5` and Hyprland
+  XWayland handling (`#1307`), and keep type-mode clipboard fallback from
+  auto-pasting (`#1308`).
+- Fix Linux tray deadlock on "Dismiss reminder" (`#1309`) and name desktop
+  entries after their window app IDs (`#1318`).
+- Bump `voxasr` for Handy Qwen3-ASR 0.6B/1.7B Q8_0 GGUF loading (`#1310`).
+- macOS: native paste output and Accessibility checks (`#1315`), `flock`
+  instance locks and child zombie reaping (`#1316`), and unusable hotkey
+  warnings (`#1317`).
+
 * Tue Dec 29 2026 Peter Jackson <pete@peteonrails.com> - 2.0.0-1
 - Unified single-binary 2.0 release backed by voxasr (native GGUF engines,
   runtime CPU SIMD dispatch, dlopen Vulkan GPU acceleration, and cross-distro

@@ -93,6 +93,7 @@ pub mod hotkey_macos;
 pub mod http;
 pub mod language_selection;
 pub mod llm;
+pub mod lock;
 pub mod logging;
 pub mod meeting;
 pub mod meeting_offer;

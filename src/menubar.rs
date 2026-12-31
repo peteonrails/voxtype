@@ -4,12 +4,13 @@
 //! for controlling recording and configuring settings.
 
 use crate::config::{ActivationMode, Config, EngineLocation, OutputMode, TranscriptionEngine};
+use crate::lock::{ChildReaper, InstanceLock};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use objc2::AnyThread;
 use objc2_app_kit::{NSBitmapImageRep, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
-use pidlock::Pidlock;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -105,10 +106,19 @@ mod menu_ids {
 }
 
 /// Read state from file
-fn read_state_from_file(path: &PathBuf) -> VoxtypeState {
+fn read_state_from_file(path: &Path) -> VoxtypeState {
     std::fs::read_to_string(path)
         .map(|s| VoxtypeState::from_str(&s))
         .unwrap_or(VoxtypeState::Stopped)
+}
+
+/// Effective daemon state: always `Stopped` when no live daemon holds the
+/// lock, preventing a stale state file from displaying "Ready" after a crash.
+fn read_effective_state(path: &Path) -> VoxtypeState {
+    if !crate::daemon_status::is_daemon_running() {
+        return VoxtypeState::Stopped;
+    }
+    read_state_from_file(path)
 }
 
 /// Get the voxtype binary path.
@@ -131,10 +141,13 @@ fn get_voxtype_path() -> PathBuf {
     PathBuf::from("voxtype")
 }
 
-/// Execute voxtype command
-fn voxtype_cmd(args: &[&str]) {
+/// Execute voxtype command and register the child with `reaper` so it never
+/// remains as a `<defunct>` zombie after exiting.
+fn voxtype_cmd(args: &[&str], reaper: &ChildReaper) {
     let voxtype_path = get_voxtype_path();
-    let _ = std::process::Command::new(voxtype_path).args(args).spawn();
+    if let Ok(child) = std::process::Command::new(voxtype_path).args(args).spawn() {
+        reaper.track(child);
+    }
 }
 
 /// Execute voxtype command and wait for completion
@@ -148,8 +161,10 @@ fn voxtype_cmd_wait(args: &[&str]) -> bool {
 }
 
 /// Open a file or URL with the default application
-fn open_path(path: &str) {
-    let _ = std::process::Command::new("open").arg(path).spawn();
+fn open_path(path: &str, reaper: &ChildReaper) {
+    if let Ok(child) = std::process::Command::new("open").arg(path).spawn() {
+        reaper.track(child);
+    }
 }
 
 /// Check if LaunchAgent is installed
@@ -252,8 +267,49 @@ fn current_uid() -> Option<String> {
     (!uid.is_empty() && uid.chars().all(|c| c.is_ascii_digit())).then_some(uid)
 }
 
-/// Restart the daemon (#725).
-fn restart_daemon() {
+/// Spawn the daemon child with logs redirected to `~/Library/Logs/voxtype/`
+/// (matching `AppLaunch`) and attach a background reaper thread so exiting
+/// children never become `<defunct>` zombies (#1316).
+fn spawn_reaped_daemon(runtime_dir: &Path, state_file: &Path, state_changed: Arc<AtomicBool>) {
+    let voxtype_path = get_voxtype_path();
+    let mut cmd = std::process::Command::new(voxtype_path);
+    cmd.arg("daemon");
+
+    let logs_dir = dirs::home_dir()
+        .map(|h| h.join("Library/Logs/voxtype"))
+        .unwrap_or_else(|| PathBuf::from("/tmp/voxtype"));
+    if std::fs::create_dir_all(&logs_dir).is_ok() {
+        if let (Ok(stdout), Ok(stderr)) = (
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(logs_dir.join("stdout.log")),
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(logs_dir.join("stderr.log")),
+        ) {
+            cmd.stdout(stdout).stderr(stderr);
+        }
+    }
+
+    match cmd.spawn() {
+        Ok(child) => {
+            crate::lock::spawn_daemon_reaper(
+                child,
+                runtime_dir.to_path_buf(),
+                Some(state_file.to_path_buf()),
+                Some(state_changed),
+            );
+        }
+        Err(e) => {
+            tracing::error!("menubar: failed to spawn daemon: {}", e);
+        }
+    }
+}
+
+/// Restart the daemon (#725, #1316).
+fn restart_daemon(runtime_dir: &Path, state_file: &Path, state_changed: Arc<AtomicBool>) {
     // Try launchctl first with the expanded numeric UID; if it succeeds,
     // launchd handles stopping and relaunching the daemon on its own.
     if let Some(uid) = current_uid() {
@@ -279,12 +335,16 @@ fn restart_daemon() {
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    voxtype_cmd(&["daemon"]);
+    // Clear any stale unlocked artifacts (such as an orphaned `start_requested`
+    // or leftover lockfile from an exited daemon) before starting fresh.
+    crate::lock::cleanup_exited_daemon_artifacts(runtime_dir, Some(state_file), None);
+
+    spawn_reaped_daemon(runtime_dir, state_file, state_changed);
 }
 
 /// Show notification
-fn notify(title: &str, message: &str) {
-    let _ = std::process::Command::new("osascript")
+fn notify(title: &str, message: &str, reaper: &ChildReaper) {
+    if let Ok(child) = std::process::Command::new("osascript")
         .args([
             "-e",
             &format!(
@@ -292,7 +352,10 @@ fn notify(title: &str, message: &str) {
                 message, title
             ),
         ])
-        .spawn();
+        .spawn()
+    {
+        reaper.track(child);
+    }
 }
 
 /// Build the settings submenus
@@ -516,12 +579,18 @@ fn sf_symbol_icon(name: &str) -> Option<Icon> {
 /// This should be called from the main thread
 /// Note: This function never returns (runs the macOS event loop)
 pub fn run(state_file: PathBuf) -> ! {
+    run_with_daemon(state_file, None)
+}
+
+/// Run the menu bar application, optionally reaping a `voxtype-bin daemon`
+/// child spawned by `Voxtype.app` (`Commands::AppLaunch`).
+pub fn run_with_daemon(state_file: PathBuf, initial_daemon: Option<Child>) -> ! {
     println!("Starting Voxtype menu bar...");
     println!("State file: {}", state_file.display());
 
-    // Single instance check. The app launcher starts the daemon and the menubar
-    // together, so the runtime dir may not exist yet; without it the lock fails
-    // and the menubar would wrongly exit as "already running".
+    // Single instance check using flock(2) so a crashed or zombie menubar
+    // process never leaves a stale lock behind. The app launcher starts the
+    // daemon and the menubar together, so the runtime dir may not exist yet.
     let runtime_dir = Config::runtime_dir();
     if let Err(e) = std::fs::create_dir_all(&runtime_dir) {
         eprintln!(
@@ -532,18 +601,16 @@ pub fn run(state_file: PathBuf) -> ! {
         std::process::exit(1);
     }
     let lock_path = runtime_dir.join("menubar.lock");
-    let lock_path_str = lock_path.to_string_lossy().to_string();
-    let mut pidlock = Pidlock::new(&lock_path_str);
-
-    match pidlock.acquire() {
-        Ok(_) => {
+    let menubar_lock = match InstanceLock::acquire(&lock_path) {
+        Ok(lock) => {
             println!("Acquired menu bar lock");
+            lock
         }
         Err(_) => {
             eprintln!("Error: Another voxtype menubar instance is already running.");
             std::process::exit(1);
         }
-    }
+    };
 
     // Check if state file exists (daemon should be running)
     if !state_file.exists() {
@@ -558,7 +625,7 @@ pub fn run(state_file: PathBuf) -> ! {
     let (menu, status_item) = build_menu(&config);
 
     // Get initial state
-    let initial_state = read_state_from_file(&state_file);
+    let initial_state = read_effective_state(&state_file);
 
     // Update status item with initial state
     status_item.set_text(initial_state.status_text());
@@ -580,17 +647,34 @@ pub fn run(state_file: PathBuf) -> ! {
 
     // Track state
     let mut last_state = initial_state;
+    let mut last_liveness_check = Instant::now();
     let running = Arc::new(AtomicBool::new(true));
+    let reaper = ChildReaper::new();
 
     // Watch state file for changes via kqueue (instant notification, no polling)
     let state_changed = Arc::new(AtomicBool::new(false));
+
+    // Reap the initial daemon child spawned by AppLaunch immediately on exit
+    // so it never lingers as a `<defunct>` zombie (#1316).
+    if let Some(daemon_child) = initial_daemon {
+        crate::lock::spawn_daemon_reaper(
+            daemon_child,
+            runtime_dir.clone(),
+            Some(state_file.clone()),
+            Some(state_changed.clone()),
+        );
+    }
+
     let state_changed_writer = state_changed.clone();
     let watch_path = state_file.clone();
     let _watcher = {
         let mut watcher: RecommendedWatcher =
             notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                 if let Ok(event) = res {
-                    if matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
+                    if matches!(
+                        event.kind,
+                        EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
+                    ) {
                         state_changed_writer.store(true, Ordering::SeqCst);
                     }
                 }
@@ -620,6 +704,12 @@ pub fn run(state_file: PathBuf) -> ! {
     event_loop.set_activation_policy(ActivationPolicy::Accessory);
 
     event_loop.run(move |_event, _, control_flow| {
+        // Keep the flock(2) lock alive for the entire menubar lifetime.
+        let _ = &menubar_lock;
+
+        // Reap any finished helper child processes spawned by menu actions.
+        let _ = reaper.reap_exited();
+
         // Wake every 100ms to check menu events; state updates arrive via kqueue flag
         *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(100));
 
@@ -630,10 +720,10 @@ pub fn run(state_file: PathBuf) -> ! {
             match id {
                 // Recording controls
                 menu_ids::TOGGLE => {
-                    voxtype_cmd(&["record", "toggle"]);
+                    voxtype_cmd(&["record", "toggle"], &reaper);
                 }
                 menu_ids::CANCEL => {
-                    voxtype_cmd(&["record", "cancel"]);
+                    voxtype_cmd(&["record", "cancel"], &reaper);
                 }
 
                 // Engine selection (dynamic IDs)
@@ -647,6 +737,7 @@ pub fn run(state_file: PathBuf) -> ! {
                                     "Switched to {} engine. Restart daemon to apply.",
                                     engine.info().display_name
                                 ),
+                                &reaper,
                             );
                         }
                     }
@@ -658,6 +749,7 @@ pub fn run(state_file: PathBuf) -> ! {
                         notify(
                             "Voxtype",
                             "Switched to push-to-talk mode. Restart daemon to apply.",
+                            &reaper,
                         );
                     }
                 }
@@ -666,6 +758,7 @@ pub fn run(state_file: PathBuf) -> ! {
                         notify(
                             "Voxtype",
                             "Switched to toggle mode. Restart daemon to apply.",
+                            &reaper,
                         );
                     }
                 }
@@ -673,17 +766,17 @@ pub fn run(state_file: PathBuf) -> ! {
                 // Output mode
                 menu_ids::OUTPUT_TYPE => {
                     if set_output_mode(OutputMode::Type) {
-                        notify("Voxtype", "Output mode: Type text");
+                        notify("Voxtype", "Output mode: Type text", &reaper);
                     }
                 }
                 menu_ids::OUTPUT_CLIPBOARD => {
                     if set_output_mode(OutputMode::Clipboard) {
-                        notify("Voxtype", "Output mode: Copy to clipboard");
+                        notify("Voxtype", "Output mode: Copy to clipboard", &reaper);
                     }
                 }
                 menu_ids::OUTPUT_PASTE => {
                     if set_output_mode(OutputMode::Paste) {
-                        notify("Voxtype", "Output mode: Clipboard + Paste");
+                        notify("Voxtype", "Output mode: Clipboard + Paste", &reaper);
                     }
                 }
 
@@ -692,12 +785,12 @@ pub fn run(state_file: PathBuf) -> ! {
                     if is_autostart_enabled() {
                         // Disable
                         if voxtype_cmd_wait(&["setup", "launchd", "--uninstall"]) {
-                            notify("Voxtype", "Auto-start disabled");
+                            notify("Voxtype", "Auto-start disabled", &reaper);
                         }
                     } else {
                         // Enable
                         if voxtype_cmd_wait(&["setup", "launchd"]) {
-                            notify("Voxtype", "Auto-start enabled");
+                            notify("Voxtype", "Auto-start enabled", &reaper);
                         }
                     }
                 }
@@ -710,23 +803,26 @@ pub fn run(state_file: PathBuf) -> ! {
                         "tell application \"Terminal\" to do script \"{}\" & \" setup model\"",
                         voxtype_path.display()
                     );
-                    let _ = std::process::Command::new("osascript")
+                    if let Ok(child) = std::process::Command::new("osascript")
                         .args(["-e", &script])
-                        .spawn();
+                        .spawn()
+                    {
+                        reaper.track(child);
+                    }
                 }
                 menu_ids::OPEN_CONFIG => {
                     if let Some(config_path) = Config::default_path() {
-                        open_path(config_path.to_str().unwrap_or(""));
+                        open_path(config_path.to_str().unwrap_or(""), &reaper);
                     }
                 }
                 menu_ids::VIEW_LOGS => {
                     let home = dirs::home_dir().unwrap_or_default();
                     let log_path = home.join("Library/Logs/voxtype");
-                    open_path(log_path.to_str().unwrap_or(""));
+                    open_path(log_path.to_str().unwrap_or(""), &reaper);
                 }
                 menu_ids::RESTART_DAEMON => {
-                    notify("Voxtype", "Restarting daemon...");
-                    restart_daemon();
+                    notify("Voxtype", "Restarting daemon...", &reaper);
+                    restart_daemon(&runtime_dir, &state_file, state_changed.clone());
                 }
 
                 // Quit
@@ -740,7 +836,11 @@ pub fn run(state_file: PathBuf) -> ! {
                     if let Some(rest) = id.strip_prefix(menu_ids::MODEL_PREFIX) {
                         if let Some((engine_name, model_name)) = rest.split_once(':') {
                             if set_model(engine_name, model_name) {
-                                notify("Voxtype", &format!("Switched to model: {}", model_name));
+                                notify(
+                                    "Voxtype",
+                                    &format!("Switched to model: {}", model_name),
+                                    &reaper,
+                                );
                             }
                         }
                     }
@@ -750,9 +850,13 @@ pub fn run(state_file: PathBuf) -> ! {
             }
         }
 
-        // Update state when file watcher signals a change
-        if state_changed.swap(false, Ordering::SeqCst) {
-            let new_state = read_state_from_file(&state_file);
+        // Update state when file watcher or daemon reaper signals a change,
+        // and periodically re-check daemon liveness in case an external daemon
+        // exited without updating the state file.
+        let periodic_check = last_liveness_check.elapsed() >= Duration::from_millis(500);
+        if state_changed.swap(false, Ordering::SeqCst) || periodic_check {
+            last_liveness_check = Instant::now();
+            let new_state = read_effective_state(&state_file);
 
             if new_state != last_state {
                 match sf_symbol_icon(new_state.sf_symbol()) {

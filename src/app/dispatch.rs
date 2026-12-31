@@ -115,22 +115,36 @@ pub(crate) async fn dispatch(
             // First-launch auto-setup: create config and download model if needed
             super::macos::first_launch_setup(&config).await;
 
-            // Kill any existing instances
+            // Kill any existing daemon or standalone menubar instances (both CLI
+            // `voxtype` and app-bundle `voxtype-bin`).
             let _ = std::process::Command::new("pkill")
-                .args(["-9", "-f", "voxtype daemon"])
+                .args(["-9", "-f", "voxtype(-bin)? daemon"])
                 .status();
             let _ = std::process::Command::new("pkill")
-                .args(["-9", "-f", "voxtype menubar"])
+                .args(["-9", "-f", "voxtype(-bin)? menubar"])
                 .status();
-            let runtime_dir = config::Config::runtime_dir();
-            let _ = std::fs::remove_file(runtime_dir.join("voxtype.lock"));
-            let _ = std::fs::remove_file(runtime_dir.join("menubar.lock"));
 
-            // Start daemon as a child process with logging
+            // Wait briefly for killed processes to finish exiting and release
+            // their kernel flock(2) locks before spawning the fresh daemon.
+            let runtime_dir = config::Config::runtime_dir();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while std::time::Instant::now() < deadline
+                && voxtype::daemon_status::is_daemon_running()
+            {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            let _ =
+                voxtype::lock::remove_stale_if_unlocked(&runtime_dir.join("voxtype.lock"), None);
+            let _ =
+                voxtype::lock::remove_stale_if_unlocked(&runtime_dir.join("menubar.lock"), None);
+
+            // Start daemon as a child process with logging, passing its handle
+            // to the menubar loop so it is reaped cleanly on exit and never
+            // left as a `<defunct>` zombie (#1316).
             let exe = std::env::current_exe()?;
             let stdout = std::fs::File::create(logs_dir.join("stdout.log"))?;
             let stderr = std::fs::File::create(logs_dir.join("stderr.log"))?;
-            let _daemon = std::process::Command::new(&exe)
+            let daemon_child = std::process::Command::new(&exe)
                 .arg("daemon")
                 .stdout(stdout)
                 .stderr(stderr)
@@ -140,7 +154,7 @@ pub(crate) async fn dispatch(
             let state_file = config
                 .resolve_state_file()
                 .ok_or_else(|| anyhow::anyhow!("state_file not configured"))?;
-            menubar::run(state_file);
+            menubar::run_with_daemon(state_file, Some(daemon_child));
         }
 
         Commands::Transcribe {
