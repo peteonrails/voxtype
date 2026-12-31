@@ -162,6 +162,27 @@ pub const fn is_retired_onnx_engine(engine: &str) -> bool {
     )
 }
 
+/// Whether a local model supports live streaming (`streaming = true`).
+pub fn model_supports_streaming(engine: &str, model: &str) -> bool {
+    match engine {
+        "whisper" | "parakeet" | "cohere" => true,
+        "gguf" => model::is_streaming_compatible_gguf(model),
+        #[cfg(feature = "openvino-whisper")]
+        "openvino" => true,
+        _ => false,
+    }
+}
+
+/// Honest streaming/offline capability label shared across `voxtype info models`,
+/// setup, terminal settings (`voxtype configure`), and graphical settings.
+pub fn model_streaming_capability_label(engine: &str, model: &str) -> &'static str {
+    if model_supports_streaming(engine, model) {
+        "streaming + offline"
+    } else {
+        "offline only"
+    }
+}
+
 /// Models voxtype 2.0 knows how to download for `engine`.
 pub fn model_catalog(engine: &str) -> Vec<&'static str> {
     match engine {
@@ -694,6 +715,9 @@ pub fn override_config(
     }
     if let Some(cohere) = config.cohere.as_mut() {
         cohere.streaming = false;
+    }
+    if let Some(gguf) = config.gguf.as_mut() {
+        gguf.streaming = false;
     }
     if let Some(openvino) = config.openvino.as_mut() {
         openvino.streaming = false;
@@ -1522,5 +1546,51 @@ mod tests {
             &breeze_str,
             &OverrideRoute::WhisperManager
         ));
+    }
+
+    #[test]
+    fn gguf_streaming_capabilities_distinguish_moonshine_streaming_from_offline_models() {
+        assert!(model_supports_streaming(
+            "gguf",
+            "moonshine-streaming-small-Q8_0.gguf"
+        ));
+        assert_eq!(
+            model_streaming_capability_label("gguf", "moonshine-streaming-small-Q8_0.gguf"),
+            "streaming + offline"
+        );
+        for offline in [
+            "moonshine-base-Q8_0.gguf",
+            "moonshine-tiny-Q8_0.gguf",
+            "SenseVoiceSmall-Q8_0.gguf",
+            "Qwen3-ASR-0.6B-Q8_0.gguf",
+            "paraformer-en-Q8_0.gguf",
+            "voxtral-mini-3b-Q4_K_M.gguf",
+        ] {
+            assert!(!model_supports_streaming("gguf", offline), "{offline}");
+            assert_eq!(
+                model_streaming_capability_label("gguf", offline),
+                "offline only",
+                "{offline}"
+            );
+        }
+
+        // Batch model overrides turn off gguf.streaming cleanly.
+        let streaming_gguf = Config {
+            engine: crate::config::TranscriptionEngine::Gguf,
+            gguf: Some(crate::config::GgufConfig {
+                model: "moonshine-streaming-small-Q8_0.gguf".into(),
+                architecture: "moonshine_streaming".into(),
+                language: "en".into(),
+                streaming: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let overridden = override_config(
+            &streaming_gguf,
+            crate::config::TranscriptionEngine::Gguf,
+            "moonshine-base-Q8_0.gguf",
+        );
+        assert!(!overridden.gguf.as_ref().unwrap().streaming);
     }
 }

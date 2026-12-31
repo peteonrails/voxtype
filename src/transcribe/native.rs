@@ -303,10 +303,17 @@ struct Stop {
     wake: Condvar,
 }
 
+/// Active native streaming engine configured on a [`NativeTranscriber`].
+#[derive(Clone, Copy, Debug)]
+enum NativeStreamMode {
+    Parakeet(voxasr::ParakeetStreamConfig),
+    Moonshine(voxasr::MoonshineStreamConfig),
+}
+
 pub struct NativeTranscriber {
     inner: Arc<Inner>,
     short_clips_are_cheap: bool,
-    parakeet_stream: Option<voxasr::ParakeetStreamConfig>,
+    stream_mode: Option<NativeStreamMode>,
     reaper: Option<Arc<Stop>>,
 }
 
@@ -440,7 +447,7 @@ impl NativeTranscriber {
             state: Mutex::new(State::default()),
         };
         let mut this = Self::start(inner, true);
-        this.parakeet_stream = parakeet_stream;
+        this.stream_mode = parakeet_stream.map(NativeStreamMode::Parakeet);
         // Load now, like the other engines: a bad file fails at startup
         // rather than mid-recording.
         this.inner.ensure_loaded(&mut lock(&this.inner.state))?;
@@ -512,16 +519,34 @@ impl NativeTranscriber {
         Ok(this)
     }
 
-    /// A `[gguf]` model of an architecture the engine has (see
-    /// [`transcribes`]): GigaAM RNN-T, Nemotron ASR or SenseVoice. The GGUF
-    /// worker takes every other file.
+    /// A `[gguf]` model of an architecture the native engine supports (see
+    /// [`transcribes`]): offline inference for all supported checkpoints, plus
+    /// true stateful live streaming for `moonshine_streaming` when
+    /// `[gguf] streaming = true`.
     pub fn gguf(config: &GgufConfig, inference: &InferenceConfig) -> Result<Self, TranscribeError> {
         if config.streaming {
-            return Err(TranscribeError::ConfigError(
-                "[gguf] streaming = true is not implemented; these checkpoints run offline only. \
-                 Set streaming = false or keep the existing engine. Config unchanged."
-                    .to_string(),
-            ));
+            let configured_arch = config.architecture.trim();
+            if !configured_arch.is_empty()
+                && !crate::setup::model::gguf_architecture_supports_streaming(configured_arch)
+            {
+                return Err(TranscribeError::ConfigError(format!(
+                    "[gguf] streaming = true is not supported for '{configured_arch}' checkpoints; \
+                     they run offline only. Set streaming = false or choose a streaming-capable \
+                     checkpoint (such as moonshine-streaming-small-Q8_0.gguf). Config unchanged."
+                )));
+            }
+            if configured_arch.is_empty() {
+                if let Some(meta) = crate::setup::model::find_pending_gguf_model(&config.model) {
+                    if !crate::setup::model::gguf_architecture_supports_streaming(meta.arch) {
+                        return Err(TranscribeError::ConfigError(format!(
+                            "[gguf] streaming = true is not supported for '{}' ({}) checkpoints; \
+                             they run offline only. Set streaming = false or choose a \
+                             streaming-capable checkpoint. Config unchanged.",
+                            meta.name, meta.arch
+                        )));
+                    }
+                }
+            }
         }
         let path = resolve_model(&config.model)?;
         let info = voxasr::Runtime::inspect(&path).map_err(|e| {
@@ -539,6 +564,32 @@ impl NativeTranscriber {
                 info.architecture, info.head
             )));
         }
+        let stream_mode = if config.streaming {
+            if !crate::setup::model::gguf_architecture_supports_streaming(&info.architecture)
+                || !info.supports_streaming()
+            {
+                return Err(TranscribeError::ConfigError(format!(
+                    "[gguf] streaming = true is not supported for '{}' checkpoints; \
+                     they run offline only. Set streaming = false or choose a streaming-capable \
+                     checkpoint (such as moonshine-streaming-small-Q8_0.gguf). Config unchanged.",
+                    info.architecture
+                )));
+            }
+            if config.on_demand_loading {
+                None
+            } else {
+                let cfg = voxasr::MoonshineStreamConfig::default()
+                    .validate()
+                    .map_err(|e| {
+                        TranscribeError::ConfigError(format!(
+                            "Invalid Moonshine streaming config: {e}"
+                        ))
+                    })?;
+                Some(NativeStreamMode::Moonshine(cfg))
+            }
+        } else {
+            None
+        };
         let language = match config.language.trim() {
             "" | "auto" => None,
             value => Some(value.to_string()),
@@ -575,7 +626,8 @@ impl NativeTranscriber {
             runtime: registry().runtime(threads)?,
             state: Mutex::new(State::default()),
         };
-        let this = Self::start(inner, true);
+        let mut this = Self::start(inner, true);
+        this.stream_mode = stream_mode;
         {
             // Load now and try the language, so a bad file or an unknown
             // language fails at startup rather than mid-recording.
@@ -605,7 +657,7 @@ impl NativeTranscriber {
             // Parakeet's encoder runs on the clip's own length (no 30 s
             // padding), so a short clip costs proportionally less.
             short_clips_are_cheap,
-            parakeet_stream: None,
+            stream_mode: None,
             reaper,
         }
     }
@@ -1052,7 +1104,7 @@ impl Transcriber for NativeTranscriber {
     }
 
     fn as_streaming(&self) -> Option<&dyn super::StreamingTranscriber> {
-        self.parakeet_stream
+        self.stream_mode
             .is_some()
             .then_some(self as &dyn super::StreamingTranscriber)
     }
@@ -1077,42 +1129,169 @@ fn diff_cumulative(prev: &str, next: &str) -> (usize, String) {
     (backspace, suffix)
 }
 
+enum ActiveNativeStream {
+    Parakeet(voxasr::ParakeetStream),
+    Moonshine(voxasr::MoonshineStream),
+}
+
+impl ActiveNativeStream {
+    fn open(
+        model: &Arc<voxasr::Model>,
+        mode: NativeStreamMode,
+        language: Option<&str>,
+    ) -> Result<Self, voxasr::Error> {
+        match mode {
+            NativeStreamMode::Parakeet(cfg) => {
+                let mut stream = model.parakeet_stream(cfg)?;
+                if let Some(lang) = language {
+                    stream.set_language(Some(lang))?;
+                }
+                Ok(Self::Parakeet(stream))
+            }
+            NativeStreamMode::Moonshine(cfg) => Ok(Self::Moonshine(model.moonshine_stream(cfg)?)),
+        }
+    }
+
+    fn feed(&mut self, chunk: &[f32]) -> Result<Option<String>, voxasr::Error> {
+        match self {
+            Self::Parakeet(stream) => stream.feed(chunk),
+            Self::Moonshine(stream) => stream.feed(chunk).map(|opt| opt.map(|u| u.text)),
+        }
+    }
+
+    fn finish(&mut self) -> Result<voxasr::Transcript, voxasr::Error> {
+        match self {
+            Self::Parakeet(stream) => stream.flush(),
+            Self::Moonshine(stream) => stream.finish(),
+        }
+    }
+}
+
+enum NextStreamInput {
+    Chunk(Vec<f32>),
+    Eof,
+    Cancelled,
+}
+
+impl NativeTranscriber {
+    fn open_stream(
+        &self,
+        mode: NativeStreamMode,
+    ) -> Result<(ActiveNativeStream, Option<String>), TranscribeError> {
+        let (model, gpu) = {
+            let mut state = lock(&self.inner.state);
+            self.inner.end_quarantine(&mut state);
+            self.inner.ensure_loaded(&mut state)?;
+            state.last_use = Some(Instant::now());
+            let loaded = state.loaded.as_ref().expect("loaded above");
+            (loaded.model.clone(), loaded.gpu.clone())
+        };
+        let opened = {
+            let _phase = gpu
+                .as_deref()
+                .map(|g| crate::gpu_quarantine::phase(ENGINE, g, "prepare"));
+            ActiveNativeStream::open(&model, mode, self.inner.language.as_deref())
+        };
+        match opened {
+            Ok(stream) => Ok((stream, gpu)),
+            Err(e) if e.device_lost() => {
+                let device = gpu.unwrap_or_else(|| "cpu".into());
+                self.inner.device_lost(&device, &e);
+                let cpu_model = {
+                    let mut state = lock(&self.inner.state);
+                    self.inner.ensure_loaded(&mut state)?;
+                    state.last_use = Some(Instant::now());
+                    state.loaded.as_ref().expect("loaded above").model.clone()
+                };
+                let stream =
+                    ActiveNativeStream::open(&cpu_model, mode, self.inner.language.as_deref())
+                        .map_err(|err| {
+                            TranscribeError::InitFailed(format!(
+                                "Failed to start {} stream on CPU after losing GPU: {err}",
+                                self.inner.name
+                            ))
+                        })?;
+                Ok((stream, None))
+            }
+            Err(voxasr::Error::Model(msg)) => Err(TranscribeError::ConfigError(format!(
+                "Invalid {} stream configuration: {msg}",
+                self.inner.name
+            ))),
+            Err(e) => Err(TranscribeError::InitFailed(format!(
+                "Failed to start {} stream: {e}",
+                self.inner.name
+            ))),
+        }
+    }
+}
+
 impl super::StreamingTranscriber for NativeTranscriber {
     fn start_stream(
         &self,
         mut samples_rx: tokio::sync::mpsc::Receiver<Vec<f32>>,
     ) -> Result<super::StreamHandle, TranscribeError> {
-        let stream_cfg = self.parakeet_stream.ok_or_else(|| {
+        let stream_mode = self.stream_mode.ok_or_else(|| {
             TranscribeError::ConfigError("Streaming is not enabled on this transcriber".into())
         })?;
-        let model = {
-            let mut state = lock(&self.inner.state);
-            self.inner.ensure_loaded(&mut state)?;
-            state.last_use = Some(Instant::now());
-            state.loaded.as_ref().expect("loaded above").model.clone()
-        };
-        let mut stream = model.parakeet_stream(stream_cfg).map_err(|e| {
-            TranscribeError::InitFailed(format!("Failed to start Parakeet stream: {e}"))
-        })?;
-        if let Some(ref lang) = self.inner.language {
-            stream.set_language(Some(lang)).map_err(|e| {
-                TranscribeError::ConfigError(format!("Invalid stream language: {e}"))
-            })?;
-        }
+        let (stream, gpu) = self.open_stream(stream_mode)?;
 
         let (events_tx, events_rx) = tokio::sync::mpsc::channel(64);
-        let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel();
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
         let inner = self.inner.clone();
+        let rt_handle = tokio::runtime::Handle::current();
 
         let task = tokio::task::spawn_blocking(move || {
+            let mut stream = stream;
+            let mut cancel_rx = Some(cancel_rx);
             let mut emitted = String::new();
             let mut cancelled = false;
-            while let Some(chunk) = samples_rx.blocking_recv() {
-                if cancel_rx.try_recv().is_ok() {
-                    cancelled = true;
-                    break;
-                }
-                match stream.feed(&chunk) {
+            let mut receiver_dropped = false;
+
+            loop {
+                let next = rt_handle.block_on(async {
+                    if let Some(rx) = cancel_rx.as_mut() {
+                        tokio::select! {
+                            biased;
+                            res = rx => {
+                                cancel_rx = None;
+                                if res.is_ok() {
+                                    NextStreamInput::Cancelled
+                                } else {
+                                    match samples_rx.recv().await {
+                                        Some(chunk) => NextStreamInput::Chunk(chunk),
+                                        None => NextStreamInput::Eof,
+                                    }
+                                }
+                            }
+                            chunk = samples_rx.recv() => match chunk {
+                                Some(chunk) => NextStreamInput::Chunk(chunk),
+                                None => NextStreamInput::Eof,
+                            },
+                        }
+                    } else {
+                        match samples_rx.recv().await {
+                            Some(chunk) => NextStreamInput::Chunk(chunk),
+                            None => NextStreamInput::Eof,
+                        }
+                    }
+                });
+
+                let chunk = match next {
+                    NextStreamInput::Chunk(chunk) => chunk,
+                    NextStreamInput::Eof => break,
+                    NextStreamInput::Cancelled => {
+                        cancelled = true;
+                        break;
+                    }
+                };
+
+                let feed_res = {
+                    let _phase = gpu
+                        .as_deref()
+                        .map(|g| crate::gpu_quarantine::phase(ENGINE, g, "transcribe"));
+                    stream.feed(&chunk)
+                };
+                match feed_res {
                     Ok(Some(cumulative)) => {
                         let (bs, suffix) = diff_cumulative(&emitted, &cumulative);
                         if bs > 0 || !suffix.is_empty() {
@@ -1130,22 +1309,48 @@ impl super::StreamingTranscriber for NativeTranscriber {
                             };
                             emitted = cumulative;
                             if events_tx.blocking_send(ev).is_err() {
+                                receiver_dropped = true;
                                 break;
                             }
                         }
                     }
                     Ok(None) => {}
                     Err(e) => {
+                        let lost_device = e
+                            .device_lost()
+                            .then(|| gpu.clone().unwrap_or_else(|| "cpu".into()));
+                        let msg = e.to_string();
+                        // Release GPU stream buffers before dropping/reloading the model.
+                        drop(stream);
+                        if let Some(device) = lost_device {
+                            inner.device_lost(&device, &e);
+                        }
+                        lock(&inner.state).last_use = Some(Instant::now());
+                        inner.after_call();
                         let _ = events_tx.blocking_send(super::StreamingEvent::Error(
-                            TranscribeError::InferenceFailed(e.to_string()),
+                            TranscribeError::InferenceFailed(msg.clone()),
                         ));
                         let _ = events_tx.blocking_send(super::StreamingEvent::Ended);
-                        return Err(TranscribeError::InferenceFailed(e.to_string()));
+                        return Err(TranscribeError::InferenceFailed(msg));
                     }
                 }
             }
-            if !cancelled {
-                match stream.flush() {
+
+            if !cancelled
+                && !receiver_dropped
+                && cancel_rx.as_mut().is_some_and(|rx| rx.try_recv().is_ok())
+            {
+                cancelled = true;
+            }
+
+            if !cancelled && !receiver_dropped {
+                let finish_res = {
+                    let _phase = gpu
+                        .as_deref()
+                        .map(|g| crate::gpu_quarantine::phase(ENGINE, g, "transcribe"));
+                    stream.finish()
+                };
+                match finish_res {
                     Ok(tr) => {
                         let final_text = tr.text.trim().to_string();
                         let (bs, suffix) = diff_cumulative(&emitted, &final_text);
@@ -1164,13 +1369,28 @@ impl super::StreamingTranscriber for NativeTranscriber {
                         let _ = events_tx.blocking_send(ev);
                     }
                     Err(e) => {
+                        let lost_device = e
+                            .device_lost()
+                            .then(|| gpu.clone().unwrap_or_else(|| "cpu".into()));
+                        let msg = e.to_string();
+                        drop(stream);
+                        if let Some(device) = lost_device {
+                            inner.device_lost(&device, &e);
+                        }
+                        lock(&inner.state).last_use = Some(Instant::now());
+                        inner.after_call();
                         let _ = events_tx.blocking_send(super::StreamingEvent::Error(
-                            TranscribeError::InferenceFailed(e.to_string()),
+                            TranscribeError::InferenceFailed(msg.clone()),
                         ));
+                        let _ = events_tx.blocking_send(super::StreamingEvent::Ended);
+                        return Err(TranscribeError::InferenceFailed(msg));
                     }
                 }
             }
+
+            drop(stream);
             lock(&inner.state).last_use = Some(Instant::now());
+            inner.after_call();
             let _ = events_tx.blocking_send(super::StreamingEvent::Ended);
             Ok(())
         });
@@ -1183,7 +1403,11 @@ impl super::StreamingTranscriber for NativeTranscriber {
     }
 
     fn revises_typed_partials(&self) -> Option<&'static str> {
-        Some("[parakeet] streaming = false")
+        match self.stream_mode {
+            Some(NativeStreamMode::Parakeet(_)) => Some("[parakeet] streaming = false"),
+            Some(NativeStreamMode::Moonshine(_)) => Some("[gguf] streaming = false"),
+            None => None,
+        }
     }
 }
 
@@ -1970,15 +2194,324 @@ mod tests {
 
     #[test]
     fn gguf_streaming_is_a_config_error() {
-        let cfg = GgufConfig {
-            model: "/nonexistent/x.gguf".into(),
+        // Explicit offline-only architecture rejects streaming before disk I/O.
+        for arch in [
+            "sensevoice",
+            "moonshine",
+            "paraformer",
+            "qwen3_asr",
+            "voxtral",
+        ] {
+            let cfg = GgufConfig {
+                model: "/nonexistent/x.gguf".into(),
+                architecture: arch.into(),
+                streaming: true,
+                ..Default::default()
+            };
+            let err = NativeTranscriber::gguf(&cfg, &InferenceConfig::default())
+                .err()
+                .unwrap();
+            assert!(
+                matches!(err, TranscribeError::ConfigError(_)),
+                "{arch}: {err}"
+            );
+            assert!(err.to_string().contains("offline only"), "{arch}: {err}");
+        }
+
+        // Known offline-only catalog model rejects streaming even when architecture is empty.
+        let catalog_offline = GgufConfig {
+            model: "moonshine-base-Q8_0.gguf".into(),
+            architecture: String::new(),
             streaming: true,
             ..Default::default()
         };
-        let err = NativeTranscriber::gguf(&cfg, &InferenceConfig::default())
+        let err = NativeTranscriber::gguf(&catalog_offline, &InferenceConfig::default())
             .err()
             .unwrap();
         assert!(matches!(err, TranscribeError::ConfigError(_)), "{err}");
+
+        // Valid streaming architecture resolves the model file and reports missing/corrupt files.
+        let missing_ms = GgufConfig {
+            model: "/nonexistent/moonshine-streaming-small-Q8_0.gguf".into(),
+            architecture: "moonshine_streaming".into(),
+            streaming: true,
+            ..Default::default()
+        };
+        let err = NativeTranscriber::gguf(&missing_ms, &InferenceConfig::default())
+            .err()
+            .unwrap();
+        assert!(matches!(err, TranscribeError::ModelNotFound(_)), "{err}");
+
+        // Corrupt GGUF file fails cleanly during inspection.
+        let dir = tempfile::tempdir().unwrap();
+        let corrupt = dir.path().join("corrupt-moonshine.gguf");
+        std::fs::write(&corrupt, b"not-a-gguf").unwrap();
+        let corrupt_cfg = GgufConfig {
+            model: corrupt.to_string_lossy().into_owned(),
+            architecture: "moonshine_streaming".into(),
+            streaming: true,
+            ..Default::default()
+        };
+        let err = NativeTranscriber::gguf(&corrupt_cfg, &InferenceConfig::default())
+            .err()
+            .unwrap();
+        assert!(matches!(err, TranscribeError::InitFailed(_)), "{err}");
+
+        // Stub GGUF header whose architecture is offline-only (sensevoice) rejects streaming
+        // even when config.architecture is left empty.
+        let stub = dir.path().join("custom-offline.gguf");
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"GGUF");
+        buf.extend_from_slice(&3u32.to_le_bytes());
+        buf.extend_from_slice(&0u64.to_le_bytes());
+        buf.extend_from_slice(&1u64.to_le_bytes());
+        let key = b"general.architecture";
+        buf.extend_from_slice(&(key.len() as u64).to_le_bytes());
+        buf.extend_from_slice(key);
+        buf.extend_from_slice(&8u32.to_le_bytes());
+        let val = b"sensevoice";
+        buf.extend_from_slice(&(val.len() as u64).to_le_bytes());
+        buf.extend_from_slice(val);
+        std::fs::write(&stub, &buf).unwrap();
+        let stub_cfg = GgufConfig {
+            model: stub.to_string_lossy().into_owned(),
+            architecture: String::new(),
+            streaming: true,
+            ..Default::default()
+        };
+        let err = NativeTranscriber::gguf(&stub_cfg, &InferenceConfig::default())
+            .err()
+            .unwrap();
+        assert!(matches!(err, TranscribeError::ConfigError(_)), "{err}");
+        assert!(err.to_string().contains("offline only"), "{err}");
+    }
+
+    fn apply_streaming_event(buf: &mut String, ev: &super::super::StreamingEvent) {
+        match ev {
+            super::super::StreamingEvent::Partial { text, .. }
+            | super::super::StreamingEvent::Final { text, .. } => {
+                buf.push_str(text);
+            }
+            super::super::StreamingEvent::RevisePartial {
+                backspace, text, ..
+            }
+            | super::super::StreamingEvent::Replace {
+                backspace, text, ..
+            } => {
+                let keep = buf.chars().count().saturating_sub(*backspace);
+                *buf = buf.chars().take(keep).collect();
+                buf.push_str(text);
+            }
+            super::super::StreamingEvent::Ended | super::super::StreamingEvent::Error(_) => {}
+        }
+    }
+
+    fn find_real_moonshine_streaming_model() -> Option<std::path::PathBuf> {
+        if let Ok(path) = std::env::var("VOXTYPE_TEST_MOONSHINE_STREAMING_GGUF") {
+            let p = std::path::PathBuf::from(path);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        let default = Config::models_dir().join("moonshine-streaming-small-Q8_0.gguf");
+        default.is_file().then_some(default)
+    }
+
+    #[tokio::test]
+    async fn moonshine_streaming_real_model_offline_streaming_and_cancel() {
+        let Some(model_path) = find_real_moonshine_streaming_model() else {
+            eprintln!(
+                "skipping real-model Moonshine Streaming test (moonshine-streaming-small-Q8_0.gguf not present)"
+            );
+            return;
+        };
+
+        let wav_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/vad/speech_long.wav");
+        let wav_bytes = std::fs::read(&wav_path).expect("read speech_long.wav");
+        let pcm = voxasr::wav::parse(&wav_bytes).expect("parse 16 kHz mono WAV");
+        assert!(!pcm.is_empty());
+
+        // 1. Offline mode (streaming = false) transcribes on both CPU and auto (Vulkan/CPU)
+        //    and does not expose StreamingTranscriber.
+        let offline_cfg = GgufConfig {
+            model: model_path.to_string_lossy().into_owned(),
+            architecture: "moonshine_streaming".into(),
+            language: "en".into(),
+            streaming: false,
+            ..Default::default()
+        };
+        let cpu_inference = InferenceConfig {
+            device: Some("cpu".into()),
+            ..Default::default()
+        };
+        let cpu_offline_tx = NativeTranscriber::gguf(&offline_cfg, &cpu_inference)
+            .expect("load moonshine_streaming offline on CPU");
+        assert!(cpu_offline_tx.as_streaming().is_none());
+        let cpu_offline_text = cpu_offline_tx
+            .transcribe(&pcm)
+            .expect("CPU offline moonshine_streaming transcribe");
+        eprintln!(
+            "MOONSHINE OFFLINE [{}]: {cpu_offline_text}",
+            cpu_offline_tx
+                .runtime_metadata()
+                .backend
+                .unwrap_or_else(|| "cpu".into())
+        );
+        assert!(
+            !cpu_offline_text.trim().is_empty(),
+            "CPU offline transcript must not be empty"
+        );
+
+        let offline_tx = NativeTranscriber::gguf(&offline_cfg, &InferenceConfig::default())
+            .expect("load moonshine_streaming offline");
+        assert!(offline_tx.as_streaming().is_none());
+        let offline_text = offline_tx
+            .transcribe(&pcm)
+            .expect("offline moonshine_streaming transcribe");
+        let backend = offline_tx
+            .runtime_metadata()
+            .backend
+            .unwrap_or_else(|| "unknown".into());
+        eprintln!("MOONSHINE OFFLINE [{backend}]: {offline_text}");
+        assert!(
+            !offline_text.trim().is_empty(),
+            "offline transcript must not be empty"
+        );
+        assert_eq!(
+            offline_text.trim(),
+            cpu_offline_text.trim(),
+            "CPU and default/Vulkan offline transcripts should agree"
+        );
+
+        // 2. On-demand loading keeps streaming disabled on the transcriber even when streaming = true.
+        let on_demand_cfg = GgufConfig {
+            model: model_path.to_string_lossy().into_owned(),
+            architecture: "moonshine_streaming".into(),
+            language: "en".into(),
+            streaming: true,
+            on_demand_loading: true,
+            ..Default::default()
+        };
+        let on_demand_tx = NativeTranscriber::gguf(&on_demand_cfg, &InferenceConfig::default())
+            .expect("load moonshine_streaming on-demand");
+        assert!(on_demand_tx.as_streaming().is_none());
+
+        // 3. Live streaming mode (streaming = true): feed 160 ms chunks, verify incremental
+        //    partials/revisions arrive before EOF and reconstructed final text matches offline.
+        let stream_cfg = GgufConfig {
+            model: model_path.to_string_lossy().into_owned(),
+            architecture: "moonshine_streaming".into(),
+            language: "en".into(),
+            streaming: true,
+            ..Default::default()
+        };
+        let stream_tx = NativeTranscriber::gguf(&stream_cfg, &InferenceConfig::default())
+            .expect("load moonshine_streaming for live streaming");
+        let streaming = stream_tx
+            .as_streaming()
+            .expect("moonshine_streaming must expose StreamingTranscriber");
+        assert_eq!(
+            streaming.revises_typed_partials(),
+            Some("[gguf] streaming = false")
+        );
+
+        let (samples_tx, samples_rx) = tokio::sync::mpsc::channel(64);
+        let mut handle = streaming
+            .start_stream(samples_rx)
+            .expect("start moonshine stream");
+
+        let feed_pcm = pcm.clone();
+        let feeder = tokio::spawn(async move {
+            for chunk in feed_pcm.chunks(2560) {
+                samples_tx.send(chunk.to_vec()).await.unwrap();
+            }
+            drop(samples_tx);
+        });
+
+        let mut reconstructed = String::new();
+        let mut partial_events = 0usize;
+        let mut final_events = 0usize;
+        let mut saw_ended = false;
+        while let Some(ev) = handle.events.recv().await {
+            match &ev {
+                super::super::StreamingEvent::Partial { .. }
+                | super::super::StreamingEvent::RevisePartial { .. } => {
+                    partial_events += 1;
+                    apply_streaming_event(&mut reconstructed, &ev);
+                }
+                super::super::StreamingEvent::Final { .. }
+                | super::super::StreamingEvent::Replace { .. } => {
+                    final_events += 1;
+                    apply_streaming_event(&mut reconstructed, &ev);
+                }
+                super::super::StreamingEvent::Ended => {
+                    saw_ended = true;
+                    break;
+                }
+                super::super::StreamingEvent::Error(e) => {
+                    panic!("unexpected Moonshine streaming error: {e}");
+                }
+            }
+        }
+        feeder.await.unwrap();
+        handle.task.await.unwrap().expect("stream task succeeded");
+        eprintln!(
+            "MOONSHINE STREAMING [{backend}] (partials={partial_events}, finals={final_events}): {reconstructed}"
+        );
+        assert!(
+            partial_events > 0,
+            "expected incremental Partial/RevisePartial events before EOF"
+        );
+        assert_eq!(final_events, 1, "expected exactly one Final/Replace commit");
+        assert!(saw_ended, "expected Ended event");
+        assert_eq!(
+            reconstructed.trim(),
+            offline_text.trim(),
+            "streaming transcript should match offline transcript"
+        );
+
+        // 4. Mid-stream cancellation: cancel while audio channel is still open,
+        //    verify clean termination (Ended arrives, no Final/Replace after cancel, no panic/hang).
+        let (cancel_samples_tx, cancel_samples_rx) = tokio::sync::mpsc::channel(16);
+        let mut cancel_handle = streaming
+            .start_stream(cancel_samples_rx)
+            .expect("start moonshine stream for cancel");
+        for chunk in pcm.chunks(2560).take(6) {
+            cancel_samples_tx.send(chunk.to_vec()).await.unwrap();
+        }
+        // Cancel immediately without dropping cancel_samples_tx first.
+        let _ = cancel_handle.cancel.send(());
+        let mut cancel_saw_ended = false;
+        let mut cancel_saw_final = false;
+        while let Some(ev) = cancel_handle.events.recv().await {
+            match ev {
+                super::super::StreamingEvent::Final { .. }
+                | super::super::StreamingEvent::Replace { .. } => {
+                    cancel_saw_final = true;
+                }
+                super::super::StreamingEvent::Ended => {
+                    cancel_saw_ended = true;
+                    break;
+                }
+                super::super::StreamingEvent::Error(e) => {
+                    panic!("unexpected error during cancel: {e}");
+                }
+                super::super::StreamingEvent::Partial { .. }
+                | super::super::StreamingEvent::RevisePartial { .. } => {}
+            }
+        }
+        drop(cancel_samples_tx);
+        cancel_handle
+            .task
+            .await
+            .unwrap()
+            .expect("cancelled stream task should exit cleanly");
+        assert!(cancel_saw_ended, "cancelled stream must emit Ended");
+        assert!(
+            !cancel_saw_final,
+            "cancelled stream must not flush a Final/Replace event"
+        );
     }
 
     #[test]

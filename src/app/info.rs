@@ -268,6 +268,18 @@ impl ModelStatus {
             o.insert("license".into(), serde_json::json!(license));
             o.insert("license_url".into(), serde_json::json!(url));
         }
+        let supports_streaming = model_catalog::model_supports_streaming(self.engine, self.name);
+        o.insert(
+            "supports_streaming".into(),
+            serde_json::json!(supports_streaming),
+        );
+        o.insert(
+            "streaming_capability".into(),
+            serde_json::json!(model_catalog::model_streaming_capability_label(
+                self.engine,
+                self.name
+            )),
+        );
         o.insert("installed".into(), serde_json::json!(self.installed()));
         if self.legacy {
             o.insert("legacy".into(), serde_json::json!(true));
@@ -384,6 +396,8 @@ fn run_models(json: bool, only: Option<&str>, verify: bool) -> anyhow::Result<()
                     "r2_dir": model.r2_dir,
                     "runnable": model.runnable,
                     "license_gated": model.license_gated,
+                    "supports_streaming": voxtype::setup::model::gguf_architecture_supports_streaming(model.arch),
+                    "streaming_capability": model_catalog::model_streaming_capability_label("gguf", model.name),
                 }))
                 .collect::<Vec<_>>(),
         });
@@ -422,12 +436,21 @@ fn run_models(json: bool, only: Option<&str>, verify: bool) -> anyhow::Result<()
             let decoder = voxtype::setup::model::gguf_decoder(status.name)
                 .map(|d| format!("  [{} decoder]", d.label()))
                 .unwrap_or_default();
+            let capability = if status.engine == "gguf" {
+                format!(
+                    "  [{}]",
+                    model_catalog::model_streaming_capability_label(status.engine, status.name)
+                )
+            } else {
+                String::new()
+            };
             println!(
-                "  {}  {}{}{}{}",
+                "  {}  {}{}{}{}{}",
                 status.label(),
                 status.name,
                 star,
                 decoder,
+                capability,
                 arg
             );
             for problem in status.problems() {
@@ -805,5 +828,18 @@ mod tests {
         assert_eq!(engine_json("whisper", true, &config)["location"], "cloud");
         config.whisper.remote_endpoint = Some("http://[::1]:8080".into());
         assert_eq!(engine_json("whisper", true, &config)["location"], "local");
+    }
+
+    #[test]
+    fn info_models_json_reports_honest_gguf_streaming_capabilities() {
+        let streaming =
+            ModelStatus::check("gguf", "moonshine-streaming-small-Q8_0.gguf", false).json();
+        assert_eq!(streaming["supports_streaming"], true);
+        assert_eq!(streaming["streaming_capability"], "streaming + offline");
+        assert_eq!(streaming["architecture"], "moonshine_streaming");
+
+        let offline = ModelStatus::check("gguf", "moonshine-base-Q8_0.gguf", false).json();
+        assert_eq!(offline["supports_streaming"], false);
+        assert_eq!(offline["streaming_capability"], "offline only");
     }
 }

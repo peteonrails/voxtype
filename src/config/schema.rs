@@ -1124,7 +1124,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Bool,
         "Engine",
         "Type while speaking",
-        "Reserved for native streaming; true is rejected until implemented.",
+        "Live streaming transcription (supported for Moonshine Streaming checkpoints; rejected for offline-only GGUF models).",
     )
     .for_engine("gguf")
     .gated("gguf"),

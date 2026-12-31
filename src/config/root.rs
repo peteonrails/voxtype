@@ -1361,6 +1361,17 @@ mod tests {
             }),
             ..Config::default()
         };
+        let gguf = Config {
+            engine: TranscriptionEngine::Gguf,
+            gguf: Some(GgufConfig {
+                model: "moonshine-streaming-small-Q8_0.gguf".into(),
+                architecture: "moonshine_streaming".into(),
+                language: "en".into(),
+                streaming: true,
+                ..GgufConfig::default()
+            }),
+            ..Config::default()
+        };
         let soniox = Config {
             engine: TranscriptionEngine::Soniox,
             soniox: Some(SonioxConfig {
@@ -1378,7 +1389,15 @@ mod tests {
             }),
             ..Config::default()
         };
-        for mut config in [whisper, parakeet, parakeet_window, cohere, soniox, openvino] {
+        for mut config in [
+            whisper,
+            parakeet,
+            parakeet_window,
+            cohere,
+            gguf,
+            soniox,
+            openvino,
+        ] {
             assert!(config.streaming_active(), "{:?} live", config.engine);
             config.output.streaming_commit = crate::config::StreamingCommit::OnStop;
             assert!(!config.streaming_active(), "{:?} on_stop", config.engine);
@@ -1443,6 +1462,21 @@ mod tests {
         };
         assert!(cohere(false).streaming_enabled());
         assert!(!cohere(true).streaming_enabled());
+
+        let gguf = |on_demand_loading: bool| Config {
+            engine: TranscriptionEngine::Gguf,
+            gguf: Some(crate::config::GgufConfig {
+                model: "moonshine-streaming-small-Q8_0.gguf".into(),
+                architecture: "moonshine_streaming".into(),
+                language: "en".into(),
+                streaming: true,
+                on_demand_loading,
+                ..crate::config::GgufConfig::default()
+            }),
+            ..Config::default()
+        };
+        assert!(gguf(false).streaming_enabled());
+        assert!(!gguf(true).streaming_enabled());
 
         // Soniox streams by default, but the async API is batch: it uploads a
         // finished recording and polls, so the completed-transcript hooks do

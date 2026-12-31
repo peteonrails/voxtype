@@ -934,8 +934,8 @@ mod tests {
 engine = "gguf"
 
 [gguf]
-model = "/models/moonshine-streaming-small-Q8_0.gguf"
-architecture = "moonshine_streaming"
+model = "/models/moonshine-base-Q8_0.gguf"
+architecture = "moonshine"
 language = "en"
 streaming = false # offline is intentional
 "#;
@@ -943,6 +943,31 @@ streaming = false # offline is intentional
         let error = set_key(path.clone(), "gguf.streaming", "true").unwrap_err();
         assert!(error.to_string().contains("offline only"), "{error}");
         assert_eq!(fs::read_to_string(path).unwrap(), original);
+    }
+
+    #[test]
+    fn moonshine_streaming_gguf_accepts_streaming_true() {
+        let dir = tempfile::tempdir().unwrap();
+        let model_path = dir.path().join("moonshine-streaming-small-Q8_0.gguf");
+        let checkpoint =
+            crate::setup::model::find_gguf_model("moonshine-streaming-small-Q8_0.gguf").unwrap();
+        let mut model_file = fs::File::create(&model_path).unwrap();
+        model_file.write_all(b"GGUF").unwrap();
+        model_file.set_len(checkpoint.size).unwrap();
+
+        let original = format!(
+            "# keep this exact comment\nengine = \"gguf\"\n\n[gguf]\nmodel = {:?}\narchitecture = \"moonshine_streaming\"\nlanguage = \"en\"\nstreaming = false # enable live streaming\n",
+            model_path.to_str().unwrap()
+        );
+        let config_path = dir.path().join("config.toml");
+        fs::write(&config_path, &original).unwrap();
+
+        let outcome = set_key(config_path.clone(), "gguf.streaming", "true").unwrap();
+        assert_eq!(outcome.key, "gguf.streaming");
+        assert!(outcome.changed);
+        let updated = fs::read_to_string(&config_path).unwrap();
+        assert!(updated.contains("# keep this exact comment"), "{updated}");
+        assert!(updated.contains("streaming = true"), "{updated}");
     }
 
     #[test]

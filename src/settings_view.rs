@@ -1131,6 +1131,29 @@ pub struct LocalModelEntry {
     pub languages: Vec<String>,
     pub license: Option<String>,
     pub license_url: Option<String>,
+    pub supports_streaming: bool,
+    pub streaming_capability: Option<String>,
+}
+
+impl LocalModelEntry {
+    /// Compact metadata line for graphical model rows: install status,
+    /// streaming/offline capability, and license.
+    pub fn meta_line(&self) -> String {
+        let mut parts = vec![if self.installed {
+            "installed".to_string()
+        } else {
+            "not downloaded".to_string()
+        }];
+        if let Some(cap) = &self.streaming_capability {
+            if !cap.is_empty() {
+                parts.push(cap.clone());
+            }
+        }
+        if let Some(lic) = &self.license {
+            parts.push(format!("License: {lic}"));
+        }
+        parts.join("  \u{b7}  ")
+    }
 }
 
 /// Parsed `voxtype info models --json`, unifying all local models under VoxASR
@@ -1210,6 +1233,18 @@ impl LocalModelCatalog {
                                 .collect()
                         })
                         .unwrap_or_default();
+                    let supports_streaming = m
+                        .get("supports_streaming")
+                        .and_then(Json::as_bool)
+                        .unwrap_or_else(|| {
+                            crate::model_catalog::model_supports_streaming(&engine, name)
+                        });
+                    let streaming_capability = opt_str(m, "streaming_capability").or_else(|| {
+                        (engine == "gguf").then(|| {
+                            crate::model_catalog::model_streaming_capability_label(&engine, name)
+                                .to_string()
+                        })
+                    });
                     let entry = LocalModelEntry {
                         name: name.to_string(),
                         engine,
@@ -1221,6 +1256,8 @@ impl LocalModelCatalog {
                         languages,
                         license: opt_str(m, "license"),
                         license_url: opt_str(m, "license_url"),
+                        supports_streaming,
+                        streaming_capability,
                     };
                     per_engine.push(entry.clone());
                     models.push(entry);
@@ -3667,5 +3704,67 @@ not a grep line";
             .map(|f| f.id)
             .collect();
         assert_eq!(filter_ids, ["all", "whisper", "moonshine"]);
+    }
+
+    #[test]
+    fn local_model_catalog_surfaces_consistent_gguf_streaming_capabilities() {
+        let doc = json!({
+            "engines": {
+                "gguf": {
+                    "models": [
+                        {
+                            "name": "moonshine-streaming-small-Q8_0.gguf",
+                            "engine": "gguf",
+                            "family": "moonshine",
+                            "family_label": "Moonshine",
+                            "installed": true,
+                            "license": "MIT",
+                            "supports_streaming": true,
+                            "streaming_capability": "streaming + offline"
+                        },
+                        {
+                            "name": "moonshine-base-Q8_0.gguf",
+                            "engine": "gguf",
+                            "family": "moonshine",
+                            "family_label": "Moonshine",
+                            "installed": false,
+                            "license": "MIT",
+                            "supports_streaming": false,
+                            "streaming_capability": "offline only"
+                        }
+                    ]
+                }
+            }
+        });
+        let catalog = LocalModelCatalog::parse(&doc);
+        let streaming = catalog
+            .models
+            .iter()
+            .find(|m| m.name == "moonshine-streaming-small-Q8_0.gguf")
+            .unwrap();
+        assert!(streaming.supports_streaming);
+        assert_eq!(
+            streaming.streaming_capability.as_deref(),
+            Some("streaming + offline")
+        );
+        assert_eq!(
+            streaming.meta_line(),
+            "installed  \u{b7}  streaming + offline  \u{b7}  License: MIT"
+        );
+
+        let offline = catalog
+            .models
+            .iter()
+            .find(|m| m.name == "moonshine-base-Q8_0.gguf")
+            .unwrap();
+        assert!(!offline.supports_streaming);
+        assert_eq!(
+            offline.streaming_capability.as_deref(),
+            Some("offline only")
+        );
+        assert_eq!(
+            offline.meta_line(),
+            "not downloaded  \u{b7}  offline only  \u{b7}  License: MIT"
+        );
     }
 }

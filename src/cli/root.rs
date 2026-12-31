@@ -362,7 +362,7 @@ pub struct Cli {
     )]
     pub gguf_backend: Option<String>,
 
-    /// Request native GGUF streaming (currently rejected explicitly)
+    /// Enable live streaming for streaming-capable GGUF checkpoints (e.g. moonshine_streaming)
     #[arg(long, help_heading = "GGUF", hide_short_help = true)]
     pub gguf_streaming: bool,
 

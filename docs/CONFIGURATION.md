@@ -389,12 +389,15 @@ years"). Voxtype's `text.punctuation_casing` stage does not run on it, and
 `text.format_numbers` leaves the digits it already wrote alone. Before 1.4.0
 this model returned lowercase text without punctuation.
 
-`streaming = true` is rejected at config mutation, setup, validation, and
-runtime boundaries. A model with “streaming” in its upstream name can still be
-selected for honest batch/offline inference; Voxtype does not claim native
-streaming for it. `gguf_backend` accepts `auto`, `cpu`, `cpu_accel`, `vulkan`,
-`metal`, `cuda`, or `rocm`. An explicitly requested unavailable backend is an
-error and never rewrites the config.
+`streaming = true` enables true stateful live streaming for `moonshine_streaming`
+checkpoints (such as `moonshine-streaming-small-Q8_0.gguf`, which supports both
+live streaming and offline inference). For offline-only GGUF architectures
+(SenseVoice, Paraformer, Qwen3-ASR, Voxtral, GigaAM, standard offline Moonshine
+Tiny/Base, and Nemotron under `[gguf]`), `streaming = true` is rejected at
+config mutation, setup, validation, and runtime boundaries rather than silently
+downgrading to batch inference. `gguf_backend` accepts `auto`, `cpu`,
+`cpu_accel`, `vulkan`, `metal`, `cuda`, or `rocm`. An explicitly requested
+unavailable backend is an error and never rewrites the config.
 
 Every setting is also available as `VOXTYPE_GGUF_MODEL`,
 `VOXTYPE_GGUF_ARCHITECTURE`, `VOXTYPE_GGUF_LANGUAGE`,

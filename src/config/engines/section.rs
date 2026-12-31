@@ -589,6 +589,12 @@ impl EngineSection for GgufConfig {
     fn on_demand_loading(&self) -> bool {
         self.on_demand_loading
     }
+    fn streaming_active(&self) -> bool {
+        self.streaming
+    }
+    fn streaming_enabled(&self) -> bool {
+        self.streaming
+    }
     fn language(&self) -> EngineLanguage<'_> {
         EngineLanguage::of(&self.language)
     }

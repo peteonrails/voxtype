@@ -2370,11 +2370,22 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
             ),
             dim("CPU (accelerated) uses the CPU's vector instructions."),
         ],
-        FieldId::GgStreaming => vec![Line::from(Span::styled(
-            "Not available yet for GGUF: On is refused when you save rather than \
-             quietly typing after you stop.",
-            theme::warn(),
-        ))],
+        FieldId::GgStreaming => {
+            if model::gguf_architecture_supports_streaming(&f.gg_architecture)
+                || model::is_streaming_compatible_gguf(&f.gg_model)
+            {
+                vec![
+                    text("Types words as you speak (streaming + offline)."),
+                    dim("Supported natively by this Moonshine Streaming checkpoint."),
+                ]
+            } else {
+                vec![Line::from(Span::styled(
+                    "Offline only for this GGUF model: On is refused when you save. \
+                     Choose moonshine-streaming-small-Q8_0.gguf for live streaming.",
+                    theme::warn(),
+                ))]
+            }
+        }
 
         FieldId::WMode => vec![
             text(
@@ -2674,6 +2685,10 @@ pub fn model_note(engine: &str, current: &str) -> String {
     };
     if engine == "parakeet" && model::is_streaming_compatible_parakeet(current) {
         note.push_str(" Works with streaming output.");
+    }
+    if engine == "gguf" {
+        let capability = crate::model_catalog::model_streaming_capability_label(engine, current);
+        note.push_str(&format!(" ({capability})"));
     }
     if engine == "cohere" {
         note.push_str(" About 3 GB on disk.");
@@ -3819,5 +3834,53 @@ mod tests {
                 model
             );
         }
+    }
+
+    #[test]
+    fn gguf_streaming_capability_notes_and_guidance_match_checkpoint() {
+        assert!(model_note("gguf", "moonshine-streaming-small-Q8_0.gguf")
+            .contains("streaming + offline"));
+        assert!(model_note("gguf", "moonshine-base-Q8_0.gguf").contains("offline only"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let streaming_path = dir.path().join("streaming.toml");
+        std::fs::write(
+            &streaming_path,
+            "engine = \"gguf\"\n[gguf]\nmodel = \"moonshine-streaming-small-Q8_0.gguf\"\narchitecture = \"moonshine_streaming\"\n",
+        )
+        .unwrap();
+        let ed = ConfigEditor::load_from_path(streaming_path).unwrap();
+        let mut state = EngineState::from_editor(&ed);
+        state.cursor = state
+            .rows()
+            .iter()
+            .position(|f| *f == FieldId::GgStreaming)
+            .unwrap();
+        let lines: String = guidance(&state)
+            .into_iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(lines.contains("streaming + offline"), "{lines}");
+
+        let offline_path = dir.path().join("offline.toml");
+        std::fs::write(
+            &offline_path,
+            "engine = \"gguf\"\n[gguf]\nmodel = \"moonshine-base-Q8_0.gguf\"\narchitecture = \"moonshine\"\n",
+        )
+        .unwrap();
+        let ed = ConfigEditor::load_from_path(offline_path).unwrap();
+        let mut state = EngineState::from_editor(&ed);
+        state.cursor = state
+            .rows()
+            .iter()
+            .position(|f| *f == FieldId::GgStreaming)
+            .unwrap();
+        let lines: String = guidance(&state)
+            .into_iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(lines.contains("Offline only"), "{lines}");
     }
 }

@@ -731,6 +731,19 @@ impl GgufDecoder {
     }
 }
 
+/// Whether a `[gguf]` architecture supports native live streaming
+/// (`[gguf] streaming = true`).
+pub fn gguf_architecture_supports_streaming(arch: &str) -> bool {
+    arch == "moonshine_streaming"
+}
+
+/// Whether a curated `[gguf]` checkpoint supports native live streaming
+/// (`[gguf] streaming = true`).
+pub fn is_streaming_compatible_gguf(name: &str) -> bool {
+    find_pending_gguf_model(name)
+        .is_some_and(|model| gguf_architecture_supports_streaming(model.arch))
+}
+
 /// The decoder of a curated GGUF model, by file name.
 pub fn gguf_decoder(name: &str) -> Option<GgufDecoder> {
     let basename = std::path::Path::new(name)
@@ -1231,7 +1244,7 @@ static HANDY_GGUF_MODELS: &[GgufModelInfo] = &[
         size: 198_506_848,
         sha256: "d03670f69629b649085d0f44a63d97668b4119117cc9611a4e4ad94341713dfc",
         license: "MIT",
-        description: "Moonshine Streaming Small Q8, offline English inference",
+        description: "Moonshine Streaming Small Q8, streaming + offline English",
         decoder: GgufDecoder::Transformer,
     },
     GgufModelInfo {
@@ -7451,6 +7464,27 @@ on_demand_loading = false
                 model.name
             );
             assert_eq!(Some(entry.r2_dir), model.r2_dir, "{}", model.name);
+        }
+        assert!(is_streaming_compatible_gguf(
+            "moonshine-streaming-small-Q8_0.gguf"
+        ));
+        assert!(find_gguf_model("moonshine-streaming-small-Q8_0.gguf")
+            .unwrap()
+            .description
+            .contains("streaming + offline"));
+        for offline_only in [
+            "moonshine-base-Q8_0.gguf",
+            "moonshine-tiny-Q8_0.gguf",
+            "moonshine-base-ja-Q8_0.gguf",
+            "SenseVoiceSmall-Q8_0.gguf",
+            "Qwen3-ASR-0.6B-Q8_0.gguf",
+            "gigaam-v3-e2e-rnnt-Q8_0.gguf",
+            "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
+        ] {
+            assert!(
+                !is_streaming_compatible_gguf(offline_only),
+                "{offline_only} must remain offline-only under [gguf]"
+            );
         }
     }
 
