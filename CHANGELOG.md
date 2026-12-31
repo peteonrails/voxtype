@@ -2,7 +2,7 @@
 
 All notable changes to Voxtype are documented in this file.
 
-## [2.0.1] - 2026-12-30
+## [Unreleased]
 
 ### Default model for new installs
 
