@@ -211,10 +211,9 @@ impl TextOutput for CGEventOutput {
         // Check permissions first
         if !Self::check_accessibility_permission() {
             return Err(OutputError::InjectionFailed(
-                "Accessibility permission required.\n\
-                 Grant access in: System Settings > Privacy & Security > Accessibility\n\
-                 Then restart voxtype."
-                    .into(),
+                super::macos_paste::accessibility_remediation(
+                    std::env::current_exe().ok().as_deref(),
+                ),
             ));
         }
 

@@ -2158,19 +2158,17 @@ fn handle_guidance_runtime_action(
             true
         }
         TrayAction::DismissGuidance => {
-            if let Some(g) = guidance_tx.borrow().clone() {
+            let current = guidance_tx.borrow().clone();
+            if let Some(g) = current {
                 guidance_tx.send_if_modified(|old| {
                     let changed = old.is_some();
                     *old = None;
                     changed
                 });
+                let state_path = crate::advisor::default_state_path();
                 tokio::spawn(async move {
                     let _ = tokio::task::spawn_blocking(move || {
-                        dismiss_guidance_at(
-                            &crate::advisor::default_state_path(),
-                            &g,
-                            crate::advisor::now_epoch_secs(),
-                        );
+                        dismiss_guidance_at(&state_path, &g, crate::advisor::now_epoch_secs());
                     })
                     .await;
                 });
@@ -4528,5 +4526,88 @@ mod tests {
         assert!(cal[2].starts_with("\"$0\" setup calibrate;"));
         assert!(!cal[2].contains("odd path"));
         assert_eq!(cal[3], "/opt/odd path/vox'type");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dismiss_guidance_action_completes_without_deadlock_and_persists_dismissal() {
+        struct RestoreXdgStateHome(Option<std::ffi::OsString>);
+        impl Drop for RestoreXdgStateHome {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(prev) => std::env::set_var("XDG_STATE_HOME", prev),
+                    None => std::env::remove_var("XDG_STATE_HOME"),
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let _restore = RestoreXdgStateHome(std::env::var_os("XDG_STATE_HOME"));
+        std::env::set_var("XDG_STATE_HOME", dir.path());
+
+        let guidance = crate::advisor::TrayGuidance {
+            label: "Calibrate voice...".into(),
+            tooltip_summary: "Calibrate voice".into(),
+            badge: false,
+            target: crate::advisor::TrayGuidanceTarget::Calibrate,
+            fingerprint: "calibrate:v1".into(),
+            nudge_id: "tray.calibrate".into(),
+            urgent: false,
+            details: Vec::new(),
+        };
+        let (guidance_tx, guidance_rx) = watch::channel(Some(guidance.clone()));
+        let (upgrade_tx, _upgrade_rx) = mpsc::unbounded_channel();
+        let cleanup_fp = Arc::new(Mutex::new(None));
+
+        // Run on a dedicated OS thread with the Tokio runtime entered, matching
+        // how ksni invokes menu callbacks. If DismissGuidance holds the watch
+        // read guard across send_if_modified, only that thread deadlocks and
+        // the timeout below fails cleanly instead of hanging the test runner.
+        let rt = tokio::runtime::Handle::current();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let g_tx = guidance_tx.clone();
+        let u_tx = upgrade_tx.clone();
+        let fp = cleanup_fp.clone();
+        let worker = std::thread::spawn(move || {
+            let _enter = rt.enter();
+            let handled =
+                handle_guidance_runtime_action(TrayAction::DismissGuidance, &g_tx, &u_tx, &fp);
+            let _ = done_tx.send(handled);
+        });
+
+        let handled = tokio::time::timeout(Duration::from_secs(2), done_rx)
+            .await
+            .expect("DismissGuidance deadlocked on guidance_tx")
+            .expect("worker thread panicked");
+        worker.join().unwrap();
+
+        assert!(handled);
+        assert!(
+            guidance_rx.borrow().is_none(),
+            "active guidance should be cleared immediately"
+        );
+
+        let state_path = dir.path().join("voxtype").join("advisor.json");
+        assert_eq!(crate::advisor::default_state_path(), state_path);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let state = loop {
+            if state_path.is_file() {
+                let loaded = crate::advisor::AdvisorState::load(&state_path);
+                if loaded.is_tray_nudge_quiet(&guidance.nudge_id, &guidance.fingerprint, 0) {
+                    break loaded;
+                }
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for dismissal to persist in {}",
+                state_path.display()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+
+        assert!(state.tray_nudges.iter().any(|entry| {
+            entry.id == guidance.nudge_id
+                && entry.fingerprint == guidance.fingerprint
+                && entry.dismissed
+        }));
     }
 }

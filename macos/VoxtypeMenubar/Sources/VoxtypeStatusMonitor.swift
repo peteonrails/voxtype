@@ -110,15 +110,41 @@ class VoxtypeStatusMonitor: ObservableObject {
             }
         } catch {}
 
-        // Fall back to checking if daemon process is running via PID file
-        let pidPath = (VoxtypeStatusMonitor.runtimeDir as NSString).appendingPathComponent("pid")
-        guard let pidString = try? String(contentsOfFile: pidPath, encoding: .utf8),
-              let pid = Int32(pidString.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            return false
+        // Prefer `voxtype.lock` (flock-backed) and fall back to legacy `pid`.
+        // On macOS, `kill(pid, 0)` succeeds for `<defunct>` zombie processes,
+        // so probe `flock(LOCK_SH | LOCK_NB)` first and reject `SZOMB` zombies.
+        let lockPath = (VoxtypeStatusMonitor.runtimeDir as NSString).appendingPathComponent("voxtype.lock")
+        let fd = open(lockPath, O_RDONLY)
+        if fd >= 0 {
+            defer { close(fd) }
+            if flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK {
+                return true
+            }
+            _ = flock(fd, LOCK_UN)
         }
 
-        // Check if process with this PID exists
-        return kill(pid, 0) == 0
+        for filename in ["voxtype.lock", "pid"] {
+            let pidPath = (VoxtypeStatusMonitor.runtimeDir as NSString).appendingPathComponent(filename)
+            guard let pidString = try? String(contentsOfFile: pidPath, encoding: .utf8),
+                  let pid = Int32(pidString.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  pid > 1 else {
+                continue
+            }
+
+            if kill(pid, 0) == 0 && !Self.isZombie(pid: pid) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    private static func isZombie(pid: Int32) -> Bool {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        let result = sysctl(&mib, u_int(mib.count), &info, &size, nil, 0)
+        return result == 0 && size > 0 && Int32(info.kp_proc.p_stat) == SZOMB
     }
 }
 

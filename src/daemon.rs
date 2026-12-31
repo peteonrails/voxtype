@@ -12,6 +12,7 @@ use crate::error::Result;
 use crate::hotkey::{self, HotkeyEvent};
 #[cfg(target_os = "macos")]
 use crate::hotkey_macos::{self as hotkey, HotkeyEvent};
+use crate::lock::{InstanceLock, LockError};
 use crate::meeting::worker::{MeetingWorker, Pair as MeetingPair};
 use crate::meeting::{self, MeetingDaemon, MeetingEvent, StorageConfig};
 use crate::model_catalog;
@@ -28,7 +29,6 @@ use crate::text::vocabulary::Vocabularies;
 use crate::text::TextProcessor;
 use crate::transcribe::{StreamHandle, StreamingEvent, Transcriber};
 use crate::window;
-use pidlock::Pidlock;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -249,28 +249,10 @@ fn write_pid_file() -> Option<PathBuf> {
     Some(pid_path)
 }
 
-/// Check if lockfile is stale (PID no longer running) and remove it if so.
-///
-/// Liveness goes through `crate::daemon_status::is_running` so the daemon
-/// agrees with every external caller (CLI, TUI) on what counts as a live
-/// process. Previously this used a `kill(SIGCONT).is_ok() || kill(0).is_ok()`
-/// pattern on Linux which delivered a real signal to whatever process held
-/// the recycled PID; the unified helper uses signal 0 only.
-#[cfg(unix)]
+/// Check if lockfile is stale (unlocked and PID no longer running) and remove it if so.
+#[cfg(all(test, unix))]
 fn cleanup_stale_lockfile(lock_path: &std::path::Path) -> bool {
-    if let Ok(contents) = std::fs::read_to_string(lock_path) {
-        if let Ok(pid) = contents.trim().parse::<i32>() {
-            // pid > 1 also rejects 0 (process-group), -1 (broadcast), and
-            // init/systemd's PID 1 — none of which a user daemon could be.
-            if pid > 1 && !crate::daemon_status::is_running(pid) {
-                tracing::info!("Removing stale lockfile (PID {} is no longer running)", pid);
-                if std::fs::remove_file(lock_path).is_ok() {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    crate::lock::remove_stale_if_unlocked(lock_path, None)
 }
 
 /// `[output] streaming_final_pass`: transcribe a buffered streaming
@@ -300,13 +282,13 @@ fn final_pass(transcriber: &dyn Transcriber, samples: &[f32], streamed: String) 
 }
 
 /// Take the single-instance lock in `runtime_dir`, recovering a stale one
-/// left by a daemon that crashed.
+/// left by a daemon that crashed or exited into a `<defunct>` zombie state.
 ///
 /// This must be the daemon's first shared-state action. Everything else it
 /// touches at startup (PID file, OSD audio socket, cancel/override files,
 /// meeting state) belongs to whichever instance is already running, so a
 /// refused second instance has to leave before touching any of it.
-fn acquire_instance_lock(runtime_dir: &std::path::Path) -> Result<Pidlock> {
+fn acquire_instance_lock(runtime_dir: &std::path::Path) -> Result<InstanceLock> {
     std::fs::create_dir_all(runtime_dir).map_err(|e| {
         crate::error::VoxtypeError::Config(format!(
             "Failed to create runtime directory {:?}: {}",
@@ -315,32 +297,25 @@ fn acquire_instance_lock(runtime_dir: &std::path::Path) -> Result<Pidlock> {
     })?;
 
     let lock_path = runtime_dir.join("voxtype.lock");
-    let lock_path_str = lock_path.to_string_lossy().to_string();
-    let mut pidlock = Pidlock::new(&lock_path_str);
-
-    if pidlock.acquire().is_ok() {
-        tracing::debug!("Acquired PID lock at {:?}", lock_path);
-        return Ok(pidlock);
-    }
-
-    #[cfg(unix)]
-    if cleanup_stale_lockfile(&lock_path) {
-        pidlock = Pidlock::new(&lock_path_str);
-        if let Err(e) = pidlock.acquire() {
-            tracing::error!("Failed to acquire lock after stale cleanup: {:?}", e);
-            return Err(crate::error::VoxtypeError::Config(format!(
-                "Another voxtype instance is already running (lock error: {:?})",
-                e
-            )));
+    match InstanceLock::acquire(&lock_path) {
+        Ok(lock) => {
+            tracing::debug!("Acquired instance lock at {:?}", lock_path);
+            Ok(lock)
         }
-        tracing::debug!("Acquired PID lock at {:?} (after stale cleanup)", lock_path);
-        return Ok(pidlock);
+        Err(LockError::AlreadyRunning) => {
+            tracing::error!("Failed to acquire lock: another voxtype instance is already running");
+            Err(crate::error::VoxtypeError::Config(
+                "Another voxtype instance is already running".to_string(),
+            ))
+        }
+        Err(LockError::Io(e)) => {
+            tracing::error!("Failed to acquire lock at {:?}: {}", lock_path, e);
+            Err(crate::error::VoxtypeError::Config(format!(
+                "Failed to acquire lock at {:?}: {}",
+                lock_path, e
+            )))
+        }
     }
-
-    tracing::error!("Failed to acquire lock: another voxtype instance is already running");
-    Err(crate::error::VoxtypeError::Config(
-        "Another voxtype instance is already running".to_string(),
-    ))
 }
 
 /// Return heap memory freed by a model unload to the kernel.
@@ -8717,10 +8692,10 @@ impl Daemon {
             );
         }
 
-        // Single-instance lock before anything else. Pidlock has no Drop
-        // impl, so holding the binding for run()'s lifetime keeps it; a
-        // crashed daemon's leftover lockfile is recovered as stale on the
-        // next start.
+        // Single-instance flock(2) lock before anything else. Holding the
+        // binding keeps the exclusive lock for run()'s lifetime; Drop removes
+        // the lockfile cleanly, and the kernel releases flock(2) immediately
+        // on crash or _exit (even if the process becomes an unreaped zombie).
         let _instance_lock = acquire_instance_lock(&Config::runtime_dir())?;
 
         // Before any model load: did the previous daemon die on the GPU?
@@ -8952,26 +8927,30 @@ impl Daemon {
             };
 
         #[cfg(target_os = "macos")]
-        let mut hotkey_listener: Option<Box<dyn hotkey::HotkeyListener>> = if self
-            .config
-            .hotkey
-            .enabled
-        {
-            tracing::info!("Hotkey: {}", self.config.hotkey.key);
-            let secondary_model = self.config.whisper.secondary_model.clone();
-            match hotkey::create_listener(&self.config.hotkey, secondary_model) {
-                Ok(listener) => Some(listener),
-                Err(e) => {
-                    tracing::warn!("Failed to create hotkey listener: {}. Use 'voxtype record' commands instead.", e);
-                    None
+        let mut hotkey_listener: Option<Box<dyn hotkey::HotkeyListener>> =
+            if self.config.hotkey.enabled {
+                tracing::info!("Hotkey: {}", self.config.hotkey.key);
+                if let Some(issue) = crate::config::macos_hotkey_issue(&self.config.hotkey.key) {
+                    tracing::warn!("{} {}", issue, crate::config::MACOS_HOTKEY_RECOMMENDATION);
                 }
-            }
-        } else {
-            tracing::info!(
+                let secondary_model = self.config.whisper.secondary_model.clone();
+                match hotkey::create_listener(&self.config.hotkey, secondary_model) {
+                    Ok(listener) => Some(listener),
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed to create hotkey listener: {}. {}",
+                            e,
+                            crate::config::MACOS_HOTKEY_RECOMMENDATION
+                        );
+                        None
+                    }
+                }
+            } else {
+                tracing::info!(
                 "Built-in hotkey disabled, use 'voxtype record' commands or compositor keybindings"
             );
-            None
-        };
+                None
+            };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let hotkey_listener: Option<()> = {
             if self.config.hotkey.enabled {
@@ -14083,58 +14062,47 @@ mod tests {
     }
 
     #[test]
-    fn test_pidlock_acquisition_succeeds() {
+    fn test_instance_lock_acquisition_succeeds() {
         with_test_runtime_dir(|dir| {
             let lock_path = dir.join("voxtype.lock");
-            let lock_path_str = lock_path.to_string_lossy().to_string();
+            let lock = InstanceLock::acquire(&lock_path);
 
-            let mut pidlock = Pidlock::new(&lock_path_str);
-            let result = pidlock.acquire();
-
-            assert!(result.is_ok(), "Lock acquisition should succeed");
+            assert!(lock.is_ok(), "Lock acquisition should succeed");
             assert!(lock_path.exists(), "Lock file should be created");
         });
     }
 
     #[test]
-    fn test_pidlock_blocks_second_instance() {
+    fn test_instance_lock_blocks_second_instance() {
         with_test_runtime_dir(|dir| {
             let lock_path = dir.join("voxtype.lock");
-            let lock_path_str = lock_path.to_string_lossy().to_string();
 
             // First lock acquisition
-            let mut pidlock1 = Pidlock::new(&lock_path_str);
-            pidlock1.acquire().expect("First lock should succeed");
+            let _lock1 = InstanceLock::acquire(&lock_path).expect("First lock should succeed");
 
             // Second lock acquisition should fail
-            let mut pidlock2 = Pidlock::new(&lock_path_str);
-            let result = pidlock2.acquire();
+            let result = InstanceLock::acquire(&lock_path);
 
             assert!(result.is_err(), "Second lock acquisition should fail");
         });
     }
 
     #[test]
-    fn test_pidlock_released_on_drop() {
+    fn test_instance_lock_released_on_drop() {
         with_test_runtime_dir(|dir| {
             let lock_path = dir.join("voxtype.lock");
-            let lock_path_str = lock_path.to_string_lossy().to_string();
 
-            // Acquire and explicitly release lock in inner scope
+            // Acquire and drop lock in inner scope
             {
-                let mut pidlock = Pidlock::new(&lock_path_str);
-                pidlock.acquire().expect("Lock should succeed");
-                // Explicitly release before drop
-                let _ = pidlock.release();
+                let _lock = InstanceLock::acquire(&lock_path).expect("Lock should succeed");
             }
 
-            // New lock acquisition should succeed after previous lock was released
-            let mut pidlock2 = Pidlock::new(&lock_path_str);
-            let result = pidlock2.acquire();
+            // New lock acquisition should succeed after previous lock was dropped
+            let result = InstanceLock::acquire(&lock_path);
 
             assert!(
                 result.is_ok(),
-                "Lock acquisition should succeed after previous lock released: {:?}",
+                "Lock acquisition should succeed after previous lock dropped: {:?}",
                 result.err()
             );
         });
@@ -14192,7 +14160,7 @@ mod tests {
     fn instance_lock_creates_a_missing_runtime_dir() {
         with_test_runtime_dir(|dir| {
             let runtime = dir.join("voxtype");
-            assert!(acquire_instance_lock(&runtime).is_ok());
+            let _lock = acquire_instance_lock(&runtime).expect("lock should succeed");
             assert!(runtime.join("voxtype.lock").exists());
         });
     }
@@ -14213,7 +14181,7 @@ mod tests {
     fn instance_lock_recovers_a_stale_lockfile() {
         with_test_runtime_dir(|dir| {
             std::fs::write(dir.join("voxtype.lock"), "99999999").unwrap();
-            assert!(acquire_instance_lock(dir).is_ok());
+            let _lock = acquire_instance_lock(dir).expect("stale lock should recover");
             let holder = std::fs::read_to_string(dir.join("voxtype.lock")).unwrap();
             assert_eq!(holder.trim(), std::process::id().to_string());
         });

@@ -1184,7 +1184,7 @@ static PARAKEET_GGUF_MODELS: &[GgufModelInfo] = &[
         size: 740_363_168,
         sha256: "007a59761e9258779f189df396b50d12b83bb5b79e66df4b955c230d2f2a0a59",
         license: "CC-BY-4.0",
-        description: "Ultra Q8_0, recommended for new GGUF selections; 25 European languages",
+        description: "Ultra Q8_0, higher precision; 25 European languages",
         decoder: GgufDecoder::Tdt,
     },
     GgufModelInfo {
@@ -1195,7 +1195,7 @@ static PARAKEET_GGUF_MODELS: &[GgufModelInfo] = &[
         size: 486_280_096,
         sha256: "c69b7a5f9071a7afd8a1818ef7ae542c386c4b01ed0cac380c19a99947646bf9",
         license: "CC-BY-4.0",
-        description: "Ultra Q4_K_M, smaller quantization; 25 European languages",
+        description: "Ultra Q4_K_M, default for new installs; 25 European languages",
         decoder: GgufDecoder::Tdt,
     },
 ];

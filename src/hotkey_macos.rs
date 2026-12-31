@@ -235,7 +235,9 @@ fn parse_key_name(name: &str) -> Option<Key> {
         "LEFTALT" | "LEFTOPT" | "LEFTOPTION" | "ALT" | "OPTION" => Some(Key::Alt),
         "RIGHTALT" | "RIGHTOPT" | "RIGHTOPTION" => Some(Key::AltGr),
         "LEFTCTRL" | "LEFTCONTROL" | "CTRL" | "CONTROL" => Some(Key::ControlLeft),
-        "RIGHTCTRL" | "RIGHTCONTROL" => Some(Key::ControlRight),
+        // rdev 0.5.3 omits CONTROL_RIGHT (Carbon kVK_RightControl = 62) from
+        // `key_from_code`, so Right Control arrives as `Key::Unknown(62)`.
+        "RIGHTCTRL" | "RIGHTCONTROL" => Some(Key::Unknown(62)),
         "LEFTSHIFT" | "SHIFT" => Some(Key::ShiftLeft),
         "RIGHTSHIFT" => Some(Key::ShiftRight),
         "LEFTMETA" | "LEFTCMD" | "LEFTCOMMAND" | "CMD" | "COMMAND" | "META" => Some(Key::MetaLeft),
@@ -249,19 +251,21 @@ fn parse_key_name(name: &str) -> Option<Key> {
         "BACKSPACE" => Some(Key::Backspace),
         "ENTER" | "RETURN" => Some(Key::Return),
 
-        // Navigation
+        // Navigation (rdev 0.5.3 emits Home/End/PageUp/PageDown/ForwardDelete
+        // as Key::Unknown(Carbon keycode) on macOS)
         "UP" | "UPARROW" => Some(Key::UpArrow),
         "DOWN" | "DOWNARROW" => Some(Key::DownArrow),
         "LEFT" | "LEFTARROW" => Some(Key::LeftArrow),
         "RIGHT" | "RIGHTARROW" => Some(Key::RightArrow),
-        "HOME" => Some(Key::Home),
-        "END" => Some(Key::End),
-        "PAGEUP" => Some(Key::PageUp),
-        "PAGEDOWN" => Some(Key::PageDown),
+        "HOME" => Some(Key::Unknown(115)),
+        "END" => Some(Key::Unknown(119)),
+        "PAGEUP" => Some(Key::Unknown(116)),
+        "PAGEDOWN" => Some(Key::Unknown(121)),
 
         // Other
-        "DELETE" => Some(Key::Delete),
-        "INSERT" => Some(Key::Insert),
+        "DELETE" => Some(Key::Unknown(117)),
+        // INSERT intentionally omitted: Mac keyboards have no Insert key and
+        // rdev 0.5.3 never emits Key::Insert on macOS (#1317).
         // macOS's HID driver translates a PC keyboard's PrintScreen/ScrollLock/
         // Pause keys into F13/F14/F15, so these alias the same F13/F14/F15
         // Key::Unknown keycodes above rather than rdev's Key::PrintScreen/
@@ -443,5 +447,12 @@ mod tests {
     fn test_parse_key_name_f21_unsupported() {
         // macOS has no virtual keycodes for F21+; these must remain unsupported.
         assert_eq!(parse_key_name("F21"), None);
+    }
+
+    #[test]
+    fn test_parse_key_name_insert_unsupported() {
+        // rdev never emits Key::Insert on macOS (#1317).
+        assert_eq!(parse_key_name("INSERT"), None);
+        assert_eq!(parse_key_name("insert"), None);
     }
 }

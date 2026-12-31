@@ -2,6 +2,30 @@
 
 All notable changes to Voxtype are documented in this file.
 
+## [Unreleased]
+
+### Default model for new installs
+
+- Default new installs, `voxtype setup first-run`, fresh Parakeet selections, and `voxtype setup --download` (without `--model`) to `parakeet-ultra-Q4_K_M.gguf` (486 MB, 25 European languages with automatic language detection). Existing `config.toml` files keep their configured model unchanged.
+
+### Linux output and desktop fixes
+
+- Pipe dictated text to `wtype -` over stdin with `LC_ALL=C.UTF-8` instead of passing transcripts in CLI arguments, and log only character and byte counts so dictated text never leaks into `/proc/<pid>/cmdline`, `ps`, or debug logs (`#1306`).
+- Send literal `\n` over stdin for `wtype` `auto_submit`, skip `-P Shift_L -p Shift_L` when `wtype >= 0.5` is detected (avoiding `atx/wtype#71`), and return `InjectionFailed` on Hyprland when an XWayland window is focused so fallback output runs cleanly (`#1307`).
+- Keep `fallback_to_clipboard = true` in `mode = "type"` strictly on `ClipboardOutput` instead of inserting automatic `PasteOutput` (`Ctrl+V`), and keep an explicit `driver_order` that filters to zero typing drivers narrowed to clipboard (`#1308`, thanks `@xxtj1xx`).
+- Release the `watch::Sender::borrow()` read guard before mutating guidance state in the tray D-Bus handler so clicking "Dismiss reminder" never deadlocks the system tray (`#1309`).
+- Name desktop entries after their Wayland window `app_id` (`io.voxtype.Settings.desktop`, `io.voxtype.Meetings.desktop`, `io.voxtype.History.desktop`) so KDE Plasma and other Wayland compositors display the Voxtype taskbar icon (`#1318`, thanks `@jidckii`).
+
+### Engines (`voxasr`)
+
+- Bump `voxasr` to `864c5105` to support Handy `stt.qwen3_asr.*` GGUF metadata and explicit 30-language hinting so `Qwen3-ASR-0.6B-Q8_0.gguf` and `Qwen3-ASR-1.7B-Q8_0.gguf` load natively on both CPU and Vulkan GPU (`#1310`).
+
+### macOS fixes
+
+- Implement native `MacosPasteOutput` (`pbcopy` + `Cmd+V` via `CGEvent` with `osascript` fallback, plus `pbpaste`/`pbcopy` clipboard restoration) for `output.mode = "paste"`, and add `voxtype doctor` Accessibility checks with TCC remediation for Homebrew symlinks and ad-hoc signatures (`#1315`).
+- Reap exited daemon and helper child processes in `Voxtype.app` and `menubar`, switch `voxtype.lock` and `menubar.lock` to kernel-released `O_CLOEXEC` `flock(2)` locks, and ignore zombie PIDs in status checks (`#1316`).
+- Warn on unusable macOS hotkeys (such as `INSERT`, `F21`-`F24`, and PC-only keys) in `voxtype doctor` and daemon startup, reject `INSERT` in `hotkey_macos`, and fix `rdev` Carbon keycode mappings for `RIGHTCTRL`, `HOME`, `END`, `PAGEUP`, `PAGEDOWN`, and `DELETE` (`#1317`).
+
 ## [2.0.0] - 2026-12-29
 
 ### Architecture and packaging

@@ -19,12 +19,23 @@
 //!   modern build.
 
 use crate::config::Config;
+use std::path::{Path, PathBuf};
 
-/// Path to the daemon PID file (matches the lockfile the daemon writes via
-/// Pidlock). Every external liveness check resolves through here so a
-/// future rename of the lockfile updates every consumer in one place.
-pub fn pid_file_path() -> std::path::PathBuf {
+/// Path to the daemon PID file (matches the lockfile the daemon holds via
+/// [`crate::lock::InstanceLock`]). Every external liveness check resolves
+/// through here so a future rename of the lockfile updates every consumer in
+/// one place.
+pub fn pid_file_path() -> PathBuf {
     Config::runtime_dir().join("voxtype.lock")
+}
+
+/// Read the daemon's PID from `runtime_dir/voxtype.lock`, returning `None` if
+/// the file is missing, unreadable, doesn't contain a valid integer, or
+/// contains a PID that cannot legally identify another process to signal.
+pub fn read_pid_in(runtime_dir: &Path) -> Option<i32> {
+    let pid_str = std::fs::read_to_string(runtime_dir.join("voxtype.lock")).ok()?;
+    let pid: i32 = pid_str.trim().parse().ok()?;
+    (pid > 1).then_some(pid)
 }
 
 /// Read the daemon's PID from the lockfile, returning `None` if the file
@@ -43,24 +54,93 @@ pub fn pid_file_path() -> std::path::PathBuf {
 /// since. Pair with `is_running` (or call `read_pid_if_alive`) when you
 /// need a liveness guarantee.
 pub fn read_pid() -> Option<i32> {
-    let pid_str = std::fs::read_to_string(pid_file_path()).ok()?;
-    let pid: i32 = pid_str.trim().parse().ok()?;
-    (pid > 1).then_some(pid)
+    read_pid_in(&Config::runtime_dir())
 }
 
-/// Check whether `pid` corresponds to a live process. Uses signal 0
-/// (existence check) which works on Linux and macOS without side effects.
+/// Parse `/proc/<pid>/stat` and return `true` if the process is a zombie (`Z`)
+/// or dead (`X`/`x`).
+pub(crate) fn parse_proc_stat_is_zombie(stat: &str) -> bool {
+    // Field 2 is the command name in parentheses (which may contain spaces or
+    // nested ')'), so locate the final ')' and read the next token (state).
+    let Some(after_comm) = stat.rfind(')').map(|idx| &stat[idx + 1..]) else {
+        return false;
+    };
+    matches!(after_comm.split_whitespace().next(), Some("Z" | "X" | "x"))
+}
+
+#[cfg(target_os = "linux")]
+fn is_zombie(pid: i32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    parse_proc_stat_is_zombie(&stat)
+}
+
+#[cfg(target_os = "macos")]
+fn is_zombie(pid: i32) -> bool {
+    // SAFETY: zero-initializing a plain C struct and querying kernel process
+    // info via `proc_pidinfo` with its exact byte size.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let ret = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast::<libc::c_void>(),
+            size,
+        )
+    };
+    ret == size && info.pbi_status == libc::SZOMB
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn is_zombie(_pid: i32) -> bool {
+    false
+}
+
+/// Check whether `pid` corresponds to a live, non-zombie process.
+///
+/// Uses signal 0 (existence check) plus OS zombie detection: on Unix/macOS,
+/// `kill(pid, 0)` returns `0` for unreaped `<defunct>` zombie processes, which
+/// would otherwise make a dead daemon appear running (#1316).
 pub fn is_running(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
     // SAFETY: libc::kill with signal 0 only probes for the process; it
     // does not deliver a signal, so there's no observable side effect.
-    unsafe { libc::kill(pid, 0) == 0 }
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return false;
+    }
+    !is_zombie(pid)
+}
+
+/// Read the daemon's PID from `runtime_dir/voxtype.lock` and confirm the
+/// process is alive.
+///
+/// If the lockfile is actively held via `flock(2)`, the kernel guarantees the
+/// holder is alive. Otherwise (for legacy non-`flock` daemons or test fixtures),
+/// falls back to [`is_running`] which rejects dead and `<defunct>` zombie PIDs.
+pub fn read_pid_if_alive_in(runtime_dir: &Path) -> Option<i32> {
+    let pid = read_pid_in(runtime_dir)?;
+    let lock_path = runtime_dir.join("voxtype.lock");
+    if crate::lock::is_locked(&lock_path) || is_running(pid) {
+        Some(pid)
+    } else {
+        None
+    }
 }
 
 /// Read the daemon's PID and confirm the process is alive. Returns
 /// `Some(pid)` only when both reads succeed and the process exists.
 pub fn read_pid_if_alive() -> Option<i32> {
-    let pid = read_pid()?;
-    is_running(pid).then_some(pid)
+    read_pid_if_alive_in(&Config::runtime_dir())
+}
+
+/// Boolean shorthand for callers that need "is a daemon alive in `runtime_dir`?"
+pub fn is_daemon_running_in(runtime_dir: &Path) -> bool {
+    read_pid_if_alive_in(runtime_dir).is_some()
 }
 
 /// Path to the file the daemon writes its own version into at startup.
@@ -183,8 +263,15 @@ pub fn check_daemon_running() -> anyhow::Result<i32> {
     let pid_str = std::fs::read_to_string(&pid_file)
         .map_err(|e| anyhow::anyhow!("Failed to read PID file: {}", e))?;
 
-    let pid: i32 = pid_str
-        .trim()
+    let trimmed = pid_str.trim();
+    if trimmed.is_empty() {
+        let _ = crate::lock::remove_stale_if_unlocked(&pid_file, None);
+        eprintln!("Error: Voxtype daemon is not running.");
+        eprintln!("Start it with: voxtype daemon");
+        std::process::exit(1);
+    }
+
+    let pid: i32 = trimmed
         .parse()
         .map_err(|e| anyhow::anyhow!("Invalid PID in file: {}", e))?;
 
@@ -193,15 +280,15 @@ pub fn check_daemon_running() -> anyhow::Result<i32> {
     // PID 1 is init/systemd which a user-mode voxtype daemon could never
     // legitimately be. See the rationale on `read_pid`.
     if pid <= 1 {
-        let _ = std::fs::remove_file(&pid_file);
+        let _ = crate::lock::remove_stale_if_unlocked(&pid_file, None);
         eprintln!("Error: Voxtype daemon is not running (lockfile held an invalid PID, removed).");
         eprintln!("Start it with: voxtype daemon");
         std::process::exit(1);
     }
 
-    if !is_running(pid) {
-        // Process doesn't exist, clean up stale PID file
-        let _ = std::fs::remove_file(&pid_file);
+    if !crate::lock::is_locked(&pid_file) && !is_running(pid) {
+        // Process doesn't exist (or is an unreaped zombie), clean up stale PID file
+        let _ = crate::lock::remove_stale_if_unlocked(&pid_file, Some(pid));
         eprintln!("Error: Voxtype daemon is not running (stale PID file removed).");
         eprintln!("Start it with: voxtype daemon");
         std::process::exit(1);
@@ -289,6 +376,17 @@ mod tests {
     /// A version file left behind by a daemon that died without cleaning up
     /// must not read as a running version. Liveness is checked first, so with
     /// no daemon alive the answer is NotRunning whatever the file says.
+    #[test]
+    fn parse_proc_stat_identifies_zombie_and_dead_states() {
+        assert!(parse_proc_stat_is_zombie("1234 (voxtype-bin) Z 100 1234"));
+        assert!(parse_proc_stat_is_zombie("1234 (voxtype (bin)) Z 100 1234"));
+        assert!(parse_proc_stat_is_zombie("1234 (voxtype) X 100 1234"));
+        assert!(parse_proc_stat_is_zombie("1234 (voxtype) x 100 1234"));
+        assert!(!parse_proc_stat_is_zombie("1234 (voxtype-bin) S 100 1234"));
+        assert!(!parse_proc_stat_is_zombie("1234 (voxtype-bin) R 100 1234"));
+        assert!(!parse_proc_stat_is_zombie("malformed"));
+    }
+
     #[test]
     fn a_stale_version_file_does_not_report_a_running_daemon() {
         // Whatever this machine's real state is, the invariant holds: a

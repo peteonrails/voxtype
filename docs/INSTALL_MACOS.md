@@ -10,6 +10,7 @@ Voxtype is a push-to-talk voice-to-text tool with fast, local speech recognition
 - Apple Silicon or Intel (the release binary is universal)
 - Microphone access
 - Input Monitoring permission (for global hotkey)
+- Accessibility permission (for typing and `output.mode = "paste"`)
 
 ## Installation via Homebrew (Recommended)
 
@@ -37,9 +38,10 @@ voxtype configure
 The binary is not signed or notarized yet, so macOS asks about it on first run.
 This is a one-time setup:
 
-1. **Grant Input Monitoring permission (required for the hotkey):**
-   - Open **System Settings** > **Privacy & Security** > **Input Monitoring**
-   - Add and enable the terminal you run `voxtype` from
+1. **Grant Input Monitoring and Accessibility permissions:**
+   - Open **System Settings** > **Privacy & Security** > **Input Monitoring** and enable Voxtype (or the terminal you run `voxtype` from)
+   - Open **System Settings** > **Privacy & Security** > **Accessibility** and enable Voxtype (needed for typing and `output.mode = "paste"`)
+   - Note: after an unsigned/ad-hoc binary upgrade or when launching through a Homebrew symlink, macOS TCC may require toggling Accessibility off and on again (`voxtype doctor` checks this and prints the exact fix).
 
 2. **Grant Microphone access** when macOS prompts on the first recording.
 
@@ -52,8 +54,11 @@ This is a one-time setup:
 ### Download a Speech Model
 
 ```bash
-# Recommended: Parakeet (fast, accurate)
-voxtype setup --download --model parakeet-tdt-0.6b-v3-int8
+# Recommended: Parakeet Ultra Q4_K_M (486 MB, 25 European languages)
+voxtype setup first-run --download
+
+# Or pick a specific model
+voxtype setup --download --model parakeet-ultra-Q4_K_M.gguf
 
 # Or use Whisper
 voxtype setup --download --model base.en
@@ -61,7 +66,7 @@ voxtype setup --download --model base.en
 
 ## Usage
 
-Hold **Right Option** (⌥) to record, release to transcribe. Text is typed into the active application.
+Hold **Right Option** (⌥) to record, release to transcribe. Text is typed into the active application (or pasted via `Cmd+V` with `[output] mode = "paste"`). Avoid PC-only hotkey names such as `INSERT` or `SCROLLLOCK` on macOS; `voxtype doctor` checks your hotkey and suggests working keys such as `RIGHTALT`, `F13`-`F20`, or `FN`.
 
 ### Quick Commands
 
@@ -102,7 +107,7 @@ key = "RIGHTALT"     # Right Option key
 mode = "push_to_talk"  # or "toggle"
 
 [parakeet]
-model = "parakeet-tdt-0.6b-v3-int8"
+model = "parakeet-ultra-Q4_K_M.gguf"
 
 [whisper]
 model = "base.en"
@@ -139,7 +144,7 @@ This happens because the app is unsigned. Go to System Settings > Privacy & Secu
 ### Model not found
 
 ```bash
-voxtype setup --download --model parakeet-tdt-0.6b-v3-int8
+voxtype setup first-run --download
 ```
 
 ### Daemon not starting

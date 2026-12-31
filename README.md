@@ -718,6 +718,8 @@ We want to hear from you! Voxtype is a young project and your feedback helps mak
 - [LucasFrendorf](https://github.com/LucasFrendorf) - Audio feedback cue draining and per-sound output stream lifecycle
 - [Jacopo Luca Maria Latrofa](https://github.com/fralapo) - Hook/post-processing shell exit handling and OpenVINO auto language detection
 - [Jay Popat](https://github.com/jaypopat) - Website and INSTALL.md download version updates with CI guard
+- [Evgeniy Medvedev](https://github.com/jidckii) - Cross-distro RPM packaging fixes and Wayland `app_id`-matched desktop entries for KDE Plasma taskbar icons
+- [xxtj1xx](https://github.com/xxtj1xx) - Keep type-mode clipboard fallback from auto-pasting
 - [Julian Kaiser](https://github.com/Julian194) - Compositor submap first-character drop fix and configurable `wtype_delay_ms`
 - [Ángel Cervera Claudio](https://github.com/angelcervera) - Preserve config symlinks when saving configuration changes
 - [Rinor Maloku](https://github.com/rinormaloku) - Parakeet v2 English-only TDT model definitions

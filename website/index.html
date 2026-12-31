@@ -995,7 +995,7 @@ sudo pacman -S wtype wl-clipboard libnotify gtk4-layer-shell</code></pre>
                 </div>
 
                 <div id="debian" class="tab-content">
-                    <p class="install-note">Requires Ubuntu 24.04+ or Debian Trixie+ (glibc 2.39). Both <code>amd64</code> and <code>arm64</code> packages are published.</p>
+                    <p class="install-note">Core <code>voxtype</code> runs on Ubuntu 22.04+ and Debian 12+ (glibc 2.34+). Optional GTK4 companions require Ubuntu 24.04+ or Debian 13+. Both <code>amd64</code> and <code>arm64</code> packages are published.</p>
                     <div class="code-block">
                         <div class="code-header">
                             <span>Install .deb package</span>
@@ -1016,7 +1016,7 @@ sudo apt install wtype wl-clipboard libnotify-bin pipewire-alsa playerctl</code>
                 </div>
 
                 <div id="fedora" class="tab-content">
-                    <p class="install-note">Requires Fedora 40+ (glibc 2.39). Both <code>x86_64</code> and <code>aarch64</code> packages are published.</p>
+                    <p class="install-note">Installs on Fedora 39+, openSUSE, and AlmaLinux / RHEL 9+ (glibc 2.34+ for core <code>voxtype</code>). Both <code>x86_64</code> and <code>aarch64</code> packages are published.</p>
                     <div class="code-block">
                         <div class="code-header">
                             <span>Install RPM package</span>
@@ -1072,9 +1072,21 @@ inputs.voxtype.url = "github:peteonrails/voxtype/v2.0.0";</code></pre>
                 </div>
 
                 <div id="appimage" class="tab-content">
-                    <p class="install-note">AppImages are not published for v2.0.0. Grab the single unified Linux binary for your architecture (<code>voxtype-2.0.0-linux-x86_64</code> or <code>voxtype-2.0.0-linux-aarch64</code>) from the <a href="https://github.com/peteonrails/voxtype/releases/tag/v2.0.0">v2.0.0 release assets</a>, or install a package above.</p>
-                    <p class="install-note">Every local GGUF model runs in-process via <code>voxasr</code> with no separate worker binary or companion libraries.</p>
-                    <p class="install-note" style="margin-top: 1rem;"><strong>Next:</strong> <a href="#quick-start">First-run setup</a> below.</p>
+                    <p class="install-note">Official GPG-signed FUSE3 AppImages ship for <code>x86_64</code> and <code>aarch64</code> (works on Fedora Silverblue, Bazzite, Bluefin, and Aurora without <code>libfuse.so.2</code>).</p>
+                    <div class="code-block">
+                        <div class="code-header">
+                            <span>Install AppImage</span>
+                            <button class="copy-btn" data-copy="curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-x86_64.AppImage">Copy</button>
+                        </div>
+                        <pre><code><span class="comment"># Download (x86_64; swap x86_64 for aarch64 on ARM64)</span>
+curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-x86_64.AppImage
+chmod +x voxtype-2.0.0-x86_64.AppImage
+mkdir -p ~/.local/bin
+mv voxtype-2.0.0-x86_64.AppImage ~/.local/bin/voxtype.AppImage
+ln -sf ~/.local/bin/voxtype.AppImage ~/.local/bin/voxtype</code></pre>
+                    </div>
+                    <p class="install-note" style="margin-top: 1rem;">See the <a href="https://github.com/peteonrails/voxtype/blob/main/docs/INSTALL.md#appimage">AppImage and Silverblue guide</a> for GPG verification, <code>restorecon</code>, and <code>driver_order = ["portal"]</code>.</p>
+                    <p class="install-note"><strong>Next:</strong> <a href="#quick-start">First-run setup</a> below.</p>
                 </div>
 
                 <div id="source" class="tab-content">

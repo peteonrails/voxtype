@@ -69,6 +69,10 @@ fn usable_whisper_gpu() -> bool {
     gpus.nvidia || gpus.amd || gpus.intel
 }
 
+/// Default local model for new installations on supported European languages
+/// (486 MB Q4_K_M quantization of Parakeet Ultra, 25 European languages).
+pub const DEFAULT_NEW_INSTALL_MODEL: &str = "parakeet-ultra-Q4_K_M.gguf";
+
 /// The 25 European languages Parakeet Ultra transcribes.
 const ULTRA_LANGUAGES: &[&str] = &[
     "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt",
@@ -78,12 +82,12 @@ const ULTRA_LANGUAGES: &[&str] = &[
 /// The model to download for `language` (the declared dictation language,
 /// `None` when not declared) on `hardware`.
 ///
-/// Parakeet Ultra when this binary runs Parakeet GGUF and the language is
-/// one of its 25: the same pick `setup migrate` recommends. Otherwise
-/// Whisper sized to the hardware, as `voxtype info variants` and the
-/// configure screen recommend it: large-v3-turbo with a usable GPU, small on
-/// a CPU with AVX2 (AVX-512 included: a first download stays small), base
-/// without AVX2. English or undeclared gets the `.en` model below large.
+/// Parakeet Ultra Q4_K_M (486 MB) when this binary runs Parakeet GGUF and the
+/// language is one of its 25 European languages. Otherwise Whisper sized to
+/// the hardware, as `voxtype info variants` and the configure screen recommend
+/// it: large-v3-turbo with a usable GPU, small on a CPU with AVX2 (AVX-512
+/// included: a first download stays small), base without AVX2. English or
+/// undeclared gets the `.en` model below large.
 pub fn recommend_for(hardware: Hardware, language: Option<&str>) -> Recommendation {
     let base = language.map(|code| {
         code.split(['-', '_'])
@@ -95,13 +99,13 @@ pub fn recommend_for(hardware: Hardware, language: Option<&str>) -> Recommendati
         .as_deref()
         .is_none_or(|code| ULTRA_LANGUAGES.contains(&code));
     if hardware.parakeet_gguf && ultra_language {
-        let model = crate::model_upgrade::ULTRA_MODEL;
+        let model = DEFAULT_NEW_INSTALL_MODEL;
         return Recommendation {
             engine: TranscriptionEngine::Parakeet.name().to_string(),
             model: model.to_string(),
             download_bytes: crate::setup::model::find_gguf_model(model).map_or(0, |m| m.size),
-            reason: "Parakeet Ultra: fast and accurate on this machine, English and 24 more \
-                     European languages."
+            reason: "Parakeet Ultra (Q4_K_M): fast and accurate on this machine (~486 MB), \
+                     English and 24 more European languages."
                 .to_string(),
         };
     }
@@ -762,7 +766,7 @@ mod tests {
     fn parakeet_ultra_when_the_binary_runs_it_and_the_language_fits() {
         let pick = recommend_for(GPU_ULTRA, None);
         assert_eq!(pick.engine, "parakeet");
-        assert_eq!(pick.model, crate::model_upgrade::ULTRA_MODEL);
+        assert_eq!(pick.model, DEFAULT_NEW_INSTALL_MODEL);
         assert_eq!(recommend_for(GPU_ULTRA, Some("de-AT")).engine, "parakeet");
         // Japanese is not one of Ultra's languages.
         let ja = recommend_for(GPU_ULTRA, Some("ja"));

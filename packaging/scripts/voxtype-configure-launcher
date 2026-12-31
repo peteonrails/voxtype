@@ -6,7 +6,7 @@
 # `voxtype` so compositor rules (Hyprland windowrulev2,
 # Sway for_window, …) can float and size the window.
 #
-# Picked up by /usr/share/applications/voxtype-configure.desktop, which is
+# Picked up by /usr/share/applications/io.voxtype.Settings.desktop, which is
 # in turn surfaced in Walker, fuzzel, rofi, dmenu, KRunner, GNOME Activities.
 
 # Prefer an installed graphical settings frontend. The tray and desktop entry

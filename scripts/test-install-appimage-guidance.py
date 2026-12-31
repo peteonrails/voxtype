@@ -24,6 +24,10 @@ class AppImageGuidanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         root = Path(__file__).resolve().parents[1]
+        cargo = (root / "Cargo.toml").read_text()
+        match = re.search(r'^version\s*=\s*"([^"]+)"', cargo, re.MULTILINE)
+        assert match is not None, "could not read version from Cargo.toml"
+        cls.version = match.group(1)
         cls.guide = (root / "docs/INSTALL.md").read_text()
         cls.section = cls.guide.split("### AppImage\n", 1)[1].split("\n### ", 1)[0]
         cls.troubleshooting = (root / "docs/TROUBLESHOOTING.md").read_text()
@@ -34,18 +38,18 @@ class AppImageGuidanceTests(unittest.TestCase):
         assert summary is not None
         line = summary.group(1)
         self.assertNotIn("not currently published", line)
-        self.assertIn("voxtype-2.0.0-x86_64.AppImage", line)
-        self.assertIn("voxtype-2.0.0-aarch64.AppImage", line)
+        self.assertIn(f"voxtype-{self.version}-x86_64.AppImage", line)
+        self.assertIn(f"voxtype-{self.version}-aarch64.AppImage", line)
         self.assertIn("[AppImage](#appimage)", line)
 
     def test_section_documents_2_0_single_binary_downloads_and_verification(self):
         self.assertNotIn("AppImage builds are not currently published", self.section)
         self.assertIn(
-            "https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-x86_64.AppImage",
+            f"https://github.com/peteonrails/voxtype/releases/download/v{self.version}/voxtype-{self.version}-x86_64.AppImage",
             self.section,
         )
         self.assertIn(
-            "https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-aarch64.AppImage",
+            f"https://github.com/peteonrails/voxtype/releases/download/v{self.version}/voxtype-{self.version}-aarch64.AppImage",
             self.section,
         )
         self.assertIn("gpg --verify", self.section)

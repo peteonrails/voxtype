@@ -601,15 +601,16 @@ mod tests {
         assert_eq!(empty.dictation_source(), DictationSource::Local);
     }
 
-    /// The whole shipped config template, as an upgrading user has it,
-    /// loads with the same engine through the real loader.
+    /// The whole shipped new-install config template loads with Parakeet Ultra
+    /// Q4_K_M on the Local dictation source through the real loader.
     #[test]
-    fn the_shipped_template_resolves_to_whisper() {
+    fn the_shipped_template_resolves_to_parakeet_ultra_q4_k_m() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, crate::config::DEFAULT_CONFIG).unwrap();
         let config = crate::config::load_config(Some(&path)).unwrap();
-        assert_eq!(config.engine, TranscriptionEngine::Whisper);
+        assert_eq!(config.engine, TranscriptionEngine::Parakeet);
+        assert_eq!(config.model_name(), "parakeet-ultra-Q4_K_M.gguf");
         assert_eq!(config.dictation_source(), DictationSource::Local);
     }
 

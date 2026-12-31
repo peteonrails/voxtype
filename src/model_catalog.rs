@@ -201,7 +201,7 @@ pub fn supported_model_catalog(engine: &str) -> Vec<&'static str> {
 pub const fn default_model(engine: &str) -> &'static str {
     match engine.as_bytes() {
         b"whisper" => "base.en",
-        b"parakeet" => "parakeet-ultra-Q8_0.gguf",
+        b"parakeet" => "parakeet-ultra-Q4_K_M.gguf",
         b"cohere" => "cohere-transcribe-03-2026-Q4_K_M.gguf",
         b"gguf" => "Qwen3-ASR-0.6B-Q8_0.gguf",
         #[cfg(feature = "openvino-whisper")]
@@ -1058,7 +1058,7 @@ mod tests {
     fn fresh_engine_defaults_match_compiled_backends() {
         for (engine, expected) in [
             ("cohere", "cohere-transcribe-03-2026-Q4_K_M.gguf"),
-            ("parakeet", "parakeet-ultra-Q8_0.gguf"),
+            ("parakeet", "parakeet-ultra-Q4_K_M.gguf"),
         ] {
             assert_eq!(default_model(engine), expected, "{engine}");
         }

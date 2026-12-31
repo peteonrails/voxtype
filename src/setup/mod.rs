@@ -673,6 +673,11 @@ pub fn configured_primary_method(
         OutputMode::File => return Some("file".to_string()),
         OutputMode::Clipboard => return clipboard.then(|| "clipboard".to_string()),
         OutputMode::Paste => {
+            if status.display_server == DisplayServer::MacOS {
+                // macOS paste uses pbcopy + native CGEvent (with osascript fallback),
+                // never Linux wtype/eitype/ydotool (#1315).
+                return status.pbcopy.available.then(|| "paste".to_string());
+            }
             let hyprland = output
                 .driver_order
                 .as_deref()
@@ -720,6 +725,11 @@ pub fn configured_primary_method(
                 other => other.to_string(),
             });
         }
+    }
+    // Paste-only entries cannot type. An explicit order that filters down
+    // to nothing is copied, not reported as the default typing chain (#1308).
+    if order.iter().all(|driver| !driver.types_text()) {
+        return clipboard.then(|| "clipboard".to_string());
     }
     // The daemon appends clipboard to a custom order when this is on.
     (output.fallback_to_clipboard && clipboard).then(|| "clipboard".to_string())
@@ -1296,8 +1306,22 @@ pub async fn run_setup(
     // summary doesn't report success over it.
     let mut left_damaged = false;
 
-    // Which engine `--model` named, rejecting names no engine claims.
-    let kind = match model_override {
+    // Which engine `--model` (or a configured non-Whisper catalog GGUF model
+    // when `--model` is omitted) named, rejecting unknown `--model` overrides.
+    let configured_gguf_model = if model_override.is_none()
+        && matches!(
+            config.engine,
+            crate::config::TranscriptionEngine::Parakeet
+                | crate::config::TranscriptionEngine::Cohere
+                | crate::config::TranscriptionEngine::Gguf
+        ) {
+        let configured = config.model_name();
+        model::find_gguf_model(configured).map(|_| configured)
+    } else {
+        None
+    };
+    let effective_model = model_override.or(configured_gguf_model);
+    let kind = match effective_model {
         Some(name) => Some(classify_model_override(name)?),
         None => None,
     };
@@ -1369,7 +1393,7 @@ pub async fn run_setup(
             );
         }
     } else if is_gguf {
-        let name = model_override.unwrap(); // Safe: classifier matched GGUF
+        let name = effective_model.unwrap(); // Safe: classifier matched GGUF
         let model = model::find_gguf_model(name).unwrap();
         let path = models_dir.join(model.name);
         if !model.compiled() {
@@ -1930,6 +1954,45 @@ mod tests {
         assert_eq!(method(OutputMode::File).as_deref(), Some("file"));
         assert_eq!(method(OutputMode::Clipboard).as_deref(), Some("clipboard"));
         assert_eq!(method(OutputMode::Paste).as_deref(), Some("paste"));
+    }
+
+    #[test]
+    fn paste_only_driver_order_reports_clipboard_not_the_default_chain() {
+        let mut cfg = output(OutputMode::Type, Some(vec![OutputDriver::Hyprland]));
+        assert_eq!(
+            configured_primary_method(&wayland_status(true), &cfg).as_deref(),
+            Some("clipboard")
+        );
+        cfg.fallback_to_clipboard = false;
+        assert_eq!(
+            configured_primary_method(&wayland_status(true), &cfg).as_deref(),
+            Some("clipboard")
+        );
+        let empty = output(OutputMode::Type, Some(vec![]));
+        assert_eq!(
+            configured_primary_method(&wayland_status(false), &empty).as_deref(),
+            Some("clipboard")
+        );
+    }
+
+    #[test]
+    fn primary_method_supports_paste_type_and_clipboard_on_macos() {
+        let macos = build_output_chain(
+            DisplayServer::MacOS,
+            false,
+            |t| matches!(t, "osascript" | "pbcopy").then(|| format!("/usr/bin/{t}")),
+            false,
+        );
+        let method = |mode| configured_primary_method(&macos, &output(mode, None));
+        assert_eq!(method(OutputMode::Type).as_deref(), Some("osascript"));
+        assert_eq!(method(OutputMode::Paste).as_deref(), Some("paste"));
+        assert_eq!(method(OutputMode::Clipboard).as_deref(), Some("clipboard"));
+
+        let no_pbcopy = build_output_chain(DisplayServer::MacOS, false, |_| None, false);
+        assert_eq!(
+            configured_primary_method(&no_pbcopy, &output(OutputMode::Paste, None)),
+            None
+        );
     }
 
     #[test]

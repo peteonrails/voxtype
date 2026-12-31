@@ -4,15 +4,16 @@ Complete reference for all configuration options in Voxtype.
 
 ## Engine/model selection transactions
 
-For a new Parakeet selection the default is `parakeet-ultra-Q8_0.gguf` (with
-`F16` and `Q4_K_M` as separate precision choices of the same Ultra checkpoint).
-Loaded explicit model paths and a working prior selection are preserved until
-you explicitly change or migrate them.
+For a new installation or fresh Parakeet selection the default is
+`parakeet-ultra-Q4_K_M.gguf` (486 MB, with `Q8_0` at 740 MB and `F16` at 1.26 GB
+as higher-precision choices of the same Ultra checkpoint). Loaded explicit model
+paths and a working prior selection are preserved until you explicitly change or
+migrate them.
 
 ```toml
 engine = "parakeet"
 [parakeet]
-model = "parakeet-ultra-Q8_0.gguf"
+model = "parakeet-ultra-Q4_K_M.gguf"
 gguf_backend = "vulkan"
 streaming = false
 ```
@@ -2219,15 +2220,15 @@ The Parakeet GGUF model to use (looked up in `~/.local/share/voxtype/models/` or
 **Example:**
 ```toml
 [parakeet]
-model = "parakeet-ultra-Q8_0.gguf"
+model = "parakeet-ultra-Q4_K_M.gguf"
 ```
 
-Setup downloads GGUF checkpoints such as `parakeet-ultra-Q8_0.gguf`, `parakeet-tdt-0.6b-v3-Q8_0.gguf` (0.74 GB), and `parakeet-tdt-0.6b-v3-F16.gguf` (1.26 GB) through `voxtype setup model` or `voxtype setup --download --model <name>`, verifying them against the publisher's SHA-256.
+Setup downloads GGUF checkpoints such as `parakeet-ultra-Q4_K_M.gguf` (0.49 GB, default for new installs), `parakeet-ultra-Q8_0.gguf` (0.74 GB), `parakeet-tdt-0.6b-v3-Q8_0.gguf` (0.74 GB), and `parakeet-tdt-0.6b-v3-F16.gguf` (1.26 GB) through `voxtype setup model` or `voxtype setup --download --model <name>`, verifying them against the publisher's SHA-256.
 
 **GGUF on a Vulkan GPU:**
 ```toml
 [parakeet]
-model = "parakeet-ultra-Q8_0.gguf"
+model = "parakeet-ultra-Q4_K_M.gguf"
 gguf_backend = "vulkan"
 ```
 
@@ -4258,6 +4259,8 @@ shift_enter_newlines = true  # Use Shift+Enter for newlines
 **Environment Variable:** `VOXTYPE_WTYPE_SHIFT_PREFIX`
 
 Prefix wtype output with a Shift key press and release. This is a workaround for apps (notably Discord) that drop the first CJK character when wtype types text. The Shift press/release has no visible effect on the output but prevents the first character from being swallowed.
+
+On `wtype >= 0.5`, Voxtype skips the `-P Shift_L -p Shift_L` prefix automatically so it does not trigger the `atx/wtype#71` keycode mapping bug.
 
 Only affects the wtype output driver. Has no effect when using dotool, ydotool, or clipboard modes.
 
