@@ -68,20 +68,36 @@ pub struct TimedSegment {
     pub words: Vec<lines::TimedWord>,
 }
 
-/// Per-request options from the local speech-to-text API (`[api]`). Each is
-/// a hint: an engine that cannot act on one transcribes as configured.
+/// Per-request options, from the local speech-to-text API (`[api]`) and from
+/// sentence mode. Each is a hint: an engine that cannot act on one transcribes
+/// as configured.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RequestHints {
     /// ISO-639-1 code the caller says the audio is in.
     pub language: Option<String>,
     /// Text to condition the decoder on, replacing the configured prompt.
+    /// The recording's vocabulary is still added after it.
     pub prompt: Option<String>,
+    /// What was said just before this audio. Unlike `prompt` it is given to
+    /// the decoder in addition to the configured prompt and the vocabulary,
+    /// and after them, where Whisper expects the text it continues.
+    pub context: Option<String>,
     /// Sampling temperature, 0 to 1.
     pub temperature: Option<f32>,
 }
 
 impl RequestHints {
     pub fn is_empty(&self) -> bool {
+        self.context.is_none() && self.no_api_hint()
+    }
+
+    /// Only `context` is set: the daemon continues its own dictation, so the
+    /// configured task (`translate`) stays. An API request always transcribes.
+    pub(crate) fn is_only_context(&self) -> bool {
+        self.context.is_some() && self.no_api_hint()
+    }
+
+    fn no_api_hint(&self) -> bool {
         self.language.is_none() && self.prompt.is_none() && self.temperature.is_none()
     }
 }
@@ -240,6 +256,24 @@ pub(crate) fn prompt_with_vocabulary(configured: Option<&str>, terms: &[String])
         Some(prompt) => format!("{prompt}\nVocabulary: {vocabulary}"),
         None => vocabulary,
     })
+}
+
+/// Put `context`, the text just before the audio, at the end of `prompt`.
+pub(crate) fn prompt_with_context(prompt: Option<String>, context: Option<&str>) -> Option<String> {
+    let context = context.map(str::trim).filter(|text| !text.is_empty());
+    match (prompt, context) {
+        (Some(prompt), Some(context)) => {
+            let prompt = prompt.trim_end();
+            let stop = if prompt.ends_with(['.', '?', '!', '…']) {
+                ""
+            } else {
+                "."
+            };
+            Some(format!("{prompt}{stop} {context}"))
+        }
+        (None, Some(context)) => Some(context.to_string()),
+        (prompt, None) => prompt,
+    }
 }
 
 /// Factory function to create transcriber based on configured engine.
@@ -875,6 +909,40 @@ mod tests {
             prompt_with_vocabulary(Some("Keep this prompt"), &[]).as_deref(),
             Some("Keep this prompt")
         );
+    }
+
+    #[test]
+    fn context_follows_the_prompt_and_the_vocabulary() {
+        let join = |prompt: Option<&str>, context| {
+            prompt_with_context(prompt.map(str::to_string), context)
+        };
+        assert_eq!(
+            join(Some("Vocabulary: Voxtype"), Some("we went")).as_deref(),
+            Some("Vocabulary: Voxtype. we went")
+        );
+        assert_eq!(
+            join(Some("Notes."), Some("we went")).as_deref(),
+            Some("Notes. we went")
+        );
+        assert_eq!(join(None, Some("we went")).as_deref(), Some("we went"));
+        assert_eq!(join(Some("Notes."), Some(" ")).as_deref(), Some("Notes."));
+        assert_eq!(join(None, None), None);
+    }
+
+    /// Continuing the daemon's own dictation is not an API request.
+    #[test]
+    fn context_alone_is_told_apart_from_other_hints() {
+        let context = RequestHints {
+            context: Some("we went".into()),
+            ..Default::default()
+        };
+        assert!(!context.is_empty() && context.is_only_context());
+        let request = RequestHints {
+            prompt: Some("Notes.".into()),
+            ..context
+        };
+        assert!(!request.is_only_context());
+        assert!(RequestHints::default().is_empty());
     }
 
     #[test]

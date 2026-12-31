@@ -7,7 +7,7 @@
 //! reusing the suspect instance (#643). A process abort or a segfault is
 //! not a panic and is not caught here; see [`crate::gpu_quarantine`].
 
-use super::{RuntimeMetadata, StreamingTranscriber, TimedSegment, Transcriber};
+use super::{RequestHints, RuntimeMetadata, StreamingTranscriber, TimedSegment, Transcriber};
 use crate::error::TranscribeError;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -116,6 +116,24 @@ impl Transcriber for Guarded {
         self.call("transcription", |e| e.transcribe_timed(samples))
     }
 
+    fn transcribe_with_hints(
+        &self,
+        samples: &[f32],
+        hints: &RequestHints,
+    ) -> Result<String, TranscribeError> {
+        self.call("transcription", |e| e.transcribe_with_hints(samples, hints))
+    }
+
+    fn transcribe_timed_with_hints(
+        &self,
+        samples: &[f32],
+        hints: &RequestHints,
+    ) -> Result<Vec<TimedSegment>, TranscribeError> {
+        self.call("transcription", |e| {
+            e.transcribe_timed_with_hints(samples, hints)
+        })
+    }
+
     fn short_clips_are_cheap(&self) -> bool {
         self.short_clips_are_cheap
     }
@@ -190,6 +208,14 @@ mod tests {
             ))
         }
 
+        fn transcribe_with_hints(
+            &self,
+            _samples: &[f32],
+            hints: &RequestHints,
+        ) -> Result<String, TranscribeError> {
+            Ok(format!("engine {} {:?}", self.id, hints.context))
+        }
+
         fn set_vocabulary(&self, terms: &[String]) {
             *self.vocabulary.lock().unwrap() = terms.to_vec();
         }
@@ -211,6 +237,19 @@ mod tests {
         };
         let first = make().unwrap();
         (Guarded::new("Test", first, make), calls)
+    }
+
+    #[test]
+    fn hints_reach_the_engine() {
+        let (g, _) = guarded(1);
+        let hints = RequestHints {
+            context: Some("before".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            g.transcribe_with_hints(&[0.0], &hints).unwrap(),
+            r#"engine 0 Some("before")"#
+        );
     }
 
     #[test]
