@@ -65,6 +65,22 @@ pub struct VadConfig {
     /// If not set, uses the default model location (~/.local/share/voxtype/models/)
     #[serde(default)]
     pub model: Option<String>,
+
+    /// Score Silero VAD incrementally on live capture chunks during normal batch
+    /// recording so stop-time VAD only needs to finish the trailing tail
+    /// (default: false). Applies only to the Whisper/Silero backend; ignored by
+    /// Energy VAD, streaming, eager processing, and meetings.
+    #[serde(default)]
+    pub streaming_check: bool,
+}
+
+impl VadConfig {
+    /// Apply `VOXTYPE_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(val) = env.var("VOXTYPE_VAD_STREAMING_CHECK") {
+            self.streaming_check = crate::config::load::parse_bool_env(&val);
+        }
+    }
 }
 
 fn default_vad_threshold() -> f32 {
@@ -83,6 +99,7 @@ impl Default for VadConfig {
             threshold: default_vad_threshold(),
             min_speech_duration_ms: default_min_speech_duration_ms(),
             model: None,
+            streaming_check: false,
         }
     }
 }

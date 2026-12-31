@@ -91,6 +91,16 @@ fn has_local_model(config: &Config) -> bool {
             && config.whisper.effective_mode() == crate::config::WhisperMode::Remote)
 }
 
+/// Whether a setup keeps local model weights resident in daemon memory
+/// (excluding cloud engines, remote/CLI Whisper, and subprocess-isolated
+/// `gpu_isolation = true` Whisper).
+pub(super) fn has_resident_local_model(config: &Config) -> bool {
+    config.engine.info().local_model
+        && !(config.engine == crate::config::TranscriptionEngine::Whisper
+            && (config.whisper.effective_mode() != crate::config::WhisperMode::Local
+                || config.whisper.gpu_isolation))
+}
+
 impl Daemon {
     /// Record the config the daemon started with as the base of every
     /// setup. Call once, before the first recording.
@@ -537,6 +547,24 @@ impl Daemon {
         );
     }
 
+    /// Drop cached local models held by parked setups when the daemon has been
+    /// idle past `unload_after_idle_secs` (#940). Parked cloud setups stay warm.
+    pub(super) fn unload_idle_parked_local_models(&mut self) -> usize {
+        let mut unloaded = 0usize;
+        for parked in &mut self.setups.parked {
+            if !has_resident_local_model(&parked.config) {
+                continue;
+            }
+            if parked.transcriber_preloaded.take().is_some() {
+                unloaded += 1;
+            }
+            if let Some(manager) = parked.model_manager.as_mut() {
+                unloaded += manager.drop_loaded_models();
+            }
+        }
+        unloaded
+    }
+
     /// The setup state when the config is replaced wholesale (a tray
     /// language change): every setup starts again from the new config.
     pub(super) fn reset_setups(&mut self) {
@@ -658,6 +686,7 @@ fn copy_section(to: &mut Config, from: &Config, engine: crate::config::Transcrip
         E::Omnilingual => to.omnilingual = from.omnilingual.clone(),
         E::Cohere => to.cohere = from.cohere.clone(),
         E::Gguf => to.gguf = from.gguf.clone(),
+        E::TinyAsr => to.tinyasr = from.tinyasr.clone(),
         E::OpenVino => to.openvino = from.openvino.clone(),
         E::Soniox => to.soniox = from.soniox.clone(),
         E::Deepgram => to.deepgram = from.deepgram.clone(),

@@ -13,7 +13,7 @@ use crate::setup::manifest::read_cached_manifest;
 use crate::setup::model;
 
 /// Every active 2.0 engine name that has a downloadable model catalog.
-pub const CATALOG_ENGINES: &[&str] = &["whisper", "parakeet", "cohere", "gguf"];
+pub const CATALOG_ENGINES: &[&str] = &["whisper", "parakeet", "cohere", "gguf", "tinyasr"];
 
 /// User-facing metadata for the unified 2.0 local speech backend.
 pub const LOCAL_BACKEND_ID: &str = "voxasr";
@@ -85,6 +85,10 @@ pub const MODEL_FAMILIES: &[ModelFamily] = &[
         id: "voxtral",
         label: "Voxtral",
     },
+    ModelFamily {
+        id: "tinyasr",
+        label: "TinyASR",
+    },
 ];
 
 /// Classify any local model into its user-facing model family.
@@ -136,6 +140,9 @@ pub fn model_family(engine: &str, model: &str) -> ModelFamily {
     if lower.contains("cohere") {
         return find("cohere");
     }
+    if engine == "tinyasr" || lower.ends_with(".tzf") {
+        return find("tinyasr");
+    }
     match engine {
         "whisper" => find("whisper"),
         "parakeet" => find("parakeet"),
@@ -162,6 +169,27 @@ pub const fn is_retired_onnx_engine(engine: &str) -> bool {
     )
 }
 
+/// Whether a local model supports live streaming (`streaming = true`).
+pub fn model_supports_streaming(engine: &str, model: &str) -> bool {
+    match engine {
+        "whisper" | "parakeet" | "cohere" | "tinyasr" => true,
+        "gguf" => model::is_streaming_compatible_gguf(model),
+        #[cfg(feature = "openvino-whisper")]
+        "openvino" => true,
+        _ => false,
+    }
+}
+
+/// Honest streaming/offline capability label shared across `voxtype info models`,
+/// setup, terminal settings (`voxtype configure`), and graphical settings.
+pub fn model_streaming_capability_label(engine: &str, model: &str) -> &'static str {
+    if model_supports_streaming(engine, model) {
+        "streaming + offline"
+    } else {
+        "offline only"
+    }
+}
+
 /// Models voxtype 2.0 knows how to download for `engine`.
 pub fn model_catalog(engine: &str) -> Vec<&'static str> {
     match engine {
@@ -177,6 +205,10 @@ pub fn model_catalog(engine: &str) -> Vec<&'static str> {
         "gguf" => model::handy_gguf_models()
             .iter()
             .chain(model::voxtype_gguf_models())
+            .map(|entry| entry.name)
+            .collect(),
+        "tinyasr" => model::tinyasr_models()
+            .iter()
             .map(|entry| entry.name)
             .collect(),
         #[cfg(feature = "openvino-whisper")]
@@ -204,6 +236,7 @@ pub const fn default_model(engine: &str) -> &'static str {
         b"parakeet" => "parakeet-ultra-Q4_K_M.gguf",
         b"cohere" => "cohere-transcribe-03-2026-Q4_K_M.gguf",
         b"gguf" => "Qwen3-ASR-0.6B-Q8_0.gguf",
+        b"tinyasr" => crate::config::DEFAULT_TINYASR_MODEL,
         #[cfg(feature = "openvino-whisper")]
         b"openvino" => "base.en-int8",
         _ => "",
@@ -241,7 +274,7 @@ pub fn model_dir_name(engine: &str, model: &str) -> String {
 /// The remaining engines' catalog names are already directory names.
 pub fn download_arg(engine: &str, model: &str) -> Option<String> {
     match engine {
-        "whisper" | "parakeet" | "openvino" | "gguf" => Some(model.to_string()),
+        "whisper" | "parakeet" | "openvino" | "gguf" | "tinyasr" => Some(model.to_string()),
         "sensevoice" | "moonshine" => Some(model_dir_name(engine, model)),
         "paraformer" | "dolphin" | "omnilingual" | "cohere" => Some(model.to_string()),
         _ => None,
@@ -257,11 +290,38 @@ pub fn download_command(engine: &str, model: &str) -> String {
     format!("voxtype setup --download --model {arg}")
 }
 
-/// On-disk location of a model: a single file for Whisper and GGUF models,
-/// a directory for every ONNX engine.
+/// On-disk path for a TinyASR `.tzf` model under `models_dir`, accepting
+/// catalog filenames (`en-ru-uk.tzf`), bare pack names (`en-ru-uk`), and
+/// explicit filesystem paths.
+pub(crate) fn tinyasr_model_path_in(models_dir: &Path, model: &str) -> std::path::PathBuf {
+    let trimmed = model.trim();
+    let trimmed = if trimmed.is_empty() {
+        crate::config::DEFAULT_TINYASR_MODEL
+    } else {
+        trimmed
+    };
+    let expanded = crate::llm::expand_home(trimmed);
+    if expanded.is_absolute() || trimmed.contains('/') || expanded.exists() {
+        return expanded;
+    }
+    if let Some(pack) = model::find_tinyasr_model(trimmed) {
+        return models_dir.join(pack.name);
+    }
+    if trimmed.to_ascii_lowercase().ends_with(".tzf") {
+        models_dir.join(trimmed)
+    } else {
+        models_dir.join(format!("{trimmed}.tzf"))
+    }
+}
+
+/// On-disk location of a model: a single file for Whisper, GGUF, and TinyASR
+/// models, a directory for every ONNX engine.
 fn model_path(models_dir: &Path, engine: &str, model: &str) -> std::path::PathBuf {
     if engine == "gguf" {
         return crate::model_selection::model_path_in(models_dir, model);
+    }
+    if engine == "tinyasr" {
+        return tinyasr_model_path_in(models_dir, model);
     }
     if engine == "whisper" {
         models_dir.join(crate::transcribe::whisper::get_model_filename(model))
@@ -344,6 +404,17 @@ pub(crate) fn model_health_in(models_dir: &Path, engine: &str, model: &str) -> M
         };
     }
 
+    if engine == "tinyasr" {
+        let check = match model::find_tinyasr_model(model) {
+            Some(pack) => model::validate_tinyasr_model(&path, pack),
+            None => model::validate_download(&path, None, model::ContentCheck::Tzf),
+        };
+        return match check {
+            Ok(()) => ModelHealth::Present,
+            Err(e) => ModelHealth::Corrupt(vec![format!("{}: {}", display_name(&path), e)]),
+        };
+    }
+
     if engine == "openvino" {
         return match model::validate_openvino_model(&path) {
             Ok(()) => ModelHealth::Present,
@@ -412,6 +483,18 @@ pub(crate) fn verify_model_in(models_dir: &Path, engine: &str, model: &str) -> M
 
     if let Some(gguf) = model::find_gguf_model(model).filter(|gguf| gguf.engine == engine) {
         return match model::verify_gguf_model(&path, gguf) {
+            Ok(()) => ModelVerification::Ok,
+            Err(e) => ModelVerification::Corrupt(vec![format!("{}: {}", display_name(&path), e)]),
+        };
+    }
+
+    if engine == "tinyasr" {
+        let Some(pack) = model::find_tinyasr_model(model) else {
+            return ModelVerification::Unverifiable(
+                "custom TinyASR pack has no pinned checksum; only its .tzf header could be checked",
+            );
+        };
+        return match model::verify_tinyasr_model(&path, pack) {
             Ok(()) => ModelVerification::Ok,
             Err(e) => ModelVerification::Corrupt(vec![format!("{}: {}", display_name(&path), e)]),
         };
@@ -491,7 +574,19 @@ pub fn resolve_model(name: &str) -> Option<ResolvedModel> {
     if name.is_empty() {
         return None;
     }
-    if model::is_valid_model(name) || name.ends_with(".bin") || name.contains('/') {
+    if model::is_valid_model(name) || name.ends_with(".bin") {
+        return Some(ResolvedModel {
+            engine: "whisper",
+            model: name.to_string(),
+        });
+    }
+    if name.to_ascii_lowercase().ends_with(".tzf") {
+        return Some(ResolvedModel {
+            engine: "tinyasr",
+            model: name.to_string(),
+        });
+    }
+    if name.contains('/') {
         return Some(ResolvedModel {
             engine: "whisper",
             model: name.to_string(),
@@ -581,6 +676,12 @@ pub fn resolve_model(name: &str) -> Option<ResolvedModel> {
                 model: entry.to_string(),
             });
         }
+    }
+    if let Some(pack) = model::find_tinyasr_model(name) {
+        return Some(ResolvedModel {
+            engine: "tinyasr",
+            model: pack.name.to_string(),
+        });
     }
 
     None
@@ -690,7 +791,16 @@ pub fn override_config(
     config.set_model_for(engine, model);
     config.whisper.streaming = false;
     if let Some(parakeet) = config.parakeet.as_mut() {
-        parakeet.streaming = false;
+        parakeet.streaming = crate::config::ParakeetStreamingMode::Off;
+    }
+    if let Some(cohere) = config.cohere.as_mut() {
+        cohere.streaming = false;
+    }
+    if let Some(gguf) = config.gguf.as_mut() {
+        gguf.streaming = false;
+    }
+    if let Some(tinyasr) = config.tinyasr.as_mut() {
+        tinyasr.streaming = false;
     }
     if let Some(openvino) = config.openvino.as_mut() {
         openvino.streaming = false;
@@ -756,10 +866,24 @@ fn language_override_config_for(
     }
     let mut with_language = recording.clone();
     with_language.set_engine_language(language)?;
-    let unchanged = matches!(
-        (serde_json::to_value(&recording), serde_json::to_value(&with_language)),
-        (Ok(a), Ok(b)) if a == b
-    );
+    let unchanged = if recording.engine == crate::config::TranscriptionEngine::Whisper {
+        let model = if recording.whisper.configured_mode() == crate::config::WhisperMode::Remote {
+            recording
+                .whisper
+                .remote_model
+                .as_deref()
+                .filter(|m| !m.is_empty())
+                .unwrap_or("whisper-1")
+        } else {
+            recording.whisper.model.as_str()
+        };
+        recording.whisper.effective_for_model(model).language == with_language.whisper.language
+    } else {
+        matches!(
+            (serde_json::to_value(&recording), serde_json::to_value(&with_language)),
+            (Ok(a), Ok(b)) if a == b
+        )
+    };
     Ok((!unchanged).then_some(with_language))
 }
 
@@ -1456,5 +1580,162 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn recording_language_override_wins_over_whisper_model_overrides() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let breeze_path = dir.path().join("ggml-breeze-asr-25-q8_0.bin");
+        std::fs::write(&breeze_path, b"stub").unwrap();
+        let breeze_str = breeze_path.to_string_lossy().into_owned();
+
+        let mut cfg = Config::default();
+        cfg.whisper.model = "large-v3-turbo".into();
+        cfg.whisper.language = crate::config::LanguageConfig::Single("en".into());
+        cfg.whisper.secondary_model = Some(breeze_str.clone());
+        cfg.whisper.overrides.insert(
+            "ggml-breeze-asr-25-q8_0.bin".into(),
+            crate::config::WhisperModelOverride {
+                language: Some(crate::config::LanguageConfig::Single("zh".into())),
+                initial_prompt: Some("以下是繁體中文的句子。".into()),
+                translate: Some(false),
+            },
+        );
+
+        // Requesting "zh" matches the model's override -> Ok(None) (reuses cached model).
+        assert!(language_override_config(&cfg, Some(&breeze_str), "zh")
+            .unwrap()
+            .is_none());
+
+        // Requesting "en" differs from override "zh" -> returns an explicit override
+        // config with language = "en" while keeping initial_prompt and translate.
+        let forced_en = language_override_config(&cfg, Some(&breeze_str), "en")
+            .unwrap()
+            .expect("explicit --language en must override per-model language zh");
+        let eff = forced_en.whisper.effective_for_model(&breeze_str);
+        assert_eq!(
+            eff.language,
+            crate::config::LanguageConfig::Single("en".into())
+        );
+        assert_eq!(
+            eff.initial_prompt.as_deref(),
+            Some("以下是繁體中文的句子。")
+        );
+        assert!(!eff.translate);
+
+        // override_text_is_english recognizes the secondary model's overridden "zh" language.
+        assert!(!override_text_is_english(
+            &cfg,
+            &breeze_str,
+            &OverrideRoute::WhisperManager
+        ));
+    }
+
+    #[test]
+    fn gguf_streaming_capabilities_distinguish_moonshine_streaming_from_offline_models() {
+        assert!(model_supports_streaming(
+            "gguf",
+            "moonshine-streaming-small-Q8_0.gguf"
+        ));
+        assert_eq!(
+            model_streaming_capability_label("gguf", "moonshine-streaming-small-Q8_0.gguf"),
+            "streaming + offline"
+        );
+        for offline in [
+            "moonshine-base-Q8_0.gguf",
+            "moonshine-tiny-Q8_0.gguf",
+            "SenseVoiceSmall-Q8_0.gguf",
+            "Qwen3-ASR-0.6B-Q8_0.gguf",
+            "paraformer-en-Q8_0.gguf",
+            "voxtral-mini-3b-Q4_K_M.gguf",
+        ] {
+            assert!(!model_supports_streaming("gguf", offline), "{offline}");
+            assert_eq!(
+                model_streaming_capability_label("gguf", offline),
+                "offline only",
+                "{offline}"
+            );
+        }
+
+        // Batch model overrides turn off gguf.streaming cleanly.
+        let streaming_gguf = Config {
+            engine: crate::config::TranscriptionEngine::Gguf,
+            gguf: Some(crate::config::GgufConfig {
+                model: "moonshine-streaming-small-Q8_0.gguf".into(),
+                architecture: "moonshine_streaming".into(),
+                language: "en".into(),
+                streaming: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let overridden = override_config(
+            &streaming_gguf,
+            crate::config::TranscriptionEngine::Gguf,
+            "moonshine-base-Q8_0.gguf",
+        );
+        assert!(!overridden.gguf.as_ref().unwrap().streaming);
+    }
+
+    #[test]
+    fn tinyasr_catalog_family_health_and_resolution() {
+        assert!(CATALOG_ENGINES.contains(&"tinyasr"));
+        assert_eq!(default_model("tinyasr"), "en-ru-uk.tzf");
+        assert_eq!(model_catalog("tinyasr").len(), 37);
+        assert!(model_supports_streaming("tinyasr", "en-ru-uk.tzf"));
+        assert_eq!(
+            model_streaming_capability_label("tinyasr", "en-ru-uk.tzf"),
+            "streaming + offline"
+        );
+
+        let family = model_family("tinyasr", "en-ru-uk.tzf");
+        assert_eq!(family.id, "tinyasr");
+        assert_eq!(family.label, "TinyASR");
+        assert_eq!(model_family("other", "custom.tzf").id, "tinyasr");
+
+        assert_eq!(
+            resolve_model("en-ru-uk.tzf"),
+            Some(ResolvedModel {
+                engine: "tinyasr",
+                model: "en-ru-uk.tzf".to_string(),
+            })
+        );
+        assert_eq!(
+            resolve_model("en-ru-uk"),
+            Some(ResolvedModel {
+                engine: "tinyasr",
+                model: "en-ru-uk.tzf".to_string(),
+            })
+        );
+        assert_eq!(
+            resolve_model("/models/custom.tzf"),
+            Some(ResolvedModel {
+                engine: "tinyasr",
+                model: "/models/custom.tzf".to_string(),
+            })
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let pack = model::find_tinyasr_model("en-ru-uk.tzf").unwrap();
+        assert_eq!(
+            model_health_in(tmp.path(), "tinyasr", "en-ru-uk.tzf"),
+            ModelHealth::Missing
+        );
+
+        let file = std::fs::File::create(tmp.path().join(pack.name)).unwrap();
+        std::io::Write::write_all(&mut &file, b"TZF7").unwrap();
+        file.set_len(pack.size).unwrap();
+        assert_eq!(
+            model_health_in(tmp.path(), "tinyasr", "en-ru-uk.tzf"),
+            ModelHealth::Present
+        );
+        assert_eq!(
+            model_health_in(tmp.path(), "tinyasr", "en-ru-uk"),
+            ModelHealth::Present
+        );
+        assert!(matches!(
+            verify_model_in(tmp.path(), "tinyasr", "en-ru-uk.tzf"),
+            ModelVerification::Corrupt(_)
+        ));
     }
 }

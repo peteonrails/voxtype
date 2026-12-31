@@ -25,6 +25,7 @@ pub mod sliding_window;
 pub mod soniox;
 pub mod streaming;
 pub mod subprocess;
+pub mod tinyasr;
 pub mod voxtype_cloud;
 pub mod whisper;
 /// Long-audio windowing shared by the engines with a bounded input length.
@@ -111,12 +112,13 @@ pub trait Transcriber: Send + Sync {
     /// Default implementation falls back to transcribe() with a single segment.
     fn transcribe_timed(&self, samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {
         let text = self.transcribe(samples)?;
+        let text = text.trim();
         let duration = samples.len() as f32 / 16000.0;
         if text.is_empty() {
             Ok(vec![])
         } else {
             Ok(vec![TimedSegment {
-                text,
+                text: text.to_string(),
                 start_secs: 0.0,
                 end_secs: duration,
             }])
@@ -309,10 +311,15 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
                 )
             })?;
             if is_gguf_model(&parakeet_config.model) {
-                return Ok(Box::new(native::NativeTranscriber::parakeet(
-                    parakeet_config,
-                    &config.inference,
-                )?));
+                let transcriber =
+                    native::NativeTranscriber::parakeet(parakeet_config, &config.inference)?;
+                if config.streaming_enabled() && transcriber.as_streaming().is_none() {
+                    return Ok(Box::new(SlidingWindowStreamingTranscriber::new(
+                        Arc::from(Box::new(transcriber) as Box<dyn Transcriber>),
+                        sliding_window_config_for_engine(config, "parakeet", false),
+                    )));
+                }
+                return Ok(Box::new(transcriber));
             }
             Err(TranscribeError::InitFailed(
                 "Parakeet ONNX models were removed in 2.0; switch to a Parakeet GGUF model (e.g. parakeet-ultra-Q8_0.gguf)"
@@ -441,10 +448,15 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
                 )
             })?;
             if is_gguf_model(&cfg.model) {
-                return Ok(Box::new(native::NativeTranscriber::cohere(
-                    cfg,
-                    &config.inference,
-                )?));
+                let transcriber: Box<dyn Transcriber> =
+                    Box::new(native::NativeTranscriber::cohere(cfg, &config.inference)?);
+                if config.streaming_enabled() {
+                    return Ok(Box::new(SlidingWindowStreamingTranscriber::new(
+                        Arc::from(transcriber),
+                        sliding_window_config_for_engine(config, "cohere", false),
+                    )));
+                }
+                return Ok(transcriber);
             }
             Err(TranscribeError::InitFailed(
                 "Cohere ONNX models were removed in 2.0; switch to a Cohere GGUF model".to_string(),
@@ -459,6 +471,15 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
             Ok(Box::new(native::NativeTranscriber::gguf(
                 cfg,
                 &config.inference,
+            )?))
+        }
+        TranscriptionEngine::TinyAsr => {
+            let default_cfg = crate::config::TinyAsrConfig::default();
+            let cfg = config.tinyasr.as_ref().unwrap_or(&default_cfg);
+            Ok(Box::new(tinyasr::TinyAsrTranscriber::new(
+                cfg,
+                &config.inference,
+                config.streaming_enabled(),
             )?))
         }
         TranscriptionEngine::Soniox => {
@@ -563,6 +584,7 @@ fn sliding_window_config(
     config: &Config,
     legacy: StreamingConfig,
     engine: &str,
+    filter_whisper_hallucinations: bool,
 ) -> SlidingWindowConfig {
     let resolved = StreamingConfig::resolve(config.streaming.as_ref(), legacy, engine);
     SlidingWindowConfig {
@@ -576,7 +598,23 @@ fn sliding_window_config(
         partial_min_words: resolved.partial_min_words,
         type_partials: resolved.type_partials,
         revision_mode: resolved.revision_mode,
+        filter_whisper_hallucinations,
     }
+}
+
+/// Build the sliding-window engine config for an engine that has no legacy
+/// per-engine `streaming_*` tuning fields (Cohere, Parakeet).
+fn sliding_window_config_for_engine(
+    config: &Config,
+    engine: &str,
+    filter_whisper_hallucinations: bool,
+) -> SlidingWindowConfig {
+    sliding_window_config(
+        config,
+        StreamingConfig::default(),
+        engine,
+        filter_whisper_hallucinations,
+    )
 }
 
 /// Build the sliding-window engine config from `[whisper]`'s deprecated
@@ -593,7 +631,7 @@ fn sliding_window_config_from_whisper(config: &Config) -> SlidingWindowConfig {
         revision_mode: config.whisper.streaming_revision_mode,
         ..StreamingConfig::default()
     };
-    sliding_window_config(config, legacy, "whisper")
+    sliding_window_config(config, legacy, "whisper", true)
 }
 
 /// Build the sliding-window engine config from `[openvino]`'s deprecated
@@ -614,7 +652,7 @@ fn sliding_window_config_from_openvino(
         revision_mode: openvino.streaming_revision_mode,
         ..StreamingConfig::default()
     };
-    sliding_window_config(config, legacy, "openvino")
+    sliding_window_config(config, legacy, "openvino", true)
 }
 
 /// Factory function to create transcriber with optional config path
@@ -654,25 +692,26 @@ pub(crate) fn local_whisper(
     config: &WhisperConfig,
     inference: Option<&crate::config::InferenceConfig>,
 ) -> Result<Box<dyn Transcriber>, TranscribeError> {
+    let config = config.effective_for_model(&config.model);
     let defaults = crate::config::InferenceConfig::default();
     let inference = inference.unwrap_or(&defaults);
-    if let Some(why) = native::NativeWhisper::unsupported(config) {
+    if let Some(why) = native::NativeWhisper::unsupported(&config) {
         return Err(TranscribeError::ConfigError(format!(
             "Whisper model/setting is not supported by voxasr: {why}"
         )));
     }
     let runtime =
-        native::NativeWhisper::runtime(native::NativeWhisper::threads(config, inference))?;
+        native::NativeWhisper::runtime(native::NativeWhisper::threads(&config, inference))?;
     // Listing the devices for gpu_device (or VOXTYPE_VULKAN_DEVICE)
     // and loading share one Vulkan instance.
     let lists =
         config.gpu_device.is_some() || crate::setup::gpu::get_selected_gpu_vendor().is_some();
     let _hold = lists.then(|| runtime.hold_instance());
-    let choice = native::NativeWhisper::device(config, inference, &runtime)
+    let choice = native::NativeWhisper::device(&config, inference, &runtime)
         .map_err(TranscribeError::InitFailed)?;
     tracing::info!("Using the native voxasr engine for Whisper");
     Ok(Box::new(native::NativeWhisper::new(
-        config, inference, choice,
+        &config, inference, choice,
     )?))
 }
 
@@ -708,8 +747,9 @@ fn create_transcriber_with_inference(
                 tracing::info!(
                     "Using subprocess-isolated whisper transcription (gpu_isolation=true)"
                 );
+                let effective = config.effective_for_model(&config.model);
                 Ok(Box::new(subprocess::SubprocessTranscriber::new(
-                    config,
+                    &effective,
                     config_path,
                 )?))
             } else {
@@ -731,7 +771,8 @@ fn create_transcriber_with_inference(
         }
         WhisperMode::Cli => {
             tracing::info!("Using whisper-cli subprocess backend");
-            Ok(Box::new(cli::CliTranscriber::new(config)?))
+            let effective = config.effective_for_model(&config.model);
+            Ok(Box::new(cli::CliTranscriber::new(&effective)?))
         }
     }
 }
@@ -1068,6 +1109,38 @@ mod tests {
         // StreamingConfig::default(), not from [whisper]'s legacy fields.
         assert_eq!(resolved.interval_s, 1.5_f32 as f64);
         assert_eq!(resolved.partial_min_words, 1); // shared default, not legacy
+        assert!(resolved.filter_whisper_hallucinations);
+    }
+
+    #[test]
+    fn cohere_and_parakeet_sliding_window_disable_whisper_hallucination_filter() {
+        let toml_str = r#"
+            engine = "cohere"
+            [cohere]
+            model = "cohere-transcribe-03-2026-Q4_K_M.gguf"
+            streaming = true
+            [streaming]
+            interval_secs = 0.6
+            max_buffer_secs = 24.0
+            commit_on_pause_secs = 0.7
+            partial_min_words = 2
+            type_partials = false
+        "#;
+        let config: Config = toml::from_str(toml_str).unwrap();
+        let cohere = sliding_window_config_for_engine(&config, "cohere", false);
+        assert!(!cohere.filter_whisper_hallucinations);
+        assert_eq!(cohere.interval_s, 0.6_f32 as f64);
+        assert_eq!(cohere.max_buffer_s, 24.0);
+        assert_eq!(cohere.commit_on_pause_s, 0.7);
+        assert_eq!(cohere.partial_min_words, 2);
+        assert!(!cohere.type_partials);
+
+        let parakeet = sliding_window_config_for_engine(&config, "parakeet", false);
+        assert!(!parakeet.filter_whisper_hallucinations);
+        assert_eq!(parakeet.interval_s, 0.6_f32 as f64);
+
+        let whisper = sliding_window_config_from_whisper(&config);
+        assert!(whisper.filter_whisper_hallucinations);
     }
 
     fn factory_error(config: &Config) -> TranscribeError {
@@ -1075,6 +1148,28 @@ mod tests {
             Ok(_) => panic!("expected transcriber construction to fail"),
             Err(error) => error,
         }
+    }
+
+    #[test]
+    fn default_transcribe_timed_degrades_to_single_clip_segment_or_empty() {
+        struct Stub(&'static str);
+        impl Transcriber for Stub {
+            fn transcribe(&self, _samples: &[f32]) -> Result<String, TranscribeError> {
+                Ok(self.0.to_string())
+            }
+        }
+
+        let audio = vec![0.0f32; 32_000]; // 2.0s at 16kHz
+        assert_eq!(
+            Stub("  hello world  ").transcribe_timed(&audio).unwrap(),
+            vec![TimedSegment {
+                text: "hello world".into(),
+                start_secs: 0.0,
+                end_secs: 2.0,
+            }]
+        );
+        assert!(Stub("   ").transcribe_timed(&audio).unwrap().is_empty());
+        assert!(Stub("").transcribe_timed(&audio).unwrap().is_empty());
     }
 
     mod elevenlabs {

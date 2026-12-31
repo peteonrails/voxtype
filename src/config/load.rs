@@ -1,7 +1,8 @@
 use super::parse::parse_config_salvaging;
 use super::{
-    AssemblyAiConfig, Config, DeepgramConfig, ElevenLabsConfig, GgufConfig, OpenVinoConfig,
-    RemoteAudioFormat, SonioxConfig, StreamingRecoveryConfig, VoxtypeCloudConfig, XaiConfig,
+    AssemblyAiConfig, CohereConfig, Config, DeepgramConfig, EagerConfig, ElevenLabsConfig,
+    GgufConfig, OpenVinoConfig, ParakeetConfig, RemoteAudioFormat, SonioxConfig,
+    StreamingRecoveryConfig, TinyAsrConfig, VoxtypeCloudConfig, XaiConfig,
 };
 use crate::error::VoxtypeError;
 use std::ffi::OsString;
@@ -81,12 +82,20 @@ fn apply_env_overrides(config: &mut Config, env: &Env) {
     config.api.apply_env(env);
     config.hotkey.apply_env(env);
     config.whisper.apply_env(env);
+    if config.inference.apply_env(env) {
+        config.unload_after_idle_secs = None;
+    }
+    EagerConfig::apply_env(&mut config.eager, &config.whisper, env);
     config.apply_engine_env(env);
+    ParakeetConfig::apply_env(&mut config.parakeet, env);
+    CohereConfig::apply_env(&mut config.cohere, env);
     GgufConfig::apply_env(&mut config.gguf, env);
+    TinyAsrConfig::apply_env(&mut config.tinyasr, env);
     OpenVinoConfig::apply_env(&mut config.openvino, env);
     config.audio.apply_env(env);
     config.output.apply_env(env);
     config.text.apply_env(env);
+    config.vad.apply_env(env);
     config.meeting.apply_env(env);
     SonioxConfig::apply_env(&mut config.soniox, env);
     DeepgramConfig::apply_env(&mut config.deepgram, env);
@@ -337,6 +346,18 @@ mod tests {
             Value("VOXTYPE_STREAMING_STOP_TIMEOUT_SECS", "500", |c| {
                 c.streaming_recovery.as_ref().unwrap().stop_timeout_secs == 120
             }),
+            Flag("VOXTYPE_EAGER_ENABLED", |c| {
+                c.eager.as_ref().unwrap().enabled
+            }),
+            Flag("VOXTYPE_EAGER_PROCESSING", |c| {
+                c.eager.as_ref().unwrap().enabled
+            }),
+            Value("VOXTYPE_EAGER_CHUNK_SECS", "3.5", |c| {
+                c.eager.as_ref().unwrap().chunk_secs == 3.5
+            }),
+            Value("VOXTYPE_UNLOAD_AFTER_IDLE_SECS", "900", |c| {
+                c.unload_after_idle_secs() == 900 && c.inference.unload_after_idle_secs == 900
+            }),
             Flag("VOXTYPE_HISTORY_ENABLED", |c| c.history.enabled),
             Flag("VOXTYPE_HISTORY_PAUSED", |c| c.history.paused),
             Value("VOXTYPE_HISTORY_RETENTION_DAYS", " 45 ", |c| {
@@ -365,6 +386,9 @@ mod tests {
                 c.api.max_queued_requests == 12
             }),
             Value("VOXTYPE_HOTKEY", "F13", |c| c.hotkey.key == "F13"),
+            Value("VOXTYPE_HOTKEY_ADDITIONAL_KEYS", "RIGHTALT, F14", |c| {
+                c.hotkey.additional_keys == vec!["RIGHTALT", "F14"]
+            }),
             Flag("VOXTYPE_HOTKEY_ENABLED", |c| c.hotkey.enabled),
             Value("VOXTYPE_CANCEL_KEY", "ESC", |c| {
                 c.hotkey.cancel_key.as_deref() == Some("ESC")
@@ -379,8 +403,22 @@ mod tests {
             Value("VOXTYPE_LANGUAGE", "fr", |c| {
                 c.whisper.language == LanguageConfig::from_comma_separated("fr")
             }),
+            Value("VOXTYPE_LANGUAGE_WEIGHTS", " EN = 1.0 , pl = 0.5 ", |c| {
+                c.whisper.language_weights
+                    == std::collections::BTreeMap::from([
+                        ("en".to_string(), 1.0),
+                        ("pl".to_string(), 0.5),
+                    ])
+            }),
             Value("VOXTYPE_GGUF_MODEL", "custom.gguf", |c| {
                 c.gguf.as_ref().unwrap().model == "custom.gguf"
+            }),
+            Value("VOXTYPE_PARAKEET_STREAMING", "window", |c| {
+                c.parakeet.as_ref().unwrap().streaming
+                    == super::super::ParakeetStreamingMode::Window
+            }),
+            Flag("VOXTYPE_COHERE_STREAMING", |c| {
+                c.cohere.as_ref().unwrap().streaming
             }),
             Value("VOXTYPE_GGUF_ARCHITECTURE", "parakeet", |c| {
                 c.gguf.as_ref().unwrap().architecture == "parakeet"
@@ -399,6 +437,28 @@ mod tests {
             }),
             Flag("VOXTYPE_GGUF_STREAMING", |c| {
                 c.gguf.as_ref().unwrap().streaming
+            }),
+            Value("VOXTYPE_TINYASR_MODEL", "fr-de.tzf", |c| {
+                c.tinyasr.as_ref().unwrap().model == "fr-de.tzf"
+            }),
+            Value("VOXTYPE_TINYASR_LANGUAGE", "en,ru", |c| {
+                c.tinyasr.as_ref().unwrap().language
+                    == LanguageConfig::from_comma_separated("en,ru")
+            }),
+            Value("VOXTYPE_TINYASR_INITIAL_PROMPT", "Voxtype, PipeWire", |c| {
+                c.tinyasr.as_ref().unwrap().initial_prompt.as_deref() == Some("Voxtype, PipeWire")
+            }),
+            Value("VOXTYPE_TINYASR_BEAM_SIZE", "2", |c| {
+                c.tinyasr.as_ref().unwrap().beam_size == 2
+            }),
+            Flag("VOXTYPE_TINYASR_STREAMING", |c| {
+                c.tinyasr.as_ref().unwrap().streaming
+            }),
+            Value("VOXTYPE_TINYASR_THREADS", "4", |c| {
+                c.tinyasr.as_ref().unwrap().threads == Some(4)
+            }),
+            Flag("VOXTYPE_TINYASR_ON_DEMAND_LOADING", |c| {
+                c.tinyasr.as_ref().unwrap().on_demand_loading
             }),
             Flag("VOXTYPE_TRANSLATE", |c| c.whisper.translate),
             Value("VOXTYPE_THREADS", "5", |c| c.whisper.threads == Some(5)),
@@ -425,6 +485,9 @@ mod tests {
             }),
             Value("VOXTYPE_REMOTE_MODEL", "whisper-large-v3", |c| {
                 c.whisper.remote_model.as_deref() == Some("whisper-large-v3")
+            }),
+            Value("VOXTYPE_REMOTE_KEYWORDS", " Voxtype , , PipeWire ", |c| {
+                c.whisper.remote_keywords == vec!["Voxtype", "PipeWire"]
             }),
             Value("VOXTYPE_REMOTE_TIMEOUT_SECS", "45", |c| {
                 c.whisper.remote_timeout_secs == Some(45)
@@ -525,12 +588,31 @@ mod tests {
             Value("VOXTYPE_RESTORE_CLIPBOARD_DELAY_MS", "555", |c| {
                 c.output.restore_clipboard_delay_ms == 555
             }),
+            Value("VOXTYPE_WL_IME_TYPE_TIMEOUT_MS", "1500", |c| {
+                c.output.wl_ime_type_timeout_ms == 1500
+            }),
+            Flag("VOXTYPE_HYPRLAND_REQUIRE_ORIGINAL_WINDOW", |c| {
+                c.output.hyprland_require_original_window
+            }),
+            Flag("VOXTYPE_POST_PROCESS", |c| c.output.post_process_enabled),
             Flag("VOXTYPE_SPOKEN_PUNCTUATION", |c| c.text.spoken_punctuation),
             Flag("VOXTYPE_STRIP_MODEL_PUNCTUATION", |c| {
                 c.text.strip_model_punctuation
             }),
             Flag("VOXTYPE_GPU_REQUIRED", |c| c.whisper.gpu_required),
             Flag("VOXTYPE_WAIT_FOR_DEVICE", |c| c.audio.wait_for_device),
+            Value("VOXTYPE_AUDIO_WARM_MIC_SECS", "45", |c| {
+                c.audio.warm_mic_secs == 45
+            }),
+            Value("VOXTYPE_AUDIO_WARM_MIC_SECS", "999", |c| {
+                c.audio.warm_mic_secs == 120
+            }),
+            Value("VOXTYPE_AUDIO_PRE_ROLL_MS", "400", |c| {
+                c.audio.pre_roll_ms == 400
+            }),
+            Value("VOXTYPE_AUDIO_PRE_ROLL_MS", "5000", |c| {
+                c.audio.pre_roll_ms == 2000
+            }),
             Value("VOXTYPE_UINPUT_XKB_LAYOUT", "de", |c| {
                 c.output.uinput_xkb_layout.as_deref() == Some("de")
             }),
@@ -553,6 +635,7 @@ mod tests {
                 c.text.repair_sentence_breaks
             }),
             Flag("VOXTYPE_FORMAT_NUMBERS", |c| c.text.format_numbers),
+            Flag("VOXTYPE_VAD_STREAMING_CHECK", |c| c.vad.streaming_check),
             Flag("VOXTYPE_MEETING_ANNOUNCE_RECORDING", |c| {
                 c.meeting.announce_recording
             }),
@@ -701,12 +784,17 @@ mod tests {
     fn every_env_var_read_has_a_case() {
         let sources = [
             include_str!("root.rs"),
+            include_str!("inference.rs"),
             include_str!("streaming.rs"),
+            include_str!("eager.rs"),
             include_str!("history.rs"),
             include_str!("api.rs"),
             include_str!("hotkey.rs"),
             include_str!("whisper.rs"),
+            include_str!("engines/parakeet.rs"),
+            include_str!("engines/cohere.rs"),
             include_str!("engines/gguf.rs"),
+            include_str!("engines/tinyasr.rs"),
             include_str!("engines/openvino.rs"),
             include_str!("engines/soniox.rs"),
             include_str!("engines/deepgram.rs"),
@@ -717,6 +805,7 @@ mod tests {
             include_str!("audio.rs"),
             include_str!("output.rs"),
             include_str!("text.rs"),
+            include_str!("vad.rs"),
             include_str!("meeting.rs"),
         ];
         let mut read = std::collections::BTreeSet::new();
@@ -736,6 +825,9 @@ mod tests {
     fn optional_sections_appear_only_when_their_variables_are_set() {
         let config = env_of(&[]);
         assert!(config.streaming_recovery.is_none());
+        assert!(config.eager.is_none());
+        assert!(config.parakeet.is_none());
+        assert!(config.cohere.is_none());
         assert!(config.gguf.is_none());
         assert!(config.openvino.is_none());
         assert!(config.soniox.is_none());

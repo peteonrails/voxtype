@@ -1,5 +1,5 @@
 Name:           voxtype
-Version:        2.0.0
+Version:        2.1.0
 Release:        1%{?dist}
 Summary:        Push-to-talk voice-to-text for Linux
 
@@ -334,6 +334,22 @@ fi
 %{vt_libdir}/voxtype-meetings-gtk4
 
 %changelog
+* Thu Dec 31 2026 Peter Jackson <pete@peteonrails.com> - 2.1.0-1
+- Add native Telegram TinyASR engine (37 compact Apache-2.0 packs, 75+ languages,
+  offline and streaming, TinyLID auto-detection) and Moonshine Streaming Small
+  offline and live streaming inside voxasr.
+- Fix long-file transcription on Whisper (quiet-boundary chunking and n-gram
+  loop recovery) and Parakeet (60s quiet-boundary windowing with timestamp-
+  preserving overlap merges), and add per-model Whisper overrides.
+- Add Cohere and Parakeet TDT sliding-window streaming, shared [eager] chunking,
+  warm mic with rolling pre-roll, cancelled-take recovery, idle local model
+  unload, incremental live Silero VAD, cancellable/skippable post-processing,
+  multiple hotkeys, --format json / --result-json CLI output, Hyprland
+  original-window paste guard, opt-in wl-ime-type driver, software-rendered
+  voxtype-osd-native, Quickshell meetings delete/rename, and nFPM packaging.
+- Include all post-2.0.0 Linux, macOS, and voxasr Qwen3-ASR fixes and default
+  new installs to parakeet-ultra-Q4_K_M.gguf.
+
 * Tue Dec 29 2026 Peter Jackson <pete@peteonrails.com> - 2.0.0-1
 - Unified single-binary 2.0 release backed by voxasr (native GGUF engines,
   runtime CPU SIMD dispatch, dlopen Vulkan GPU acceleration, and cross-distro

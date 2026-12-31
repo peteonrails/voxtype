@@ -35,6 +35,15 @@ pub struct EagerConfig {
 }
 
 impl EagerConfig {
+    /// Create config from the resolved `[eager]` (or legacy `[whisper]`)
+    /// configuration.
+    pub fn from_config(config: &crate::config::Config) -> Self {
+        Self {
+            chunk_secs: config.eager_chunk_secs(),
+            sample_rate: 16000,
+        }
+    }
+
     /// Create config from whisper config settings
     pub fn from_whisper_config(config: &crate::config::WhisperConfig) -> Self {
         Self {

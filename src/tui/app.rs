@@ -1118,6 +1118,13 @@ fn detect_missing_model() -> Option<MissingModel> {
         // A GGUF model is a file path or a catalog name with its own
         // layout; the engine page says when it's missing.
         config::TranscriptionEngine::Gguf => return None,
+        config::TranscriptionEngine::TinyAsr => (
+            "tinyasr",
+            cfg.tinyasr
+                .as_ref()
+                .map(|c| c.model.clone())
+                .unwrap_or_else(|| config::DEFAULT_TINYASR_MODEL.to_string()),
+        ),
         // Cloud engines have no local model to probe.
         config::TranscriptionEngine::Soniox
         | config::TranscriptionEngine::Deepgram

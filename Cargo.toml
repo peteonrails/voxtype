@@ -3,7 +3,7 @@ members = ["xtask"]
 
 [package]
 name = "voxtype"
-version = "2.0.0"
+version = "2.1.0-rc.1"
 edition = "2021"
 authors = ["Peter Jackson", "Jean-Paul van Tillo", "Máté Rémiás", "Rob Zolkos", "Dan Heuckeroth", "Igor Warzocha", "Julian Kaiser", "Kevin Miller", "konnsim", "reisset", "Zubair", "Loki Coyote", "Umesh", "Barrett Ruth", "André Silva", "Chmouel Boudjnah", "Christopher Albert", "Phuoc Thinh Vu", "Alexander Bosu-Kellett", "ayoahha", "Toizi", "kakapt", "Rinor Maloku", "Sami Jawhar", "jan Lemata", "Kai Stark", "graysky", "deaiafdeling", "xxtj1xx", "Evgeniy Medvedev"]
 description = "Push-to-talk voice-to-text for Wayland"
@@ -97,7 +97,7 @@ sha2 = "0.10"
 rodio = { version = "0.19", default-features = false, features = ["wav"] }
 
 # Native speech-to-text, diarization, and embeddings engine (CPU + Vulkan + Metal/Hexagon)
-voxasr = { git = "https://github.com/peteonrails/voxasr", rev = "864c51056c03ad28695259b7184db9fbbe981da9" }
+voxasr = { git = "https://github.com/peteonrails/voxasr", rev = "f0869a60818ebc0058569e5cbeac6b0c01c5a47e" }
 
 # Inverse text normalization: spoken-form numbers/dates/currency to written
 # form ("twenty five dollars" -> "$25"). Pure Rust port of NeMo text
@@ -129,21 +129,13 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 # Dictation history: day files older than a week are gzipped
 flate2 = "1"
 
-# OSD native frontend (SCTK + wgpu + egui-wgpu). All optional, gated by the
-# `osd-native` feature so users not opting in don't pay the build cost.
-smithay-client-toolkit = { version = "0.20", optional = true }
-calloop = { version = "0.14", optional = true }
-calloop-wayland-source = { version = "0.4", optional = true }
-wayland-client = { version = "0.31", optional = true, features = ["system"] }
-wayland-backend = { version = "0.3", optional = true, features = ["client_system"] }
+# OSD native frontend (SCTK + software rendering into shared memory). All
+# optional, gated by the `osd-native` feature so users not opting in don't
+# pay the build cost. Pure Rust: no GPU driver, libwayland or xkbcommon.
+smithay-client-toolkit = { version = "0.20", optional = true, default-features = false }
+wayland-client = { version = "0.31", optional = true }
 wayland-protocols = { version = "0.32", optional = true, features = ["client", "staging"] }
-wayland-protocols-wlr = { version = "0.3", optional = true, features = ["client"] }
-wgpu = { version = "29", optional = true, default-features = false, features = ["vulkan", "gles", "wgsl", "std"] }
-egui = { version = "0.34", optional = true }
-egui-wgpu = { version = "0.34", optional = true, default-features = false }
-raw-window-handle = { version = "0.6", optional = true }
-pollster = { version = "0.4", optional = true }
-bytemuck = { version = "1", optional = true }
+fontdue = { version = "0.9", optional = true }
 
 # OSD GTK4 frontend (gated on `osd-gtk4` feature; dyn-links system GTK4).
 gtk4 = { version = "0.11", optional = true }
@@ -213,18 +205,9 @@ portal = []
 # Commits 4a/4b; the lists below grow then.
 osd-native = [
     "dep:smithay-client-toolkit",
-    "dep:calloop",
-    "dep:calloop-wayland-source",
     "dep:wayland-client",
-    "dep:wayland-backend",
     "dep:wayland-protocols",
-    "dep:wayland-protocols-wlr",
-    "dep:wgpu",
-    "dep:egui",
-    "dep:egui-wgpu",
-    "dep:raw-window-handle",
-    "dep:pollster",
-    "dep:bytemuck",
+    "dep:fontdue",
 ]
 osd-gtk4 = ["dep:gtk4", "dep:gtk4-layer-shell", "dep:cairo-rs", "dep:glib"]
 # The meetings window (voxtype-meetings-gtk4): plain GTK4 in a normal

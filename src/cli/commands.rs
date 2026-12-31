@@ -1,12 +1,22 @@
 //! Top-level subcommand enum.
 
 use clap::builder::PossibleValuesParser;
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 
 use super::{
     AdviseAction, CloudAction, ConfigAction, DictateAction, HistoryAction, InfoAction,
     MeetingAction, OsdAction, RecordAction, SetupAction,
 };
+
+/// Output format accepted by `voxtype transcribe --format`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum TranscribeFormat {
+    /// Human-readable plain text output (default)
+    #[default]
+    Text,
+    /// JSON array of timed segments: `[{"start": 0.0, "end": 4.2, "text": "..."}]`
+    Json,
+}
 
 #[derive(Subcommand)]
 pub enum Commands {
@@ -31,6 +41,8 @@ pub enum Commands {
 EXAMPLES:
   voxtype transcribe recording.wav
   voxtype transcribe --plain recording.wav
+  voxtype transcribe --format json recording.wav
+  voxtype transcribe --result-json /tmp/result.json recording.wav
   pw-record --raw --rate=16000 --channels=1 --format=s16 - | voxtype transcribe --raw --plain -
   voxtype transcribe --raw --output recording.pcm")]
     Transcribe {
@@ -56,6 +68,24 @@ EXAMPLES:
         /// Deliver the finished transcript through the configured [output] driver instead of stdout
         #[arg(long)]
         output: bool,
+
+        /// Output format: `text` (default) or `json` (array of `{start, end, text}` segments in seconds; diagnostics go to stderr)
+        #[arg(
+            long,
+            value_enum,
+            value_name = "FORMAT",
+            default_value_t = TranscribeFormat::Text,
+        )]
+        format: TranscribeFormat,
+
+        /// Write a versioned JSON result object to PATH (mode 0600, atomic, refuses to overwrite)
+        ///
+        /// Writes `{schema_version, status, engine, raw_text, text, segments}`
+        /// to PATH, keeps transcript text off stdout (even when combined with
+        /// `--format json`), and sends diagnostics to stderr. Refuses to
+        /// overwrite an existing path and leaves no file on error.
+        #[arg(long, value_name = "PATH")]
+        result_json: Option<std::path::PathBuf>,
     },
 
     /// Zero-daemon one-shot dictation (0 MB idle RAM)
@@ -86,6 +116,10 @@ EXAMPLES:
         #[arg(long)]
         language: Option<String>,
 
+        /// Per-language detection weights (passed from parent process)
+        #[arg(long, hide = true)]
+        language_weights: Option<String>,
+
         /// Enable translation to English (passed from parent process)
         #[arg(long)]
         translate: bool,
@@ -111,6 +145,7 @@ EXAMPLES:
         /// Specify which model to download (use with --download).
         /// Whisper: tiny, base, small, medium, large-v3, large-v3-turbo (and .en variants).
         /// Parakeet/Cohere/GGUF: .gguf filenames shown by `voxtype info models`.
+        /// TinyASR: .tzf pack filenames (e.g. en-ru-uk.tzf, fr-de.tzf) shown by `voxtype info models`.
         #[arg(long, value_name = "NAME")]
         model: Option<String>,
 

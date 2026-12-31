@@ -226,7 +226,9 @@ in a headless `qs` instance with isolated runtime/cache files under
 ## Not covered
 
 - Custom QML is not sandboxed. Treat third-party packages like shell scripts.
-- GTK4/native frontends ignore Quickshell recipe/package fields.
+- The GTK4 frontend ignores Quickshell recipe/package fields. The native
+  frontend draws the default card with a style's colours, frame and first
+  waveform and meter layers (see `docs/CONFIGURATION.md`, "Native OSD").
 
 ## License
 

@@ -22,8 +22,8 @@ use super::super::{
 use super::credentials::KeySpec;
 use super::{
     CohereConfig, DolphinConfig, GgufConfig, MoonshineConfig, OmnilingualConfig, OpenVinoConfig,
-    ParaformerConfig, ParakeetConfig, ParakeetModelType, SenseVoiceConfig, SonioxConfig,
-    TranscriptionEngine, VOXTYPE_CLOUD_KEY,
+    ParaformerConfig, ParakeetConfig, ParakeetModelType, ParakeetStreamingMode, SenseVoiceConfig,
+    SonioxConfig, TinyAsrConfig, TranscriptionEngine, VOXTYPE_CLOUD_KEY,
 };
 
 /// What an engine's own settings say about the language it writes.
@@ -195,6 +195,18 @@ impl TranscriptionEngine {
                 local_model: true,
                 language_key: Some("gguf.language"),
                 unconfigured_model: "gguf (not configured)",
+                always_plain_text: false,
+                key: None,
+            },
+            TranscriptionEngine::TinyAsr => &EngineInfo {
+                display_name: "TinyASR",
+                location: Local,
+                cargo_feature: None,
+                compiled: true,
+                icon: "\u{1F3A4}", // 🎤
+                local_model: true,
+                language_key: Some("tinyasr.language"),
+                unconfigured_model: "tinyasr (not configured)",
                 always_plain_text: false,
                 key: None,
             },
@@ -383,7 +395,7 @@ impl EngineSection for WhisperConfig {
         self.streaming
     }
     fn language(&self) -> EngineLanguage<'_> {
-        match &self.language {
+        match self.effective_language() {
             LanguageConfig::Single(code) => EngineLanguage::of(code),
             // A constrained detection set is not one language.
             LanguageConfig::Multiple(codes) => {
@@ -393,13 +405,14 @@ impl EngineSection for WhisperConfig {
     }
     fn set_language(&mut self, language: &str, _key: &str) -> Result<(), String> {
         self.language = LanguageConfig::from_comma_separated(language);
+        self.clear_override_language();
         Ok(())
     }
 }
 
 impl EngineSection for ParakeetConfig {
     fn set_streaming(&mut self, on: bool) -> Result<(), String> {
-        self.streaming = on;
+        self.streaming = ParakeetStreamingMode::from(on);
         Ok(())
     }
     fn model(&self) -> &str {
@@ -417,10 +430,10 @@ impl EngineSection for ParakeetConfig {
         self.on_demand_loading
     }
     fn streaming_active(&self) -> bool {
-        self.streaming
+        self.streaming.is_enabled()
     }
     fn streaming_enabled(&self) -> bool {
-        self.streaming
+        self.streaming.is_enabled()
     }
     fn needs_punctuation_casing(&self) -> bool {
         self.model_type == Some(ParakeetModelType::Ctc)
@@ -513,6 +526,10 @@ impl EngineSection for OmnilingualConfig {
 }
 
 impl EngineSection for CohereConfig {
+    fn set_streaming(&mut self, on: bool) -> Result<(), String> {
+        self.streaming = on;
+        Ok(())
+    }
     fn model(&self) -> &str {
         &self.model
     }
@@ -521,6 +538,12 @@ impl EngineSection for CohereConfig {
     }
     fn on_demand_loading(&self) -> bool {
         self.on_demand_loading
+    }
+    fn streaming_active(&self) -> bool {
+        self.streaming
+    }
+    fn streaming_enabled(&self) -> bool {
+        self.streaming
     }
     fn language(&self) -> EngineLanguage<'_> {
         EngineLanguage::of(&self.language)
@@ -578,6 +601,12 @@ impl EngineSection for GgufConfig {
     fn on_demand_loading(&self) -> bool {
         self.on_demand_loading
     }
+    fn streaming_active(&self) -> bool {
+        self.streaming
+    }
+    fn streaming_enabled(&self) -> bool {
+        self.streaming
+    }
     fn language(&self) -> EngineLanguage<'_> {
         EngineLanguage::of(&self.language)
     }
@@ -587,6 +616,40 @@ impl EngineSection for GgufConfig {
     }
     fn gguf(&self) -> Option<(&str, &str)> {
         Some((self.model.as_str(), self.gguf_backend.as_str()))
+    }
+}
+
+impl EngineSection for TinyAsrConfig {
+    fn set_streaming(&mut self, on: bool) -> Result<(), String> {
+        self.streaming = on;
+        Ok(())
+    }
+    fn model(&self) -> &str {
+        &self.model
+    }
+    fn set_model(&mut self, model: &str) {
+        self.model = model.to_string();
+    }
+    fn on_demand_loading(&self) -> bool {
+        self.on_demand_loading
+    }
+    fn streaming_active(&self) -> bool {
+        self.streaming
+    }
+    fn streaming_enabled(&self) -> bool {
+        self.streaming
+    }
+    fn language(&self) -> EngineLanguage<'_> {
+        match &self.language {
+            LanguageConfig::Single(code) => EngineLanguage::of(code),
+            LanguageConfig::Multiple(codes) => {
+                EngineLanguage::OneOf(codes.iter().map(String::as_str).collect())
+            }
+        }
+    }
+    fn set_language(&mut self, language: &str, _key: &str) -> Result<(), String> {
+        self.language = LanguageConfig::from_comma_separated(language);
+        Ok(())
     }
 }
 

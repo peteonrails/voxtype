@@ -1,6 +1,7 @@
 //! Whisper-specific configuration.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
 
 use super::{default_on_demand_loading, LanguageConfig};
 
@@ -41,6 +42,27 @@ pub enum RemoteAudioFormat {
     Opus,
 }
 
+/// Per-model overrides for Whisper transcription settings
+/// (`[whisper.overrides."<model-or-filename>"]`).
+///
+/// Unset fields inherit from the parent `[whisper]` section (#855).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct WhisperModelOverride {
+    /// Override `[whisper] language` for this model (single code, `"auto"`, or array).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<LanguageConfig>,
+
+    /// Override `[whisper] initial_prompt` for this model.
+    /// Set to `""` to suppress an inherited `[whisper] initial_prompt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_prompt: Option<String>,
+
+    /// Override `[whisper] translate` for this model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translate: Option<bool>,
+}
+
 /// Whisper speech-to-text configuration
 #[derive(Clone, Deserialize, Serialize)]
 pub struct WhisperConfig {
@@ -61,6 +83,15 @@ pub struct WhisperConfig {
     /// Examples: "en", "auto", ["en", "fr"]
     #[serde(default)]
     pub language: LanguageConfig,
+
+    /// Per-language score multipliers for constrained language detection
+    /// (when `language` is an array such as `["en", "pl"]`).
+    ///
+    /// Values below 1.0 make a language harder to select; values above 1.0 make
+    /// it easier; missing languages default to 1.0. Applied after close-relative
+    /// probability pooling (#878, #1211). Must be finite and non-negative.
+    #[serde(default, deserialize_with = "deserialize_language_weights")]
+    pub language_weights: BTreeMap<String, f32>,
 
     /// Translate to English if source language is not English
     #[serde(default)]
@@ -134,14 +165,20 @@ pub struct WhisperConfig {
     #[serde(default = "default_context_window_optimization")]
     pub context_window_optimization: bool,
 
-    // --- Eager processing settings ---
-    /// Enable eager input processing (transcribe chunks while recording continues)
-    /// When enabled, audio is split into chunks and transcribed in parallel with
-    /// continued recording. This reduces perceived latency on slower machines.
+    // --- Eager processing settings (deprecated fallbacks for [eager]) ---
+    /// DEPRECATED: use the shared `[eager] enabled` instead. Kept as a
+    /// backwards-compatible fallback when `config.toml` has no `[eager]`
+    /// section — see `EagerConfig::resolve`.
+    ///
+    /// Enable eager input processing (transcribe chunks while recording continues).
     #[serde(default)]
     pub eager_processing: bool,
 
-    /// Duration of each audio chunk in seconds for eager processing
+    /// DEPRECATED: use the shared `[eager] chunk_secs` instead. Kept as a
+    /// backwards-compatible fallback when `config.toml` has no `[eager]`
+    /// section — see `EagerConfig::resolve`.
+    ///
+    /// Duration of each audio chunk in seconds for eager processing.
     #[serde(default = "default_eager_chunk_secs")]
     pub eager_chunk_secs: f32,
 
@@ -244,6 +281,13 @@ pub struct WhisperConfig {
     #[serde(default = "default_cold_model_timeout")]
     pub cold_model_timeout_secs: u64,
 
+    /// Per-model `language`, `initial_prompt`, and `translate` overrides keyed
+    /// by model alias, filename, or configured path
+    /// (`[whisper.overrides."<model-or-filename>"]`). Unset fields inherit
+    /// from `[whisper]` (#855).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub overrides: BTreeMap<String, WhisperModelOverride>,
+
     // --- Remote backend settings ---
     /// Remote server endpoint URL (e.g., "http://192.168.1.100:8080")
     /// Required when mode = "remote"
@@ -253,6 +297,11 @@ pub struct WhisperConfig {
     /// Model name to send to remote server (default: "whisper-1")
     #[serde(default)]
     pub remote_model: Option<String>,
+
+    /// Keyword hints sent as repeated `keywords[]` multipart fields for OpenAI
+    /// `gpt-transcribe` models (ignored for other models and endpoints).
+    #[serde(default)]
+    pub remote_keywords: Vec<String>,
 
     /// API key for remote server (optional, can also use VOXTYPE_WHISPER_API_KEY env var)
     #[serde(default)]
@@ -337,6 +386,7 @@ impl std::fmt::Debug for WhisperConfig {
             backend,
             model,
             language,
+            language_weights,
             translate,
             threads,
             on_demand_loading,
@@ -362,8 +412,10 @@ impl std::fmt::Debug for WhisperConfig {
             available_models,
             max_loaded_models,
             cold_model_timeout_secs,
+            overrides,
             remote_endpoint,
             remote_model,
+            remote_keywords,
             remote_api_key: _,
             remote_api_key_file,
             remote_path,
@@ -381,6 +433,7 @@ impl std::fmt::Debug for WhisperConfig {
             .field("backend", backend)
             .field("model", model)
             .field("language", language)
+            .field("language_weights", language_weights)
             .field("translate", translate)
             .field("threads", threads)
             .field("on_demand_loading", on_demand_loading)
@@ -406,8 +459,10 @@ impl std::fmt::Debug for WhisperConfig {
             .field("available_models", available_models)
             .field("max_loaded_models", max_loaded_models)
             .field("cold_model_timeout_secs", cold_model_timeout_secs)
+            .field("overrides", overrides)
             .field("remote_endpoint", remote_endpoint)
             .field("remote_model", remote_model)
+            .field("remote_keywords", remote_keywords)
             .field(
                 "remote_api_key",
                 &self.remote_api_key.as_ref().map(|_| "<redacted>"),
@@ -452,6 +507,108 @@ impl WhisperConfig {
         }
         self.configured_mode()
     }
+
+    /// Look up the matching `[whisper.overrides."..."]` entry for `model`,
+    /// checking in precedence order:
+    /// 1. Exact `model` string (alias or full configured path),
+    /// 2. Basename / filename of `model` (e.g. `"ggml-breeze-asr-25-q8_0.bin"`),
+    /// 3. Canonical Whisper filename via `get_model_filename(model)` /
+    ///    `model_filename(model)` (e.g. `"ggml-large-v3-turbo.bin"` for
+    ///    `"large-v3-turbo"`).
+    pub fn override_for_model(&self, model: &str) -> Option<&WhisperModelOverride> {
+        if self.overrides.is_empty() {
+            return None;
+        }
+        if let Some(ov) = self.overrides.get(model) {
+            return Some(ov);
+        }
+        if let Some(file_name) = std::path::Path::new(model)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|&name| name != model)
+        {
+            if let Some(ov) = self.overrides.get(file_name) {
+                return Some(ov);
+            }
+        }
+        let canonical = crate::transcribe::whisper::get_model_filename(model);
+        if canonical != model {
+            if let Some(ov) = self.overrides.get(&canonical) {
+                return Some(ov);
+            }
+        }
+        if let Some(mapped) = crate::transcribe::whisper::model_filename(model) {
+            let mapped = mapped.as_ref();
+            if mapped != model && mapped != canonical {
+                if let Some(ov) = self.overrides.get(mapped) {
+                    return Some(ov);
+                }
+            }
+        }
+        None
+    }
+
+    /// Build the effective `WhisperConfig` for `model` by merging any matching
+    /// `[whisper.overrides."..."]` entry on top of `[whisper]`. Unset fields
+    /// in the override inherit from `[whisper]`.
+    pub fn effective_for_model(&self, model: &str) -> Self {
+        let mut resolved = self.clone();
+        resolved.model = model.to_string();
+        if let Some(ov) = self.override_for_model(model) {
+            if let Some(ref language) = ov.language {
+                resolved.language = language.clone();
+            }
+            if let Some(ref prompt) = ov.initial_prompt {
+                resolved.initial_prompt = (!prompt.is_empty()).then(|| prompt.clone());
+            }
+            if let Some(translate) = ov.translate {
+                resolved.translate = translate;
+            }
+        }
+        resolved.overrides.clear();
+        resolved
+    }
+
+    /// The effective language for this section's currently active model,
+    /// accounting for `[whisper.overrides]`.
+    pub(crate) fn effective_language(&self) -> &LanguageConfig {
+        let active_model = if self.configured_mode() == WhisperMode::Remote {
+            self.remote_model
+                .as_deref()
+                .filter(|m| !m.is_empty())
+                .unwrap_or("whisper-1")
+        } else {
+            &self.model
+        };
+        self.override_for_model(active_model)
+            .and_then(|ov| ov.language.as_ref())
+            .unwrap_or(&self.language)
+    }
+
+    /// Clear per-model `language` overrides so an explicit CLI, environment,
+    /// or runtime `--language` override takes precedence while keeping other
+    /// per-model fields (`initial_prompt`, `translate`) intact.
+    pub fn clear_override_language(&mut self) {
+        for ov in self.overrides.values_mut() {
+            ov.language = None;
+        }
+    }
+
+    /// Clear per-model `initial_prompt` overrides so an explicit CLI
+    /// `--initial-prompt` takes precedence.
+    pub fn clear_override_initial_prompt(&mut self) {
+        for ov in self.overrides.values_mut() {
+            ov.initial_prompt = None;
+        }
+    }
+
+    /// Clear per-model `translate` overrides so an explicit CLI `--translate`
+    /// or `VOXTYPE_TRANSLATE` takes precedence.
+    pub fn clear_override_translate(&mut self) {
+        for ov in self.overrides.values_mut() {
+            ov.translate = None;
+        }
+    }
 }
 
 impl Default for WhisperConfig {
@@ -461,6 +618,7 @@ impl Default for WhisperConfig {
             backend: None, // Deprecated alias
             model: "base.en".to_string(),
             language: LanguageConfig::default(),
+            language_weights: BTreeMap::new(),
             translate: false,
             threads: None,
             on_demand_loading: default_on_demand_loading(),
@@ -486,8 +644,10 @@ impl Default for WhisperConfig {
             available_models: vec![],
             max_loaded_models: default_max_loaded_models(),
             cold_model_timeout_secs: default_cold_model_timeout(),
+            overrides: BTreeMap::new(),
             remote_endpoint: None,
             remote_model: None,
+            remote_keywords: Vec::new(),
             remote_api_key: None,
             remote_audio_format: RemoteAudioFormat::Wav,
             remote_opus_bitrate_kbps: default_remote_opus_bitrate_kbps(),
@@ -562,6 +722,170 @@ fn default_whisper_model() -> String {
     "base.en".to_string()
 }
 
+/// Parse a comma-separated list of remote transcription keywords, trimming each
+/// entry and discarding blanks.
+pub fn parse_remote_keywords(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|kw| !kw.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Normalize a language code used as a key in `[whisper] language_weights`.
+pub fn normalize_language_weight_key(key: &str) -> Result<String, String> {
+    let normalized = key.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return Err("language weight key cannot be empty".to_string());
+    }
+    Ok(normalized)
+}
+
+/// Validate a single language weight, rejecting negative or non-finite values.
+pub fn validate_language_weight_value(lang: &str, weight: f32) -> Result<f32, String> {
+    if !weight.is_finite() || weight < 0.0 {
+        return Err(format!(
+            "invalid language weight for '{lang}': {weight} (must be a finite non-negative number)"
+        ));
+    }
+    // Canonicalize -0.0 to 0.0 so serialization and logs stay clean.
+    Ok(if weight == 0.0 { 0.0 } else { weight })
+}
+
+/// Validate and normalize a map of per-language weights.
+pub fn validate_language_weights(
+    weights: &BTreeMap<String, f32>,
+) -> Result<BTreeMap<String, f32>, String> {
+    let mut normalized = BTreeMap::new();
+    for (raw_key, &raw_weight) in weights {
+        let key = normalize_language_weight_key(raw_key)?;
+        let weight = validate_language_weight_value(&key, raw_weight)?;
+        if normalized.insert(key.clone(), weight).is_some() {
+            return Err(format!("duplicate language weight for '{key}'"));
+        }
+    }
+    Ok(normalized)
+}
+
+/// Parse comma-separated `lang=weight` pairs (for `VOXTYPE_LANGUAGE_WEIGHTS`
+/// and `--language-weights`). Keys are trimmed and lowercased; negative or
+/// non-finite weights are rejected.
+pub fn parse_language_weights(raw: &str) -> Result<BTreeMap<String, f32>, String> {
+    let mut weights = BTreeMap::new();
+    for raw_entry in raw.split(',') {
+        let entry = raw_entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let Some((raw_lang, raw_weight)) = entry.split_once('=') else {
+            return Err(format!(
+                "invalid language weight entry '{entry}': expected 'LANG=WEIGHT' (e.g. en=1.0,pl=0.5)"
+            ));
+        };
+        let lang = normalize_language_weight_key(raw_lang)?;
+        let weight_str = raw_weight.trim();
+        let parsed = weight_str.parse::<f32>().map_err(|_| {
+            format!("invalid language weight for '{lang}': '{weight_str}' is not a number")
+        })?;
+        let weight = validate_language_weight_value(&lang, parsed)?;
+        weights.insert(lang, weight);
+    }
+    Ok(weights)
+}
+
+/// Format a language-weight map as comma-separated `lang=weight` pairs.
+pub fn format_language_weights(weights: &BTreeMap<String, f32>) -> String {
+    weights
+        .iter()
+        .map(|(lang, weight)| format!("{lang}={weight}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+struct WeightNumber(f32);
+
+impl<'de> Deserialize<'de> for WeightNumber {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = WeightNumber;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a finite non-negative number")
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                if !v.is_finite() || v < 0.0 {
+                    return Err(E::custom(format!(
+                        "{v} (must be a finite non-negative number)"
+                    )));
+                }
+                let w = v as f32;
+                if !w.is_finite() || w < 0.0 {
+                    return Err(E::custom(format!(
+                        "{v} (must be a finite non-negative number)"
+                    )));
+                }
+                Ok(WeightNumber(if w == 0.0 { 0.0 } else { w }))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                if v < 0 {
+                    return Err(E::custom(format!(
+                        "{v} (must be a finite non-negative number)"
+                    )));
+                }
+                self.visit_f64(v as f64)
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                self.visit_f64(v as f64)
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+fn deserialize_language_weights<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, f32>, D::Error> {
+    struct MapVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for MapVisitor {
+        type Value = BTreeMap<String, f32>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a table mapping language codes to finite non-negative weights")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut access: M,
+        ) -> Result<Self::Value, M::Error> {
+            let mut weights = BTreeMap::new();
+            while let Some((raw_key, WeightNumber(raw_weight))) =
+                access.next_entry::<String, WeightNumber>()?
+            {
+                let key =
+                    normalize_language_weight_key(&raw_key).map_err(serde::de::Error::custom)?;
+                let weight = validate_language_weight_value(&key, raw_weight)
+                    .map_err(serde::de::Error::custom)?;
+                if weights.insert(key.clone(), weight).is_some() {
+                    return Err(serde::de::Error::custom(format!(
+                        "duplicate language weight for '{key}'"
+                    )));
+                }
+            }
+            Ok(weights)
+        }
+    }
+
+    deserializer.deserialize_map(MapVisitor)
+}
+
 impl WhisperConfig {
     /// Apply `VOXTYPE_*` environment overrides to this section.
     pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
@@ -570,6 +894,13 @@ impl WhisperConfig {
         }
         if let Some(val) = env.var("VOXTYPE_TRANSLATE") {
             self.translate = crate::config::load::parse_bool_env(&val);
+            self.clear_override_translate();
+        }
+        if let Some(raw) = env.var("VOXTYPE_LANGUAGE_WEIGHTS") {
+            match parse_language_weights(&raw) {
+                Ok(weights) => self.language_weights = weights,
+                Err(err) => tracing::warn!("VOXTYPE_LANGUAGE_WEIGHTS is ignored: {}", err),
+            }
         }
         if let Some(val) = env.var("VOXTYPE_THREADS") {
             if let Ok(n) = val.parse::<usize>() {
@@ -609,6 +940,9 @@ impl WhisperConfig {
         }
         if let Some(model) = env.var("VOXTYPE_REMOTE_MODEL") {
             self.remote_model = Some(model);
+        }
+        if let Some(keywords) = env.var("VOXTYPE_REMOTE_KEYWORDS") {
+            self.remote_keywords = parse_remote_keywords(&keywords);
         }
         if let Some(val) = env.var("VOXTYPE_REMOTE_TIMEOUT_SECS") {
             match val.trim().parse::<u64>() {
@@ -994,5 +1328,273 @@ mod tests {
             "#,
         );
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn remote_keywords_defaults_empty_and_parses_from_toml() {
+        assert!(Config::default().whisper.remote_keywords.is_empty());
+
+        let omitted: Config = toml::from_str(
+            r#"
+            [whisper]
+            mode = "remote"
+            remote_model = "gpt-transcribe"
+            "#,
+        )
+        .unwrap();
+        assert!(omitted.whisper.remote_keywords.is_empty());
+
+        let set: Config = toml::from_str(
+            r#"
+            [whisper]
+            mode = "remote"
+            remote_model = "gpt-transcribe"
+            remote_keywords = ["Voxtype", "PipeWire", "Hyprland"]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            set.whisper.remote_keywords,
+            vec!["Voxtype", "PipeWire", "Hyprland"]
+        );
+    }
+
+    #[test]
+    fn parse_remote_keywords_trims_and_ignores_empty_entries() {
+        assert_eq!(
+            parse_remote_keywords(" Voxtype , , PipeWire,  ,Hyprland "),
+            vec!["Voxtype", "PipeWire", "Hyprland"]
+        );
+        assert!(parse_remote_keywords("").is_empty());
+        assert!(parse_remote_keywords(" ,  , ").is_empty());
+    }
+
+    #[test]
+    fn language_weights_defaults_empty_and_parses_inline_and_table_toml() {
+        assert!(Config::default().whisper.language_weights.is_empty());
+
+        let inline: Config = toml::from_str(
+            r#"
+            [whisper]
+            language = ["en", "pl"]
+            language_weights = { EN = 1, " pl " = 0.5, de = 0 }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            inline.whisper.language_weights,
+            BTreeMap::from([
+                ("de".to_string(), 0.0),
+                ("en".to_string(), 1.0),
+                ("pl".to_string(), 0.5),
+            ])
+        );
+
+        let table: Config = toml::from_str(
+            r#"
+            [whisper]
+            language = ["en", "pl"]
+
+            [whisper.language_weights]
+            en = 1.25
+            pl = 0.5
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            table.whisper.language_weights,
+            BTreeMap::from([("en".to_string(), 1.25), ("pl".to_string(), 0.5)])
+        );
+    }
+
+    #[test]
+    fn language_weights_toml_rejects_negative_non_finite_empty_and_duplicate_keys() {
+        for bad in [
+            "[whisper]\nlanguage_weights = { pl = -0.5 }\n",
+            "[whisper]\nlanguage_weights = { pl = -1 }\n",
+            "[whisper]\nlanguage_weights = { pl = nan }\n",
+            "[whisper]\nlanguage_weights = { pl = inf }\n",
+            "[whisper]\nlanguage_weights = { pl = -inf }\n",
+            "[whisper]\nlanguage_weights = { \" \" = 1.0 }\n",
+            "[whisper]\nlanguage_weights = { en = 1.0, EN = 0.5 }\n",
+        ] {
+            let err = toml::from_str::<Config>(bad)
+                .expect_err(&format!("expected error for TOML:\n{bad}"));
+            let msg = err.to_string();
+            assert!(!msg.is_empty(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn parse_language_weights_validates_and_normalizes() {
+        assert!(parse_language_weights("").unwrap().is_empty());
+        assert!(parse_language_weights(" , ").unwrap().is_empty());
+        assert_eq!(
+            parse_language_weights(" EN = 1.0 , pl = 0.5 , de = 0 ").unwrap(),
+            BTreeMap::from([
+                ("de".to_string(), 0.0),
+                ("en".to_string(), 1.0),
+                ("pl".to_string(), 0.5),
+            ])
+        );
+
+        for invalid in [
+            "pl=-0.1", "pl=NaN", "pl=inf", "pl=-inf", "pl=1e40", "pl=abc", "pl", "=1.0", "  =1.0",
+            "pl=",
+        ] {
+            assert!(
+                parse_language_weights(invalid).is_err(),
+                "expected error for '{invalid}'"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_language_weights_rejects_negative_and_non_finite() {
+        for bad in [-0.01f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let map = BTreeMap::from([("pl".to_string(), bad)]);
+            let err = validate_language_weights(&map).unwrap_err();
+            assert!(
+                err.contains("pl") && err.contains("finite non-negative"),
+                "{err}"
+            );
+        }
+        let valid = BTreeMap::from([(" EN ".to_string(), 1.0), ("pl".to_string(), 0.0)]);
+        assert_eq!(
+            validate_language_weights(&valid).unwrap(),
+            BTreeMap::from([("en".to_string(), 1.0), ("pl".to_string(), 0.0)])
+        );
+    }
+
+    #[test]
+    fn whisper_model_overrides_parse_inherit_and_resolve_by_precedence() {
+        // Backwards compatibility: omitting [whisper.overrides] yields empty map.
+        let bare: Config = toml::from_str("[whisper]\nmodel = \"base.en\"\n").unwrap();
+        assert!(bare.whisper.overrides.is_empty());
+
+        let toml_str = r#"
+            [whisper]
+            model = "large-v3-turbo"
+            language = "en"
+            initial_prompt = "Default English prompt."
+            translate = true
+            secondary_model = "/home/me/.local/share/voxtype/models/ggml-breeze-asr-25-q8_0.bin"
+
+            [whisper.overrides."ggml-breeze-asr-25-q8_0.bin"]
+            language = "zh"
+            initial_prompt = "以下是繁體中文的句子。"
+            translate = false
+
+            [whisper.overrides."ggml-large-v3-turbo.bin"]
+            language = ["en", "de"]
+
+            [whisper.overrides."large-v3"]
+            initial_prompt = ""
+        "#;
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+
+        // 1. Basename match for full path secondary model
+        let breeze = cfg.whisper.effective_for_model(
+            "/home/me/.local/share/voxtype/models/ggml-breeze-asr-25-q8_0.bin",
+        );
+        assert_eq!(
+            breeze.model,
+            "/home/me/.local/share/voxtype/models/ggml-breeze-asr-25-q8_0.bin"
+        );
+        assert_eq!(breeze.language, LanguageConfig::Single("zh".into()));
+        assert_eq!(
+            breeze.initial_prompt.as_deref(),
+            Some("以下是繁體中文的句子。")
+        );
+        assert!(!breeze.translate);
+        assert!(breeze.overrides.is_empty());
+
+        // 2. Canonical filename resolution (alias "large-v3-turbo" -> "ggml-large-v3-turbo.bin")
+        //    Unset fields (initial_prompt, translate) inherit from [whisper].
+        let turbo = cfg.whisper.effective_for_model("large-v3-turbo");
+        assert_eq!(
+            turbo.language,
+            LanguageConfig::Multiple(vec!["en".into(), "de".into()])
+        );
+        assert_eq!(
+            turbo.initial_prompt.as_deref(),
+            Some("Default English prompt.")
+        );
+        assert!(turbo.translate);
+
+        // 3. Exact match beats basename / canonical filename, and empty prompt clears inherited prompt.
+        let large = cfg.whisper.effective_for_model("large-v3");
+        assert_eq!(large.language, LanguageConfig::Single("en".into()));
+        assert_eq!(large.initial_prompt, None);
+        assert!(large.translate);
+
+        // 4. Unmatched model inherits all [whisper] settings unchanged.
+        let base = cfg.whisper.effective_for_model("base.en");
+        assert_eq!(base.model, "base.en");
+        assert_eq!(base.language, LanguageConfig::Single("en".into()));
+        assert_eq!(
+            base.initial_prompt.as_deref(),
+            Some("Default English prompt.")
+        );
+        assert!(base.translate);
+    }
+
+    #[test]
+    fn whisper_model_override_exact_path_wins_over_basename() {
+        let toml_str = r#"
+            [whisper]
+            model = "base.en"
+            language = "en"
+
+            [whisper.overrides."ggml-custom.bin"]
+            language = "fr"
+
+            [whisper.overrides."/opt/models/ggml-custom.bin"]
+            language = "ja"
+        "#;
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(
+            cfg.whisper
+                .effective_for_model("/opt/models/ggml-custom.bin")
+                .language,
+            LanguageConfig::Single("ja".into())
+        );
+        assert_eq!(
+            cfg.whisper
+                .effective_for_model("/other/dir/ggml-custom.bin")
+                .language,
+            LanguageConfig::Single("fr".into())
+        );
+    }
+
+    #[test]
+    fn explicit_language_override_clears_per_model_language_but_keeps_prompt_and_translate() {
+        let toml_str = r#"
+            [whisper]
+            model = "/models/ggml-breeze-asr-25-q8_0.bin"
+            language = "en"
+            translate = true
+
+            [whisper.overrides."ggml-breeze-asr-25-q8_0.bin"]
+            language = "zh"
+            initial_prompt = "以下是繁體中文的句子。"
+            translate = false
+        "#;
+        let mut cfg: Config = toml::from_str(toml_str).unwrap();
+        // Before CLI/runtime override: text_language sees per-model "zh".
+        assert_eq!(cfg.text_language(), Some("zh"));
+
+        // Explicit --language / record start --language wins over [whisper.overrides].
+        cfg.set_engine_language("en").unwrap();
+        assert_eq!(cfg.text_language(), Some("en"));
+        let eff = cfg
+            .whisper
+            .effective_for_model("/models/ggml-breeze-asr-25-q8_0.bin");
+        assert_eq!(eff.language, LanguageConfig::Single("en".into()));
+        assert_eq!(
+            eff.initial_prompt.as_deref(),
+            Some("以下是繁體中文的句子。")
+        );
+        assert!(!eff.translate);
     }
 }

@@ -831,9 +831,30 @@ The notification does not cover a track with no sound at all: a muted or wrong m
 
 **Symptom:** The first word (or first syllable) of an utterance is lost, but only when you start dictating after a few seconds of not using the microphone. Dictating again right away works fine.
 
-**Cause:** The audio server suspends idle capture devices to save power (PipeWire/WirePlumber does this after about 5 seconds by default). A resuming device delivers around half a second of digital silence before real samples flow, so speech in that window is never captured.
+**Cause:** The audio server suspends idle capture devices to save power (PipeWire/WirePlumber does this after about 5 seconds by default). A resuming device delivers around half a second of digital silence before real samples flow, so speech in that window is never captured. When a cold start takes longer than 200 ms to wake the microphone, the daemon logs a warning noting the wake-up delay.
 
 Voxtype works around this with the `wait_for_device` gate (enabled by default): the recording-start sound, notification, and OSD are held back until the device delivers real audio. Wait for the cue before speaking and nothing is lost.
+
+**Eliminating the wake-up gap for back-to-back dictations:**
+Enable a short warm-microphone window so the capture stream stays open between dictations and prepends a brief in-memory pre-roll buffer:
+```toml
+[audio]
+warm_mic_secs = 30
+pre_roll_ms = 250
+```
+Note that your desktop's microphone privacy indicator stays lit during `warm_mic_secs` while the stream remains warm.
+
+**Eliminating PipeWire idle suspension at the audio server (system-wide):**
+If you also want cold starts (or the very first dictation after idle) to wake instantly without holding the microphone open from Voxtype, disable idle suspend on your microphone source in WirePlumber. Create `~/.config/wireplumber/wireplumber.conf.d/51-no-mic-suspend.conf`:
+```
+monitor.alsa.rules = [
+  {
+    matches = [ { node.name = "~alsa_input.*" } ]
+    actions = { update-props = { session.suspend-timeout-seconds = 0 } }
+  }
+]
+```
+Then restart WirePlumber (`systemctl --user restart wireplumber`). Adjust the `node.name` pattern (check `wpctl status` or `pactl list short sources`) if you use a USB or Bluetooth source with a different prefix.
 
 **If you still lose the first word:**
 - Make sure `wait_for_device` has not been disabled in your config

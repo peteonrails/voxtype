@@ -44,6 +44,7 @@ fn energy_vad_with_threshold(threshold: f32) -> EnergyVad {
         threshold,
         min_speech_duration_ms: 100,
         model: None,
+        ..Default::default()
     };
     EnergyVad::new(&config)
 }
@@ -308,6 +309,7 @@ fn energy_vad_min_speech_duration_filtering() {
         threshold: 0.5,
         min_speech_duration_ms: 10000, // 10 seconds - longer than the clip
         model: None,
+        ..Default::default()
     };
     let vad = EnergyVad::new(&config);
     let result = vad.detect(&samples).unwrap();
@@ -349,6 +351,7 @@ fn try_create_whisper_vad() -> Option<voxtype::vad::WhisperVad> {
         threshold: 0.5,
         min_speech_duration_ms: 100,
         model: None,
+        ..Default::default()
     };
 
     voxtype::vad::WhisperVad::new(&model_path, &config).ok()
@@ -496,6 +499,58 @@ fn compare_vad_backends_on_speech() {
         assert!(
             whisper_result.has_speech,
             "Whisper VAD should detect speech"
+        );
+    }
+}
+
+#[test]
+fn whisper_vad_streaming_session_matches_detect_bit_for_bit() {
+    let Some(vad) = try_create_whisper_vad() else {
+        eprintln!("Skipping: Whisper VAD model not installed");
+        return;
+    };
+
+    for fixture in [
+        "silence_2s.wav",
+        "silence_50ms.wav",
+        "speech_hello.wav",
+        "speech_long.wav",
+        "speech_padded.wav",
+    ] {
+        let samples = load_wav(fixture);
+        let expected = vad.detect(&samples).unwrap();
+        let mut session = vad
+            .start_streaming_session()
+            .expect("WhisperVad should provide a streaming session");
+        let tap = session.take_tap().unwrap();
+        // Feed all but a partial resampler-style tail in irregular chunks.
+        let live_len = samples.len().saturating_sub(333);
+        for chunk in samples[..live_len].chunks(320) {
+            tap.try_send(chunk.to_vec());
+        }
+        drop(tap);
+        let outcome = session.finish_with_stats(&samples).unwrap();
+        assert!(!outcome.fell_back, "{fixture}: expected incremental reuse");
+        assert_eq!(outcome.result.has_speech, expected.has_speech, "{fixture}");
+        assert_eq!(
+            outcome.result.speech_duration_secs.to_bits(),
+            expected.speech_duration_secs.to_bits(),
+            "{fixture}"
+        );
+        assert_eq!(
+            outcome.result.speech_ratio.to_bits(),
+            expected.speech_ratio.to_bits(),
+            "{fixture}"
+        );
+        assert_eq!(
+            outcome.result.rms_energy.to_bits(),
+            expected.rms_energy.to_bits(),
+            "{fixture}"
+        );
+        assert_eq!(
+            outcome.result.last_speech_end_secs.map(f32::to_bits),
+            expected.last_speech_end_secs.map(f32::to_bits),
+            "{fixture}"
         );
     }
 }

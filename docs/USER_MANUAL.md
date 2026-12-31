@@ -461,14 +461,61 @@ voxtype --hotkey PAUSE      # Use different hotkey
 
 ### `voxtype transcribe <file>`
 
-Transcribe an audio file without running the daemon.
+Transcribe an audio file or stdin (`-`) without running the daemon.
 
 ```bash
 voxtype transcribe recording.wav
 voxtype --model large-v3 transcribe interview.wav  # Use specific model
+voxtype transcribe --plain recording.wav           # Transcript only on stdout
+voxtype transcribe --format json recording.wav     # JSON array of timed segments
+voxtype transcribe --result-json /tmp/out.json recording.wav  # Structured 0600 result file
+pw-record --raw --rate=16000 --channels=1 --format=s16 - | voxtype transcribe --raw --plain -
 ```
 
-Supported formats: WAV (16-bit PCM, 16kHz mono recommended)
+Supported formats: WAV (16-bit PCM, 16kHz mono recommended), or raw 16 kHz mono signed 16-bit little-endian PCM with `--raw`.
+
+**Output formats (`--format`):**
+
+- `--format text` (default): prints the processed transcript as plain text.
+- `--format json`: emits a JSON array of timed segments on stdout (with diagnostics routed to stderr):
+
+```json
+[
+  {
+    "start": 0.0,
+    "end": 4.2,
+    "text": "First segment."
+  }
+]
+```
+
+`start` and `end` are floating-point seconds from the start of the audio. Local engines that produce segment or word timings (Whisper, Parakeet, and other VoxASR timed models) as well as remote servers supporting `verbose_json` emit per-segment timestamps; engines without segment timings degrade cleanly to a single segment covering `[0.0, duration]`, and empty or silent audio emits `[]`. Pass `--output` to deliver the finished output through the configured `[output]` driver instead of printing to stdout.
+
+**Structured result file (`--result-json <PATH>`):**
+
+For scripts, launchers, and callers that want a private, atomic, versioned result without parsing stdout, pass `--result-json <PATH>`:
+
+```json
+{
+  "schema_version": 1,
+  "status": "ok",
+  "engine": "whisper",
+  "raw_text": "hello vox type",
+  "text": "hello voxtype",
+  "segments": [
+    {
+      "start": 0.0,
+      "end": 2.1,
+      "text": "hello voxtype"
+    }
+  ]
+}
+```
+
+- `status` is `"ok"` when transcript text is non-empty, or `"empty"` for empty/silent audio or empty transcripts (`raw_text: ""`, `text: ""`, `segments: []`).
+- Writes to a private `0600` temporary file in the destination's parent directory and commits it atomically without clobbering. Refuses to overwrite an existing file or symlink (checked before transcription and enforced atomically at commit time).
+- Keeps transcript text off stdout and sends diagnostics/progress to stderr. When combined with `--format json`, the versioned result object (including `segments`) is written to `<PATH>` and stdout stays empty.
+- On error, exits non-zero and leaves no result file or temporary file behind.
 
 If the daemon fails to transcribe a recording, it saves the audio to `~/.local/state/voxtype/failed-audio/` and its notification and log line give the exact `voxtype transcribe` command to retry it. The 20 most recent failed recordings are kept, readable only by your user. Set `[audio] keep_failed_recordings = false` to keep none.
 
@@ -1133,6 +1180,8 @@ voxtype record start --file         # Write to file_path from config
 voxtype record stop                 # Stop recording and transcribe (sends SIGUSR2 to daemon)
 voxtype record toggle               # Toggle recording state
 voxtype record cancel               # Cancel recording or transcription in progress
+voxtype record recover              # Recover and transcribe the last cancelled dictation
+voxtype record recover --wait       # Wait for recovery to finish (exit 0/3/4/1)
 ```
 
 **Model override:** Use `--model` to specify which model to use for this recording:
@@ -1849,6 +1898,31 @@ Any valid evdev key name works. Common choices:
 - **During recording**: Audio capture stops, recorded audio is discarded
 - **During transcription**: Transcription is aborted, no text is output
 - **While idle**: No effect
+
+### Recovering a Cancelled Dictation
+
+If you accidentally cancel a dictation you meant to keep, bring it back with:
+
+```bash
+voxtype record recover
+```
+
+For scripts or wrappers that want to wait for completion and inspect the exit status (`0` recovered, `3` nothing to recover or empty transcript, `4` timed out, `1` failed):
+
+```bash
+voxtype record recover --wait
+voxtype record recover --wait --json
+voxtype record recover --wait --quiet
+```
+
+You can also bind `voxtype record recover` to a compositor shortcut (for example `bind = SUPER SHIFT, Z, exec, voxtype record recover` on Hyprland).
+
+How recovery works:
+- **In memory only:** The daemon keeps at most **one** cancelled take in RAM. It is never written to disk and is cleared on daemon restart, when recovered, when replaced by a newer recoverable cancel, or after **10 minutes**.
+- **Eligibility:** A cancelled take is only kept if it contains at least **2.0 seconds** of live audio (excluding any warm-microphone pre-roll) and at least **1.0 second** of detected speech, so accidental taps never overwrite a real dictation.
+- **Original context preserved:** Recovery transcribes and delivers the audio using the original take's profile, post-processing, model/language override, output mode/file path, and start window.
+- **Privacy guard:** Cancelled takes recorded while history is paused (`voxtype history pause`) or while focused in an excluded app (`[history] exclude_apps`, such as password managers) are never buffered.
+- **Empty / expired notice:** Running `voxtype record recover` when nothing recoverable is stored notifies you and exits cleanly without hanging `--wait`.
 
 ---
 

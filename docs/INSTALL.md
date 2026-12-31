@@ -201,6 +201,9 @@ sudo dnf install ./voxtype-2.0.0-1.x86_64.rpm
 # x86_64 (openSUSE Tumbleweed / Leap)
 sudo zypper install --allow-unsigned-rpm ./voxtype-2.0.0-1.x86_64.rpm
 
+# x86_64 (ALT Linux; the path must be absolute)
+sudo apt-get update && sudo apt-get install "$PWD/voxtype-2.0.0-1.x86_64.rpm"
+
 # ARM64 / Snapdragon X
 wget https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-1.aarch64.rpm
 sudo dnf install ./voxtype-2.0.0-1.aarch64.rpm
@@ -424,7 +427,7 @@ A default `cargo build --release` includes the full native `voxasr` GGUF engine 
 | Feature | What it adds |
 |---------|--------------|
 | `osd-gtk4` | GTK4 on-screen visualizer |
-| `osd-native` | wgpu + egui on-screen visualizer |
+| `osd-native` | Lightweight software-rendered Wayland OSD with the Quickshell look (no GPU) |
 | `meetings-gtk4` | GTK4 meetings window (`voxtype-meetings-gtk4`) |
 
 #### Pre-Haswell CPUs

@@ -35,6 +35,19 @@ architecture = "moonshine"
 language = "en"
 ```
 
+For native live streaming with `moonshine-streaming-small-Q8_0.gguf` (which
+supports both live streaming and offline inference):
+
+```toml
+engine = "gguf"
+
+[gguf]
+model = "moonshine-streaming-small-Q8_0.gguf"
+architecture = "moonshine_streaming"
+language = "en"
+streaming = true
+```
+
 Restart the daemon after changing engines:
 
 ```bash
@@ -43,11 +56,12 @@ systemctl --user restart voxtype
 
 ## Available Models
 
-| Model | Language | Notes |
-|-------|----------|-------|
-| `moonshine-base-Q8_0.gguf` | English | Balanced speed and accuracy (MIT License) |
-| `moonshine-tiny-Q8_0.gguf` | English | Smallest and fastest (MIT License) |
-| `moonshine-base-ja-Q8_0.gguf` | Japanese | Moonshine Community License (non-commercial) |
+| Model | Language | Mode | Notes |
+|-------|----------|------|-------|
+| `moonshine-streaming-small-Q8_0.gguf` | English | Streaming + offline | Stateful live streaming and offline inference (MIT License) |
+| `moonshine-base-Q8_0.gguf` | English | Offline only | Balanced speed and accuracy (MIT License) |
+| `moonshine-tiny-Q8_0.gguf` | English | Offline only | Smallest and fastest (MIT License) |
+| `moonshine-base-ja-Q8_0.gguf` | Japanese | Offline only | Moonshine Community License (non-commercial) |
 
 For Mandarin Chinese (`base-zh`), Korean (`tiny-ko`), or Arabic (`tiny-ar`), Voxtype 2.0 recommends `qwen3-asr-0.6b-Q4_K_M.gguf` or `SenseVoiceSmall-Q8_0.gguf` under `engine = "gguf"`, or `cohere-transcribe-2.0-nano-Q8_0.gguf` under `engine = "cohere"`. Run `voxtype info recommend --language <code >` to check the best fit for your hardware.
 

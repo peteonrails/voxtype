@@ -178,8 +178,7 @@ impl ModelManager {
 
     /// Create a CLI transcriber with model override
     fn create_cli_transcriber(&self, model: &str) -> Result<Arc<dyn Transcriber>, TranscribeError> {
-        let mut config = self.config.clone();
-        config.model = model.to_string();
+        let config = self.config.effective_for_model(model);
         tracing::info!("Using whisper-cli subprocess backend");
         let transcriber = transcribe::cli::CliTranscriber::new(&config)?;
         Ok(Arc::new(transcriber))
@@ -190,8 +189,7 @@ impl ModelManager {
         &self,
         model: &str,
     ) -> Result<Arc<dyn Transcriber>, TranscribeError> {
-        let mut config = self.config.clone();
-        config.model = model.to_string();
+        let config = self.config.effective_for_model(model);
         let transcriber =
             transcribe::subprocess::SubprocessTranscriber::new(&config, self.config_path.clone())?;
         Ok(Arc::new(transcriber))
@@ -211,10 +209,9 @@ impl ModelManager {
             self.evict_lru();
         }
 
-        // Load the model
+        // Load the model with any matching per-model overrides (#855).
         tracing::info!("Loading model '{}' into cache", model);
-        let mut config = self.config.clone();
-        config.model = model.to_string();
+        let config = self.config.effective_for_model(model);
 
         let inference = self.inference.clone();
         let engine = transcribe::local_whisper(&config, Some(&inference))?;
@@ -446,6 +443,48 @@ impl ModelManager {
         );
     }
 
+    /// Whether the requested model (or primary when `None`) is currently
+    /// loaded in this manager's cache.
+    pub fn is_model_loaded(&self, model: Option<&str>) -> bool {
+        let requested = model.unwrap_or(self.config.model.as_str());
+        let name = if self.is_model_available(requested) {
+            requested
+        } else {
+            self.config.model.as_str()
+        };
+        self.loaded_models.contains_key(name)
+    }
+
+    /// Whether any local model is currently cached in this manager.
+    pub fn has_loaded_models(&self) -> bool {
+        self.loaded_models
+            .keys()
+            .any(|k| !k.starts_with("_prepared_"))
+    }
+
+    /// Cache a transcriber loaded in the background (e.g. after an idle
+    /// unload) under the requested model name so subsequent recordings reuse it.
+    pub fn adopt_model(&mut self, model: Option<&str>, transcriber: Arc<dyn Transcriber>) {
+        let requested = model.unwrap_or(self.config.model.as_str());
+        let name = if self.is_model_available(requested) {
+            requested.to_string()
+        } else {
+            self.config.model.clone()
+        };
+        if !self.loaded_models.contains_key(&name) && self.loaded_models.len() >= self.max_loaded {
+            self.evict_lru();
+        }
+        let is_primary = name == self.config.model;
+        self.loaded_models.insert(
+            name,
+            LoadedModel {
+                transcriber,
+                last_used: Instant::now(),
+                is_primary,
+            },
+        );
+    }
+
     /// Register an already-constructed transcriber as a cached model, so
     /// tests can exercise cache lifecycle paths without a real model file
     /// on disk.
@@ -509,6 +548,29 @@ mod tests {
         );
         assert!(mm.loaded_models.is_empty());
         assert!(mm.loaded_model_names().is_empty());
+    }
+
+    #[test]
+    fn is_model_loaded_and_adopt_model_track_reloaded_entries() {
+        let mut mm = ModelManager::new(&test_config(), None);
+        assert!(!mm.has_loaded_models());
+        assert!(!mm.is_model_loaded(None));
+
+        let primary: Arc<dyn Transcriber> = Arc::new(StubTranscriber);
+        mm.adopt_model(None, primary.clone());
+        assert!(mm.has_loaded_models());
+        assert!(mm.is_model_loaded(None));
+        assert!(mm.is_model_loaded(Some("base.en")));
+        assert!(!mm.is_model_loaded(Some("large-v3-turbo")));
+        assert!(Arc::ptr_eq(&mm.get_transcriber(None).unwrap(), &primary));
+
+        let secondary: Arc<dyn Transcriber> = Arc::new(StubTranscriber);
+        mm.adopt_model(Some("large-v3-turbo"), secondary.clone());
+        assert!(mm.is_model_loaded(Some("large-v3-turbo")));
+        assert!(Arc::ptr_eq(
+            &mm.get_transcriber(Some("large-v3-turbo")).unwrap(),
+            &secondary
+        ));
     }
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -718,6 +780,47 @@ mod tests {
         let body = body_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(body.contains("name=\"model\"\r\n\r\nwhisper-large-v3-turbo\r\n"));
         assert!(!body.contains("name=\"model\"\r\n\r\nlarge-v3-turbo\r\n"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn test_remote_model_manager_applies_per_model_overrides_for_secondary_model() {
+        let (endpoint, body_rx, server) = spawn_remote_transcription_server();
+        let mut config = WhisperConfig {
+            mode: Some(WhisperMode::Remote),
+            model: "large-v3-turbo".to_string(),
+            secondary_model: Some("breeze-asr-25".to_string()),
+            language: crate::config::LanguageConfig::Single("en".into()),
+            initial_prompt: Some("English default".into()),
+            remote_endpoint: Some(endpoint),
+            remote_model: Some("whisper-large-v3-turbo".to_string()),
+            ..Default::default()
+        };
+        config.overrides.insert(
+            "breeze-asr-25".to_string(),
+            crate::config::WhisperModelOverride {
+                language: Some(crate::config::LanguageConfig::Single("zh".into())),
+                initial_prompt: Some("以下是繁體中文的句子。".into()),
+                translate: Some(false),
+            },
+        );
+        let mut manager = ModelManager::new(&config, None);
+
+        let transcriber = manager
+            .get_prepared_transcriber(Some("breeze-asr-25"))
+            .unwrap();
+        assert_eq!(transcriber.transcribe(&[0.0; 160]).unwrap(), "ok");
+
+        let body = body_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(
+            body.contains("name=\"model\"\r\n\r\nbreeze-asr-25\r\n"),
+            "{body}"
+        );
+        assert!(body.contains("name=\"language\"\r\n\r\nzh\r\n"), "{body}");
+        assert!(
+            body.contains("name=\"prompt\"\r\n\r\n以下是繁體中文的句子。\r\n"),
+            "{body}"
+        );
         server.join().unwrap();
     }
 }

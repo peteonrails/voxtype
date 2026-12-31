@@ -163,6 +163,8 @@ pub(crate) async fn dispatch(
             raw,
             plain,
             output,
+            format,
+            result_json,
         } => {
             if let Some(engine_name) = engine {
                 match engine_name.parse::<config::TranscriptionEngine>() {
@@ -182,8 +184,10 @@ pub(crate) async fn dispatch(
                 plain,
                 quiet: cli.quiet,
                 output,
+                format,
+                result_json,
             };
-            transcribe_file(&config, &file, opts).await?;
+            transcribe_file(&config, &file, &opts).await?;
         }
 
         Commands::Dictate { action } => {
@@ -199,20 +203,26 @@ pub(crate) async fn dispatch(
         Commands::TranscribeWorker {
             model,
             language,
+            language_weights,
             translate,
             threads,
             initial_prompt,
         } => {
             // Internal command: run transcription worker process
-            // This is spawned by the daemon when gpu_isolation is enabled
-            // Use command-line overrides if provided, otherwise use config
-            let mut whisper_config = config.whisper.clone();
-            if let Some(m) = model {
-                whisper_config.model = m;
-            }
+            // This is spawned by the daemon when gpu_isolation is enabled.
+            // Resolve any per-model [whisper.overrides] first so explicit
+            // worker CLI flags still win while override values like
+            // translate = false or initial_prompt = "" take effect over the
+            // base [whisper] settings loaded from config.toml (#855).
+            let target_model = model.as_deref().unwrap_or(config.whisper.model.as_str());
+            let mut whisper_config = config.whisper.effective_for_model(target_model);
             if let Some(l) = language {
                 // Parse comma-separated language string back to LanguageConfig
                 whisper_config.language = config::LanguageConfig::from_comma_separated(&l);
+            }
+            if let Some(weights_raw) = language_weights {
+                whisper_config.language_weights =
+                    config::parse_language_weights(&weights_raw).map_err(anyhow::Error::msg)?;
             }
             if translate {
                 whisper_config.translate = true;

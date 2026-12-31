@@ -97,6 +97,8 @@ pub struct OutputChainStatus {
     /// Opt-in only, never in the default chain; reported when installed.
     pub kwtype: OutputToolStatus,
     pub kwin_type: OutputToolStatus,
+    /// Opt-in only, never in the default chain; Wayland input-method-v2.
+    pub wl_ime_type: OutputToolStatus,
     pub ydotool: OutputToolStatus,
     pub ydotool_daemon: bool,
     pub wl_copy: OutputToolStatus,
@@ -345,6 +347,7 @@ const OUTPUT_CHAIN_TOOLS: &[&str] = &[
     "xdotool",
     "kwtype",
     "kwin-type",
+    "wl-ime-type",
     "ydotool",
     "wl-copy",
     "xclip",
@@ -479,6 +482,13 @@ pub fn build_output_chain(
     let kwin_type_note =
         (kwin_type_installed && !on_kde_wayland).then(|| "KDE Plasma Wayland only".to_string());
 
+    // Check wl-ime-type: opt-in Wayland input-method-v2 driver.
+    let wl_ime_type_path = lookup("wl-ime-type");
+    let wl_ime_type_installed = wl_ime_type_path.is_some();
+    let wl_ime_type_available = wl_ime_type_installed && display_server == DisplayServer::Wayland;
+    let wl_ime_type_note = (wl_ime_type_installed && display_server != DisplayServer::Wayland)
+        .then(|| "Wayland only".to_string());
+
     // Check ydotool
     let ydotool_path = lookup("ydotool");
     let ydotool_installed = ydotool_path.is_some();
@@ -609,6 +619,13 @@ pub fn build_output_chain(
             path: kwin_type_path,
             note: kwin_type_note,
         },
+        wl_ime_type: OutputToolStatus {
+            name: "wl-ime-type",
+            installed: wl_ime_type_installed,
+            available: wl_ime_type_available,
+            path: wl_ime_type_path,
+            note: wl_ime_type_note,
+        },
         ydotool: OutputToolStatus {
             name: "ydotool",
             installed: ydotool_installed,
@@ -678,10 +695,11 @@ pub fn configured_primary_method(
                 // never Linux wtype/eitype/ydotool (#1315).
                 return status.pbcopy.available.then(|| "paste".to_string());
             }
-            let hyprland = output
-                .driver_order
-                .as_deref()
-                .is_some_and(|o| o.contains(&OutputDriver::Hyprland))
+            let hyprland = (output.hyprland_require_original_window
+                || output
+                    .driver_order
+                    .as_deref()
+                    .is_some_and(|o| o.contains(&OutputDriver::Hyprland)))
                 && crate::output::hyprland::available_quick();
             let keystroke = status.wtype.available
                 || status.eitype.available
@@ -709,6 +727,7 @@ pub fn configured_primary_method(
             OutputDriver::Xdotool => status.xdotool.available,
             OutputDriver::Kwtype => status.kwtype.available,
             OutputDriver::KwinType => status.kwin_type.available,
+            OutputDriver::WlImeType => status.wl_ime_type.available,
             OutputDriver::Ydotool => status.ydotool.available,
             OutputDriver::Clipboard => status.wl_copy.available,
             OutputDriver::Xclip => status.xclip.available,
@@ -792,6 +811,11 @@ pub fn print_output_chain_status(status: &OutputChainStatus) {
             print_tool_status(&status.kwin_type, true);
         }
 
+        // wl-ime-type: opt-in through driver_order, so shown only when installed.
+        if status.wl_ime_type.installed {
+            print_tool_status(&status.wl_ime_type, true);
+        }
+
         // portal (compiled-in feature, opt-in through driver_order)
         {
             let pad = " ".repeat(14 - "portal".len());
@@ -870,6 +894,7 @@ pub fn print_output_chain_status(status: &OutputChainStatus) {
             "xdotool" => "xdotool (X11 via XTEST)",
             "kwtype" => "kwtype (KDE Plasma Wayland via KWin)",
             "kwin-type" => "kwin-type (KDE Plasma Wayland via KWin >= 6.8)",
+            "wl-ime-type" => "wl-ime-type (Wayland input-method-v2, no key presses)",
             "ydotool" => "ydotool (CJK not supported)",
             "clipboard" => "clipboard (requires manual paste)",
             "fcitx5" => "fcitx5 (input method, no key presses)",
@@ -955,6 +980,8 @@ pub(crate) enum ModelKind {
     CohereGguf,
     ParakeetGguf,
     Gguf,
+    TinyAsr,
+    TinyLid,
     OpenVino,
 }
 
@@ -995,6 +1022,10 @@ pub(crate) fn classify_model_override(name: &str) -> anyhow::Result<ModelKind> {
         })
     } else if model::is_openvino_model(name) {
         Ok(ModelKind::OpenVino)
+    } else if model::is_tinylid_model(name) {
+        Ok(ModelKind::TinyLid)
+    } else if model::is_tinyasr_model(name) {
+        Ok(ModelKind::TinyAsr)
     } else if let Some(pending) = model::find_pending_gguf_model(name) {
         anyhow::bail!(
             "GGUF model '{}' is pinned but pending publication{}; it is not downloadable or selectable yet.",
@@ -1009,7 +1040,7 @@ pub(crate) fn classify_model_override(name: &str) -> anyhow::Result<ModelKind> {
         anyhow::bail!(
             "Unknown model '{}'.\n  Whisper: {}\n  Parakeet: {}\n  SenseVoice: {}\n  \
              Moonshine: {}\n  Paraformer: {}\n  Dolphin: {}\n  Omnilingual: {}\n  \
-             Cohere: {}\n  OpenVINO: {}",
+             Cohere: {}\n  TinyASR: {}\n  OpenVINO: {}",
             name,
             model::valid_model_names().join(", "),
             model::parakeet_setup_model_names().join(", "),
@@ -1019,6 +1050,7 @@ pub(crate) fn classify_model_override(name: &str) -> anyhow::Result<ModelKind> {
             model::dolphin_setup_model_names().join(", "),
             model::omnilingual_setup_model_names().join(", "),
             model::cohere_setup_model_names().join(", "),
+            model::tinyasr_setup_model_names().join(", "),
             model::valid_openvino_model_names().join(", "),
         )
     }
@@ -1306,21 +1338,26 @@ pub async fn run_setup(
     // summary doesn't report success over it.
     let mut left_damaged = false;
 
-    // Which engine `--model` (or a configured non-Whisper catalog GGUF model
-    // when `--model` is omitted) named, rejecting unknown `--model` overrides.
-    let configured_gguf_model = if model_override.is_none()
+    // Which engine `--model` (or a configured non-Whisper catalog GGUF/TinyASR
+    // model when `--model` is omitted) named, rejecting unknown `--model` overrides.
+    let configured_catalog_model = if model_override.is_none()
         && matches!(
             config.engine,
             crate::config::TranscriptionEngine::Parakeet
                 | crate::config::TranscriptionEngine::Cohere
                 | crate::config::TranscriptionEngine::Gguf
+                | crate::config::TranscriptionEngine::TinyAsr
         ) {
         let configured = config.model_name();
-        model::find_gguf_model(configured).map(|_| configured)
+        if config.engine == crate::config::TranscriptionEngine::TinyAsr {
+            model::find_tinyasr_model(configured).map(|m| m.name)
+        } else {
+            model::find_gguf_model(configured).map(|_| configured)
+        }
     } else {
         None
     };
-    let effective_model = model_override.or(configured_gguf_model);
+    let effective_model = model_override.or(configured_catalog_model);
     let kind = match effective_model {
         Some(name) => Some(classify_model_override(name)?),
         None => None,
@@ -1328,6 +1365,8 @@ pub async fn run_setup(
     let is_parakeet = kind == Some(ModelKind::Parakeet);
     let is_sensevoice = kind == Some(ModelKind::SenseVoice);
     let is_openvino = kind == Some(ModelKind::OpenVino);
+    let is_tinyasr = kind == Some(ModelKind::TinyAsr);
+    let is_tinylid = kind == Some(ModelKind::TinyLid);
     let is_gguf = matches!(
         kind,
         Some(ModelKind::CohereGguf | ModelKind::ParakeetGguf | ModelKind::Gguf)
@@ -1433,6 +1472,89 @@ pub async fn run_setup(
                 print_success(&format!(
                     "Config updated: engine = \"{}\", model = \"{}\"",
                     model.engine, model.name
+                ));
+            }
+        }
+    } else if is_tinylid {
+        let lid_path = models_dir.join(model::TINYLID_MODEL.name);
+        let verification = model::verify_tinylid_model(&lid_path);
+        match &verification {
+            Ok(()) => {
+                if !quiet {
+                    print_success(&format!(
+                        "Model ready: {} ({:.1} MB)",
+                        model::TINYLID_MODEL.name,
+                        model::TINYLID_MODEL.size as f64 / 1e6
+                    ));
+                }
+            }
+            Err(_) if download => model::download_tinylid_model()?,
+            Err(e) if lid_path.exists() => {
+                left_damaged = true;
+                if !quiet {
+                    print_failure(&format!(
+                        "Model '{}' failed verification: {}",
+                        model::TINYLID_MODEL.name,
+                        e
+                    ));
+                    println!(
+                        "       Run: voxtype setup --download --model {}",
+                        model::TINYLID_MODEL.name
+                    );
+                }
+            }
+            Err(_) => {
+                if !quiet {
+                    print_info(&format!(
+                        "Model '{}' not downloaded yet",
+                        model::TINYLID_MODEL.name
+                    ));
+                    println!(
+                        "       Run: voxtype setup --download --model {}",
+                        model::TINYLID_MODEL.name
+                    );
+                }
+            }
+        }
+    } else if is_tinyasr {
+        let name = effective_model.unwrap();
+        let pack = model::find_tinyasr_model(name).unwrap();
+        let path = models_dir.join(pack.name);
+        let verification = model::verify_tinyasr_model(&path, pack);
+        match &verification {
+            Ok(()) => {
+                if !quiet {
+                    print_success(&format!(
+                        "Model ready: {} ({:.1} MB)",
+                        pack.name,
+                        pack.size as f64 / 1e6
+                    ));
+                }
+                if download && pack.is_multilingual() {
+                    model::ensure_tinylid_model_in(&models_dir)?;
+                }
+            }
+            Err(_) if download => model::download_tinyasr_model(pack.name)?,
+            Err(e) if path.exists() => {
+                left_damaged = true;
+                if !quiet {
+                    print_failure(&format!("Model '{}' failed verification: {}", pack.name, e));
+                    println!("       Run: voxtype setup --download --model {}", pack.name);
+                }
+            }
+            Err(_) => {
+                if !quiet {
+                    print_info(&format!("Model '{}' not downloaded yet", pack.name));
+                    println!("       Run: voxtype setup --download --model {}", pack.name);
+                }
+            }
+        }
+        if activate && (verification.is_ok() || download) {
+            model::set_engine_model_config("tinyasr", pack.name)?;
+            if !quiet {
+                print_success(&format!(
+                    "Config updated: engine = \"tinyasr\", model = \"{}\"",
+                    pack.name
                 ));
             }
         }
@@ -1891,6 +2013,7 @@ mod tests {
             xdotool: tool("xdotool", false),
             kwtype: tool("kwtype", false),
             kwin_type: tool("kwin-type", false),
+            wl_ime_type: tool("wl-ime-type", false),
             ydotool: tool("ydotool", false),
             ydotool_daemon: false,
             wl_copy: tool("wl-copy", true),
@@ -1935,6 +2058,43 @@ mod tests {
             configured_primary_method(&wayland_status(false), &cfg).as_deref(),
             Some("dotool")
         );
+    }
+
+    #[test]
+    fn wl_ime_type_is_detected_but_never_becomes_default_primary() {
+        let wayland = build_output_chain(
+            DisplayServer::Wayland,
+            true,
+            |tool| match tool {
+                "wl-ime-type" => Some("/usr/bin/wl-ime-type".to_string()),
+                "wl-copy" => Some("/usr/bin/wl-copy".to_string()),
+                _ => None,
+            },
+            false,
+        );
+        assert!(wayland.wl_ime_type.installed);
+        assert!(wayland.wl_ime_type.available);
+        // Never selected unless explicitly opted in via driver_order.
+        assert_eq!(wayland.primary_method.as_deref(), Some("clipboard"));
+
+        let opt_in = output(
+            OutputMode::Type,
+            Some(vec![OutputDriver::WlImeType, OutputDriver::Clipboard]),
+        );
+        assert_eq!(
+            configured_primary_method(&wayland, &opt_in).as_deref(),
+            Some("wl-ime-type")
+        );
+
+        let x11 = build_output_chain(
+            DisplayServer::X11,
+            false,
+            |tool| (tool == "wl-ime-type").then(|| "/usr/bin/wl-ime-type".to_string()),
+            false,
+        );
+        assert!(x11.wl_ime_type.installed);
+        assert!(!x11.wl_ime_type.available);
+        assert_eq!(x11.wl_ime_type.note.as_deref(), Some("Wayland only"));
     }
 
     #[cfg(target_os = "linux")]
@@ -2145,6 +2305,7 @@ mod tests {
                     "cohere" => ModelKind::Cohere,
                     "openvino" => ModelKind::OpenVino,
                     "gguf" => ModelKind::Gguf,
+                    "tinyasr" => ModelKind::TinyAsr,
                     other => panic!(
                         "'{}' advertises a download argument but run_setup has no branch for it",
                         other

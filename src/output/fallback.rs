@@ -160,6 +160,13 @@ fn method_line(skip: &SkippedMethod, env: &FixEnv) -> Option<String> {
                 "kwin-type" => "kwin-type: not installed. Fix: install it from \
                      https://git.zx2c4.com/kwin-type/"
                     .to_string(),
+                "wl-ime-type" if env.session != DisplaySession::Wayland => {
+                    "wl-ime-type: needs a Wayland session".to_string()
+                }
+                "wl-ime-type" => "wl-ime-type: not installed. Fix: install it from \
+                     https://gitlab.freedesktop.org/emersion/wl-ime-type \
+                     (Arch: wl-ime-type-git from the AUR)"
+                    .to_string(),
                 "ydotool" if env.ydotool_installed => {
                     "ydotool: ydotoold is not running. Fix: systemctl --user enable --now ydotool"
                         .to_string()
@@ -600,6 +607,21 @@ pub(super) async fn run_chain(
                 result = Err(e);
                 break;
             }
+            Err(OutputError::PasteGuarded(reason)) => {
+                tracing::info!(
+                    "{}: paste blocked ({}), transcript left on clipboard",
+                    output.name(),
+                    reason
+                );
+                report.delivered_by = Some("clipboard");
+                result = Ok(Delivered {
+                    driver: "clipboard".to_string(),
+                    fell_back: true,
+                    text: text.to_string(),
+                    delivery: Delivery::CopiedWindowChanged,
+                });
+                break;
+            }
             Err(e) => {
                 if let Some(copied) = Delivery::after_refusal(&e) {
                     tracing::info!("{}: {}, trying next", output.name(), e);
@@ -666,6 +688,19 @@ mod tests {
         let line = method_line(&unavailable("kwin-type"), &e).unwrap();
         assert!(line.starts_with("kwin-type: not installed."), "{line}");
         assert!(line.contains("git.zx2c4.com/kwin-type"), "{line}");
+    }
+
+    #[test]
+    fn wl_ime_type_line_names_the_session_or_the_install() {
+        let x11 = env(DisplaySession::X11, false);
+        assert_eq!(
+            method_line(&unavailable("wl-ime-type"), &x11).unwrap(),
+            "wl-ime-type: needs a Wayland session"
+        );
+        let wayland = env(DisplaySession::Wayland, false);
+        let line = method_line(&unavailable("wl-ime-type"), &wayland).unwrap();
+        assert!(line.starts_with("wl-ime-type: not installed."), "{line}");
+        assert!(line.contains("wl-ime-type"), "{line}");
     }
 
     #[test]

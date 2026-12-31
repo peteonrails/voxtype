@@ -1035,7 +1035,7 @@ enabled = true
 
     // 3. Negative: streaming with on_demand_loading = false
     let mut cfg_ok = healthy_parakeet_config();
-    cfg_ok.parakeet.as_mut().unwrap().streaming = true;
+    cfg_ok.parakeet.as_mut().unwrap().streaming = crate::config::ParakeetStreamingMode::Auto;
     cfg_ok.parakeet.as_mut().unwrap().on_demand_loading = false;
     assert!(analyze(
         &make_input(

@@ -110,6 +110,13 @@ fn run_get_all(config: &Config, json: bool) -> anyhow::Result<()> {
             println!("  {} -> {}", from, to);
         }
     }
+
+    if !config.whisper.language_weights.is_empty() {
+        println!("Language weights");
+        for (lang, weight) in &config.whisper.language_weights {
+            println!("  {} = {}", lang, weight);
+        }
+    }
     Ok(())
 }
 

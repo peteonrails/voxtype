@@ -41,8 +41,8 @@ use crate::osd::style::RUNTIME_DIR_ENV;
 /// invisible.
 pub const LOOP_FRAMES: u32 = 4 * FRAME_HZ;
 
-/// Environment variable the Quickshell state reader checks before falling back
-/// to the daemon's state file.
+/// Environment variable the Quickshell and native state readers check before
+/// falling back to the daemon's state file.
 pub const STATE_FILE_ENV: &str = "VOXTYPE_OSD_STATE_FILE";
 
 /// Set to `1` for a preview's Quickshell instance, which then loads only the
@@ -359,7 +359,7 @@ impl PreviewSession {
             ),
         )
         .map_err(prepare_err)?;
-        // The Quickshell frontend draws only while the state reads recording.
+        // The Quickshell and native frontends draw only while the state reads recording.
         std::fs::write(&state_path, "recording\n").map_err(prepare_err)?;
         // sockaddr_un.sun_path is 108 bytes on Linux (104 on macOS), NUL included.
         let len = socket_path.as_os_str().len();
@@ -422,11 +422,23 @@ impl FrontendLaunch {
 
         match frontend {
             // `resolve_frontend` never returns Auto; treat it like gtk4.
-            OsdFrontend::Gtk4 | OsdFrontend::Native | OsdFrontend::Auto => {
+            OsdFrontend::Gtk4 | OsdFrontend::Auto => {
                 args.push("--config".into());
                 args.push(session.config_path().as_os_str().to_owned());
                 args.push("--socket".into());
                 args.push(socket);
+            }
+            OsdFrontend::Native => {
+                args.push("--config".into());
+                args.push(session.config_path().as_os_str().to_owned());
+                args.push("--socket".into());
+                args.push(socket);
+                // Native watches the daemon's runtime files (state,
+                // recording.json, outcome.json, osd_suppressed) via inotify;
+                // point both at the preview session so it stays isolated from
+                // any running daemon and draws while the preview runs.
+                env_set.push((STATE_FILE_ENV.into(), session.state_path().into()));
+                env_set.push((RUNTIME_DIR_ENV.into(), session.dir().into()));
             }
             OsdFrontend::Quickshell => {
                 // Stay attached to this process group so it can be stopped.
@@ -1010,6 +1022,36 @@ mod tests {
                     "--socket".to_string(),
                     session.socket_path().to_string_lossy().into_owned(),
                 ]
+            );
+        }
+    }
+
+    #[test]
+    fn native_gets_private_state_and_runtime_dir_locations() {
+        let parent = tempfile::tempdir().unwrap();
+        let (session, _l) = PreviewSession::prepare_in(parent.path(), &base_osd()).unwrap();
+        let launch = launch_for(OsdFrontend::Native, &session);
+
+        let env = env_of(&launch);
+        let set = |key: &str| {
+            env.iter()
+                .find(|(k, _)| k == key)
+                .and_then(|(_, v)| v.clone())
+        };
+        assert_eq!(
+            set(STATE_FILE_ENV).as_deref(),
+            Some(session.state_path().to_str().unwrap())
+        );
+        assert_eq!(
+            set(RUNTIME_DIR_ENV).as_deref(),
+            Some(session.dir().to_str().unwrap())
+        );
+        // Gtk4 does not read those env vars and still scrubs them.
+        let gtk_env = env_of(&launch_for(OsdFrontend::Gtk4, &session));
+        for key in [STATE_FILE_ENV, RUNTIME_DIR_ENV] {
+            assert!(
+                gtk_env.iter().any(|(k, v)| k == key && v.is_none()),
+                "Gtk4 does not scrub {key}"
             );
         }
     }

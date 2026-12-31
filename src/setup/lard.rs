@@ -98,7 +98,7 @@ fn service_name(config: &Config) -> Option<&'static str> {
             Some("remote Whisper")
         }
         Whisper | Parakeet | Moonshine | SenseVoice | Paraformer | Dolphin | Omnilingual
-        | Cohere | Gguf | OpenVino => None,
+        | Cohere | Gguf | TinyAsr | OpenVino => None,
     }
 }
 

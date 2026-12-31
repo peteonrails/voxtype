@@ -389,12 +389,15 @@ years"). Voxtype's `text.punctuation_casing` stage does not run on it, and
 `text.format_numbers` leaves the digits it already wrote alone. Before 1.4.0
 this model returned lowercase text without punctuation.
 
-`streaming = true` is rejected at config mutation, setup, validation, and
-runtime boundaries. A model with “streaming” in its upstream name can still be
-selected for honest batch/offline inference; Voxtype does not claim native
-streaming for it. `gguf_backend` accepts `auto`, `cpu`, `cpu_accel`, `vulkan`,
-`metal`, `cuda`, or `rocm`. An explicitly requested unavailable backend is an
-error and never rewrites the config.
+`streaming = true` enables true stateful live streaming for `moonshine_streaming`
+checkpoints (such as `moonshine-streaming-small-Q8_0.gguf`, which supports both
+live streaming and offline inference). For offline-only GGUF architectures
+(SenseVoice, Paraformer, Qwen3-ASR, Voxtral, GigaAM, standard offline Moonshine
+Tiny/Base, and Nemotron under `[gguf]`), `streaming = true` is rejected at
+config mutation, setup, validation, and runtime boundaries rather than silently
+downgrading to batch inference. `gguf_backend` accepts `auto`, `cpu`,
+`cpu_accel`, `vulkan`, `metal`, `cuda`, or `rocm`. An explicitly requested
+unavailable backend is an error and never rewrites the config.
 
 Every setting is also available as `VOXTYPE_GGUF_MODEL`,
 `VOXTYPE_GGUF_ARCHITECTURE`, `VOXTYPE_GGUF_LANGUAGE`,
@@ -406,6 +409,54 @@ respectively. The general `--language` and `VOXTYPE_LANGUAGE` also set
 `gguf.language` when GGUF is the active engine; the GGUF-specific flag and
 variable win over them. Disable on-demand loading through `gguf.on_demand_loading = false`
 or `VOXTYPE_GGUF_ON_DEMAND_LOADING=false`.
+
+---
+
+## [tinyasr]
+
+The `tinyasr` engine runs Telegram's compact INT4 Zipformer language packs
+(~35–48 MiB per pack, 75+ languages, Apache-2.0) in-process in pure Rust via
+`voxasr::tinyasr`. It supports both full-context offline recognition and
+native live streaming on CPU with minimal memory overhead.
+
+```toml
+engine = "tinyasr"
+
+[tinyasr]
+model = "en-ru-uk.tzf"        # Pack filename, bare stem ("en-ru-uk"), or path to a .tzf file
+language = "auto"             # "auto", a single code ("en", "sr-Latn"), or a list (["en", "ru"])
+initial_prompt = ""           # Optional context biasing terms (names, jargon)
+beam_size = 4                 # Beam width (>= 1; 1 = greedy)
+streaming = false             # Enable native live streaming via TinyAsrModel::start_stream
+# threads = 4                 # CPU threads (falls back to [inference] threads, then auto)
+on_demand_loading = false     # Load per recording (true) or keep resident (false)
+```
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `model` | String | `"en-ru-uk.tzf"` | Language pack filename (`en-ru-uk.tzf`), bare stem (`en-ru-uk`), or path to a `.tzf` file. List all 37 packs with `voxtype info models --engine tinyasr`. |
+| `language` | String or Array | `"auto"` | `"auto"` detects among the pack's languages using `tinylid.bin`; a single code (`"en"`, `"sr-Latn"`, `"zh-CN"`) forces that language (case-insensitive `-`/`_` normalization); a list (`["en", "ru"]` or `"en,ru"`) restricts detection to those candidates. Single-language packs skip `tinylid.bin`. |
+| `initial_prompt` | String | unset | Context biasing text merged with active profile/global vocabulary to bias beam search toward rare words and proper nouns. |
+| `beam_size` | Integer | `4` | Beam width for decoding (`>= 1`; `1` selects greedy decoding). |
+| `streaming` | Bool | `false` | Enable native live streaming (`TinyAsrModel::start_stream`) with incremental partial updates and full-context finalization. |
+| `threads` | Integer | unset | CPU worker threads. Falls back to `[inference] threads`, then automatic (up to 4 cores). |
+| `on_demand_loading` | Bool | `false` | Load the `.tzf` pack on demand for each recording instead of keeping it resident. |
+
+Downloading any multi-language pack with `voxtype setup --download --model <pack>`
+or `voxtype setup model` automatically downloads the companion `tinylid.bin`
+(~4.4 MiB, SHA-256 verified) into the models directory so `language = "auto"`
+and candidate lists work out of the box. If `tinylid.bin` is absent for a
+multi-language pack under `"auto"`, Voxtype logs a warning and falls back to
+the pack's primary language. When `ggml-silero-vad.bin` is present in the
+models directory, TinyASR shares it via `voxasr::silero_vad` and otherwise
+degrades cleanly to its built-in RMS VAD.
+
+Every setting is also configurable via environment variables:
+`VOXTYPE_TINYASR_MODEL`, `VOXTYPE_TINYASR_LANGUAGE`,
+`VOXTYPE_TINYASR_INITIAL_PROMPT`, `VOXTYPE_TINYASR_BEAM_SIZE`,
+`VOXTYPE_TINYASR_STREAMING`, `VOXTYPE_TINYASR_THREADS`, and
+`VOXTYPE_TINYASR_ON_DEMAND_LOADING`. General `--engine tinyasr`, `--model`,
+and `--language` / `VOXTYPE_LANGUAGE` also apply.
 
 ---
 
@@ -422,6 +473,7 @@ device = "auto"          # "auto", "cpu", "gpu", "vulkan" or "vulkan:N"
 threads = 8
 gpu_release = "idle"     # "never", "idle" or "after_each"
 gpu_idle_secs = 300
+unload_after_idle_secs = 900  # Unload resident local model after 15 min idle (0 = never)
 ```
 
 | Key | Type | Default | Meaning |
@@ -430,13 +482,14 @@ gpu_idle_secs = 300
 | `threads` | Integer | unset | CPU threads for inference. Unset leaves the choice to each engine. |
 | `gpu_release` | String | unset | When to free GPU memory: `never` keeps the model loaded for the fastest next transcription, `idle` frees it after `gpu_idle_secs` without one, `after_each` frees it after every transcription (what `gpu_isolation = true` does today). Unset lets voxtype decide. |
 | `gpu_idle_secs` | Integer | `300` | Idle time before `gpu_release = "idle"` frees GPU memory. |
+| `unload_after_idle_secs` | Integer | `0` | Unload resident local models (including streaming models) after this many seconds of daemon inactivity and return freed heap memory to the OS (`0` disables automatic unloading). Unlike `on_demand_loading = true`, the model stays warm across back-to-back dictations and streaming mode remains available; the next recording lazily reloads it. Never unloads while dictating or during a meeting. Also accepted as a top-level key (`unload_after_idle_secs = 900`), with `[inference] unload_after_idle_secs`, `VOXTYPE_UNLOAD_AFTER_IDLE_SECS`, and `--unload-after-idle-secs` taking precedence. |
 
 Unknown keys in the section are ignored, and an unknown `gpu_release`
 value is logged as a warning and treated as unset, so the daemon always
 starts. A `device` the native engine does not have is logged as a warning
-too, and the engine picks the best device it finds. `voxtype config get`,
-`voxtype config set` and the settings panels do not offer these keys yet;
-edit the file by hand.
+too, and the engine picks the best device it finds. `inference.unload_after_idle_secs`
+is settable via `voxtype config set`; the remaining `[inference]` keys are
+edited in `config.toml` by hand.
 
 ---
 
@@ -446,11 +499,18 @@ Controls which key triggers push-to-talk recording.
 
 ### key
 
-**Type:** String
+**Type:** String or non-empty Array of strings
 **Default:** `"SCROLLLOCK"`
 **Required:** No
 
-The main key to hold for recording. Must be a valid Linux evdev key name.
+The main key to hold for recording. Must be a valid Linux evdev key name (or macOS key name on macOS).
+
+To bind multiple keys to the same push-to-talk or toggle action, either set [`additional_keys`](#additional_keys) or pass a non-empty array directly to `key` (the first entry becomes the primary key and the remaining entries are appended to `additional_keys`):
+
+```toml
+[hotkey]
+key = ["INSERT", "RIGHTALT"]
+```
 
 **Common values:**
 - `SCROLLLOCK` - Scroll Lock key (recommended)
@@ -513,6 +573,47 @@ sudo evtest
 # Using wev on Wayland (shows XKB keycodes):
 wev
 # Press the key, note the keycode number — use with WEV_ prefix
+```
+
+### additional_keys
+
+**Type:** Array of strings
+**Default:** `[]`
+**Required:** No
+
+Extra keys that trigger the same push-to-talk or toggle action as [`key`](#key). Useful when switching between keyboards (for example, a split keyboard with `INSERT` and a laptop's built-in keyboard with `RIGHTALT`) or combining a keyboard key with a mouse side button.
+
+**Behavior:**
+- Any configured key (`key` or any entry in `additional_keys`) starts recording.
+- In `push_to_talk` mode, Voxtype tracks which specific key started the recording and stops when **that key** is released. Pressing or releasing another listed hotkey while already recording is ignored.
+- In `toggle` mode, pressing any listed hotkey starts or stops recording.
+- `modifiers`, `model_modifier`, `profile_modifiers`, `language_modifiers`, `cancel_key`, `double_tap_latch`, `min_hold_ms`, and `cancel_on_other_key` apply uniformly to every configured hotkey.
+- Duplicate key names (case-insensitive) are deduplicated, keeping `key` first.
+
+**Examples:**
+```toml
+[hotkey]
+key = "INSERT"
+additional_keys = ["RIGHTALT", "F13"]
+```
+
+Or using the array shorthand on `key` (equivalent):
+```toml
+[hotkey]
+key = ["INSERT", "RIGHTALT", "F13"]
+```
+
+**CLI and environment overrides:**
+```bash
+# Override via CLI (repeatable or comma-separated); --hotkey still overrides only `key`
+voxtype --hotkey INSERT --additional-hotkey RIGHTALT --additional-hotkey F13
+voxtype --additional-hotkey RIGHTALT,F13
+
+# Override via environment variable (comma-separated)
+VOXTYPE_HOTKEY_ADDITIONAL_KEYS=RIGHTALT,F13 voxtype
+
+# Persist in config.toml
+voxtype config set hotkey.additional_keys "RIGHTALT,F13"
 ```
 
 ### modifiers
@@ -1047,6 +1148,44 @@ Also available as `--no-wait-for-device` (and `--wait-for-device` to override a 
 wait_for_device = false  # Signal recording start immediately
 ```
 
+### warm_mic_secs
+
+**Type:** Integer (`0`–`120`)
+**Default:** `0` (disabled)
+**Required:** No
+
+Keep the microphone capture stream open for up to this many seconds after a dictation stops (or cancels cleanly). Starting another dictation within that window reuses the already-open stream with zero PipeWire wake-up gap and prepends the rolling `pre_roll_ms` buffer below.
+
+When the timer expires, when a meeting starts, when the audio device changes, or when the daemon shuts down, the warm stream is closed cleanly. Cold starts (`warm_mic_secs = 0` or after the window has expired) behave identically to before and never include pre-roll.
+
+> **Privacy note:** While the stream stays open during `warm_mic_secs`, your desktop's microphone privacy indicator (panel icon, PipeWire active source) remains active even though Voxtype is idle and not recording to disk or showing the OSD. Audio received while warm is kept only in a tiny rolling in-memory ring buffer (`pre_roll_ms`) and overwritten continuously.
+
+Also available as `--warm-mic-secs <SECS>` or `VOXTYPE_AUDIO_WARM_MIC_SECS=<SECS>`.
+
+**Example:**
+```toml
+[audio]
+warm_mic_secs = 30
+pre_roll_ms = 250
+```
+
+### pre_roll_ms
+
+**Type:** Integer (`0`–`2000`)
+**Default:** `250`
+**Required:** No
+
+Milliseconds of 16 kHz mono audio kept in an in-memory ring buffer while the microphone stream is warm (`warm_mic_secs > 0`) and prepended when the next dictation starts on that warm stream.
+
+This catches the first syllable when you begin speaking a fraction of a second before the hotkey registers. Set to `0` to keep the stream warm without prepending pre-roll audio.
+
+Pre-roll audio is strictly excluded from:
+- cold starts (`warm_mic_secs = 0` or after the warm window expires),
+- the too-short recording guard (an accidental short tap is still discarded),
+- saved failed recordings (`keep_failed_recordings`) and cancel-recovery duration checks.
+
+Also available as `--pre-roll-ms <MS>` or `VOXTYPE_AUDIO_PRE_ROLL_MS=<MS>`.
+
 ---
 
 ## [audio.dead_input]
@@ -1266,7 +1405,7 @@ language = ["en", "fr", "de", "es"]
 - Whisper misdetects language for short sentences
 - You want faster detection than full auto-detect
 
-**Note:** Remote backends (OpenAI API) don't support language arrays. When using remote backend with an array, the first language is used.
+**Note:** For remote backends, OpenAI's `gpt-transcribe` family sends every configured language as repeated `languages[]` hints. Other OpenAI-compatible remote endpoints (`whisper-1`, `gpt-4o-transcribe`, Groq, Together, Mistral, whisper.cpp server) only accept a single `language` field and use the first language in the array.
 
 #### Overriding the language for any engine
 
@@ -1291,6 +1430,52 @@ VOXTYPE_ENGINE=cohere VOXTYPE_LANGUAGE=de voxtype config get cohere.language   #
 Earlier releases set only `whisper.language` (and `gguf.language` for GGUF), so with another engine these did nothing.
 
 For one recording only, pass the language to `record start` or `record toggle` instead: `voxtype record start --language en`. The next recording uses the configured language again. See the user manual's [Language override](USER_MANUAL.md#voxtype-record) for how the daemon serves it.
+
+### language_weights
+
+**Type:** Map of language code to non-negative float
+**Default:** `{}` (every language defaults to `1.0`)
+**Required:** No
+
+Per-language score multipliers applied during Whisper's constrained language detection (when [`language`](#language) is configured as an array, e.g. `language = ["en", "pl"]`).
+
+Multilingual speakers often find that Whisper favors one language over another on short or accented phrases. Setting a weight below `1.0` makes a language harder to pick; setting a weight above `1.0` makes it easier. Any allowed language omitted from `language_weights` defaults to `1.0`, so an empty table behaves identically to unweighted detection.
+
+- **Close-relative pooling:** Voxtype pools probability mass from unallowed closely related languages first (e.g. Swedish/Danish into Norwegian), then multiplies each allowed language's pooled score by its configured weight.
+- **Weight `0.0`:** A language with weight `0.0` never wins unless every allowed language scores `0.0`.
+- **Validation:** Keys are trimmed and normalized to lowercase. Negative or non-finite (`NaN`, `inf`) weights are rejected.
+
+**Examples:**
+```toml
+[whisper]
+language = ["en", "pl"]
+language_weights = { en = 1.0, pl = 0.5 }
+```
+
+Or as a sub-table:
+```toml
+[whisper]
+language = ["en", "pl"]
+
+[whisper.language_weights]
+en = 1.0
+pl = 0.5
+```
+
+**CLI override:**
+```bash
+voxtype --language-weights en=1.0,pl=0.5 daemon
+# Or repeat the flag:
+voxtype --language-weights en=1.0 --language-weights pl=0.5 daemon
+```
+
+**Environment variable:** `VOXTYPE_LANGUAGE_WEIGHTS` (comma-separated `LANG=WEIGHT` pairs, e.g. `VOXTYPE_LANGUAGE_WEIGHTS="en=1.0,pl=0.5"`)
+
+**Config CLI:**
+```bash
+voxtype config set whisper.language_weights.pl 0.5
+voxtype config unset whisper.language_weights.pl
+```
 
 ### translate
 
@@ -1514,6 +1699,8 @@ voxtype --whisper-context-optimization daemon
 
 ### eager_processing
 
+> **Deprecated:** Prefer the shared [`[eager]`](#eager) section (`[eager] enabled = true`), which works with every batch engine (Whisper, Cohere, Parakeet, GGUF, and others). `[whisper] eager_processing` remains accepted as a backwards-compatible fallback when `[eager]` is not present.
+
 **Type:** Boolean
 **Default:** `false`
 **Required:** No
@@ -1524,29 +1711,11 @@ Enable eager input processing. When enabled, audio is split into chunks and tran
 - `false` (default) - Traditional mode: record all audio, then transcribe
 - `true` - Eager mode: transcribe chunks while recording continues
 
-**How it works:**
-
-1. While recording, audio is split into fixed-size chunks (default 5 seconds)
-2. Each chunk is sent for transcription as soon as it's ready
-3. Recording continues while earlier chunks are being transcribed
-4. When recording stops, all chunk results are combined
-
-**When to use eager processing:**
-- You have a slower CPU where transcription takes several seconds
-- You regularly dictate longer passages (10+ seconds)
-- You want to minimize the delay between speaking and text output
-
-**When to keep default (`false`):**
-- You have a fast CPU or GPU acceleration
-- Your recordings are typically short (under 5 seconds)
-- You want maximum transcription accuracy (single-pass is more consistent)
-
 **Example:**
 ```toml
-[whisper]
-model = "base.en"
-eager_processing = true
-eager_chunk_secs = 5.0    # 5 second chunks
+[eager]
+enabled = true
+chunk_secs = 5.0    # 5 second chunks
 ```
 
 **CLI override:**
@@ -1558,6 +1727,8 @@ Voice activity detection applies to eager recordings the same way it applies to 
 
 ### eager_chunk_secs
 
+> **Deprecated:** Prefer [`[eager] chunk_secs`](#eager). Kept as a fallback when `[eager]` is absent.
+
 **Type:** Float
 **Default:** `5.0`
 **Required:** No
@@ -1566,9 +1737,9 @@ Nominal duration of each audio chunk in seconds when eager processing is enabled
 
 **Example:**
 ```toml
-[whisper]
-eager_processing = true
-eager_chunk_secs = 3.0  # Shorter chunks for faster feedback
+[eager]
+enabled = true
+chunk_secs = 3.0  # Shorter chunks for faster feedback
 ```
 
 **CLI override:**
@@ -1757,6 +1928,42 @@ cold_model_timeout_secs = 60  # Evict unused models after 1 minute
 - The primary model is never evicted
 - Helps free memory when switching models infrequently
 
+### Per-Model Overrides (`[whisper.overrides."<model>"]`)
+
+**Type:** Table of override tables
+**Default:** None (empty)
+**Required:** No
+
+Override `language`, `initial_prompt`, and/or `translate` for a specific Whisper model while keeping shared defaults in `[whisper]`. Useful when your primary model and `secondary_model` (or models in `available_models` / `voxtype --model ... transcribe`) target different languages or fine-tuned checkpoints.
+
+**Supported fields in each override table:**
+- `language` — single language code (`"zh"`), `"auto"`, or constrained array (`["en", "zh"]`)
+- `initial_prompt` — model-specific prompt string (set to `""` to suppress an inherited `[whisper] initial_prompt`)
+- `translate` — `true` or `false`
+
+Unset fields inherit from `[whisper]`.
+
+**Key resolution order:**
+1. Exact model string (alias such as `"large-v3-turbo"` or exact configured path)
+2. Filename / basename (e.g. `"ggml-breeze-asr-25-q8_0.bin"` when `secondary_model` is an absolute path)
+3. Canonical Whisper filename (e.g. `"ggml-large-v3-turbo.bin"` when `model = "large-v3-turbo"`)
+
+**Example:**
+```toml
+[whisper]
+model = "large-v3-turbo"
+language = "en"
+secondary_model = "/home/me/.local/share/voxtype/models/ggml-breeze-asr-25-q8_0.bin"
+
+[whisper.overrides."ggml-breeze-asr-25-q8_0.bin"]
+language = "zh"
+initial_prompt = "以下是繁體中文的句子。"
+translate = false
+```
+
+**Precedence:**
+- Explicit CLI flags (`--language`, `--initial-prompt`, `--translate`), environment overrides (`VOXTYPE_LANGUAGE`, `VOXTYPE_TRANSLATE`), hotkey `language_modifiers`, and runtime `voxtype record start --language` still take precedence over `[whisper.overrides]`.
+
 ---
 
 ## Remote Backend Settings
@@ -1788,7 +1995,7 @@ A preset fills in:
 
 A preset also sends each request the way that provider documents it:
 
-- **OpenAI** `gpt-transcribe` takes a `languages[]` list instead of `language`, so a language list in `[whisper] language` is sent whole. It returns no segment timestamps. OpenAI shuts down `whisper-1`, `gpt-4o-transcribe` and its translation endpoint on 2027-02-26, so the preset offers no translation.
+- **OpenAI** `gpt-transcribe` takes a `languages[]` list instead of `language`, so a language list in `[whisper] language` is sent whole, and sends `[whisper] remote_keywords` as repeated `keywords[]` hints. It returns no segment timestamps. OpenAI shuts down `whisper-1`, `gpt-4o-transcribe` and its translation endpoint on 2027-02-26, so the preset offers no translation.
 - **Together** treats a request without `language` as English, so `language = "auto"` is sent as `language=auto`.
 - **Mistral** rejects `language=auto` and doesn't document `prompt` or `response_format`, so voxtype leaves those fields out. Your `initial_prompt` is not sent to Mistral.
 
@@ -1932,6 +2139,36 @@ voxtype --remote-model whisper-large-v3-turbo daemon
 ```
 
 **Environment variable:** `VOXTYPE_REMOTE_MODEL`
+
+### remote_keywords
+
+**Type:** Array of strings
+**Default:** `[]`
+**Required:** No
+
+Keyword hints sent as repeated `keywords[]` multipart form fields when transcribing with OpenAI's `gpt-transcribe` model family (`gpt-transcribe*`, `gpt-live-transcribe*`). Useful for domain terminology, names, and product terms without rewriting your `initial_prompt`.
+
+Ignored for non-`gpt-transcribe` models (`whisper-1`, `gpt-4o-transcribe`) and third-party OpenAI-compatible endpoints (Groq, Together, Mistral, whisper.cpp server), whose request format is left unchanged.
+
+When `language` is configured as one or more language codes (for example `language = ["en", "fr"]`), `gpt-transcribe` models also send each code as a repeated `languages[]` field instead of `language`.
+
+**Example:**
+```toml
+[whisper]
+mode = "remote"
+remote_provider = "openai"
+language = ["en", "fr"]
+remote_keywords = ["Voxtype", "PipeWire", "Hyprland"]
+```
+
+**CLI override:**
+```bash
+voxtype --remote-keywords "Voxtype,PipeWire,Hyprland" daemon
+# Or repeat the flag:
+voxtype --remote-keywords Voxtype --remote-keywords PipeWire daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_KEYWORDS` (comma-separated, whitespace trimmed, empty entries ignored)
 
 ### remote_api_key
 
@@ -2144,9 +2381,9 @@ sudo cp build/bin/whisper-cli /usr/local/bin/
 
 ## [streaming]
 
-Tuning for the sliding-window streaming engine (`transcribe::sliding_window`): a rolling audio buffer is re-transcribed on an interval and stable-prefix deltas are emitted as you speak. These values apply only to `[whisper] streaming` and `[openvino] streaming`.
+Tuning for the sliding-window streaming engine (`transcribe::sliding_window`): a rolling audio buffer is re-transcribed on an interval and stable-prefix deltas are emitted as you speak. These values apply to `[whisper] streaming`, `[openvino] streaming`, `[cohere] streaming`, and Parakeet sliding-window streaming (`[parakeet] streaming = "window"`, or `[parakeet] streaming = true` on batch-trained Parakeet TDT / Ultra checkpoints).
 
-This section is entirely optional. Omitting it falls back to each engine's own deprecated `streaming_*` tuning fields.
+This section is entirely optional. Omitting it falls back to each engine's own deprecated `streaming_*` tuning fields (for Whisper and OpenVINO) or built-in defaults (for Cohere and Parakeet). Whisper silence-hallucination filtering is applied only for Whisper / OpenVINO Whisper; Cohere and Parakeet keep short replies like `"okay"`, `"thanks"`, and `"you"`.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
@@ -2199,6 +2436,27 @@ Controls recovery for every streaming backend, including Parakeet and Soniox. Wh
 enabled = true
 stop_timeout_secs = 30
 ```
+
+## [eager]
+
+Shared eager chunked transcription settings for any batch engine (Whisper, Cohere, Parakeet, GGUF, and others). When enabled, audio is cut at quiet boundaries near `chunk_secs` while you are still speaking and each chunk is transcribed in parallel with continued recording.
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `enabled` | Boolean | `false` | Transcribe chunks while recording continues instead of waiting for stop |
+| `chunk_secs` | Float | `5.0` | Nominal chunk duration in seconds (`1.0`–`60.0`); cuts land on the nearest quiet boundary |
+
+`VOXTYPE_EAGER_ENABLED` (legacy alias `VOXTYPE_EAGER_PROCESSING`) and `VOXTYPE_EAGER_CHUNK_SECS` set these values for one process. The matching CLI flags are `--eager-processing` and `--eager-chunk-secs 5.0`.
+
+```toml
+[eager]
+enabled = true
+chunk_secs = 5.0
+```
+
+### Compatibility with `[whisper] eager_processing`
+
+If `[eager]` is present in `config.toml`, it wins outright over `[whisper] eager_processing` and `[whisper] eager_chunk_secs`. If `[eager]` is absent, those legacy `[whisper]` fields remain honored as a fallback (with a one-time deprecation warning when customized).
 
 
 ---
@@ -2282,12 +2540,12 @@ on_demand_loading = true  # Free memory when not transcribing
 ### max_window_secs
 
 **Type:** Float
-**Default:** `240`
+**Default:** `60`
 **Required:** No
 
-Longest stretch of audio sent to the model in one pass. Longer recordings are split into overlapping windows and the transcripts are stitched back together. With `streaming = true` this applies to the streaming model's batch mode too, which [streaming recovery](#streaming_recovery) and [`streaming_final_pass`](#streaming_final_pass) use.
+Longest stretch of audio sent to the model in one pass. Longer recordings are split into overlapping quiet-boundary windows and both the transcript and word timestamps are stitched back together. With `streaming = true` this applies to the streaming model's batch mode too, which [streaming recovery](#streaming_recovery) and [`streaming_final_pass`](#streaming_final_pass) use.
 
-The TDT ONNX exports carry a fixed-size attention bias, and exceeding it does not degrade gracefully: ONNX Runtime aborts the run with `Attempting to broadcast an axis by a dimension other than 1` and the whole transcription is lost. An 11-minute file produced 8691 encoder frames against a bias sized for 3691, which is roughly 295 seconds at the 80ms frame rate these models use. The default of 240 stays under that with margin while leaving ordinary dictation in one piece.
+Keeping windows at 60 seconds keeps per-window mel normalization and TDT decoder state stable across long silences and volume changes (avoiding dropped utterances on multi-minute files), caps peak encoder activation memory, and still leaves ordinary dictation in one piece.
 
 Set to `0` to send the whole buffer in one pass.
 
@@ -2303,15 +2561,18 @@ Audio shared between consecutive windows. The stitcher uses the shared region to
 
 ### streaming
 
-**Type:** Boolean
+**Type:** Boolean or String (`false`, `true`, `"native"`, `"window"`)
 **Default:** `false`
 **Required:** No
 
-When `true`, voxtype types text incrementally while you are still speaking
-instead of waiting for hotkey release. Uses the parakeet-rs cache-aware
-streaming pipeline and a TDT v3 family model with `tokenizer.model` — a
-different mechanism from the shared `[streaming]` section used by
-`[whisper] streaming` and `[openvino] streaming`, and not configured by it.
+Controls live streaming transcription for Parakeet:
+
+- `false` (default) — batch transcription after recording stops.
+- `true` — automatically picks the right streaming pipeline for the checkpoint: native cache-aware transducer streaming for streaming-trained checkpoints (such as Nemotron RNN-T), and the shared `[streaming]` sliding-window engine for batch-trained Parakeet TDT / Parakeet Ultra checkpoints.
+- `"window"` — always runs Parakeet through the shared `[streaming]` sliding-window engine (tuned by `[streaming]`, without Whisper hallucination filtering).
+- `"native"` — explicitly requests native cache-aware transducer streaming (`streaming_chunk_secs`, `streaming_left_context_secs`, `streaming_right_context_secs`).
+
+Also configurable via `VOXTYPE_PARAKEET_STREAMING` and `--parakeet-streaming`.
 
 Streaming needs `on_demand_loading = false` for the active engine; with
 on-demand loading every dictation is transcribed after it ends, and the
@@ -2510,6 +2771,28 @@ Same behavior as `[whisper].on_demand_loading`. When `true`, loads the model onl
 on_demand_loading = true
 ```
 
+### streaming
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+
+Enables live streaming transcription for Cohere via the shared `[streaming]` sliding-window engine (without Whisper's silence-hallucination filter, so genuine short replies such as `"okay"` or `"thanks"` are kept). Requires `on_demand_loading = false`.
+
+Also configurable via `VOXTYPE_COHERE_STREAMING`, `--cohere-streaming`, and `voxtype config set cohere.streaming true`.
+
+**Example:**
+```toml
+engine = "cohere"
+
+[cohere]
+model = "cohere-transcribe-03-2026-Q4_K_M.gguf"
+streaming = true
+
+[streaming]
+interval_secs = 0.8
+```
+
 ### Configuration Summary
 
 | Option | CLI Flag | Environment Variable | Default | Description |
@@ -2522,6 +2805,7 @@ on_demand_loading = true
 | `max_chunk_secs` | - | - | `35` | Maximum seconds per Cohere inference |
 | `boundary_search_secs` | - | - | `2.5` | Quiet-boundary search radius in seconds |
 | `on_demand_loading` | - | - | `false` | Load model only when recording starts |
+| `streaming` | `--cohere-streaming` | `VOXTYPE_COHERE_STREAMING` | `false` | Live sliding-window streaming via `[streaming]` |
 
 ### Complete Example
 
@@ -3668,12 +3952,13 @@ Custom order of output drivers to try when `mode = "type"`. Each driver is tried
 - `clipboard` - Wayland clipboard via wl-copy
 - `xclip` - X11 clipboard via xclip
 - `fcitx5` - Commits text into the focused text field through the fcitx5 input method, using the separate [fcitx5-dictation](https://github.com/charlielockyer-rice/fcitx5-dictation) add-on, which serves D-Bus `org.fcitx.Fcitx5.Dictation1` at `/dictation`. No key presses and no clipboard, so modifier keys and keyboard layouts don't matter. Not in the default order; add it yourself. It needs Hyprland, Sway or niri to confirm which window has focus; on other compositors it fails like any unavailable driver and the next driver takes the text. When no text field has focus, or it's a password field, it types nothing and the next driver (normally `clipboard`) takes the text. The session then ends with a `copied_no_text_field` or `copied_password_field` outcome, which the Quickshell OSD shows as "Copied to clipboard". A "Copied to clipboard" notification is sent instead only when the OSD can't show it. Ignores `auto_submit` (it can't press Enter). With `fcitx5` in the order, streaming engines run in batch mode. See [Typing Through fcitx5](USER_MANUAL.md#typing-through-fcitx5-no-key-presses).
+- `wl-ime-type` - Commits text directly into the focused `text-input-v3` field on Wayland via [wl-ime-type](https://gitlab.freedesktop.org/emersion/wl-ime-type) (`zwp_input_method_v2`), without a running IME daemon, synthesized key presses, or touching the clipboard. Opt-in only; never in the default order (for example `driver_order = ["wl-ime-type", "clipboard"]`). Long text is split on UTF-8 boundaries to stay under Wayland's 4096-byte message limit. Because `wl-ime-type` waits indefinitely when no `text-input-v3` field has focus (such as XWayland windows), each call is bounded by [`wl_ime_type_timeout_ms`](#wl_ime_type_timeout_ms); a timeout on the first chunk maps to `NoTextField` so the fallback chain advances and reports `copied_no_text_field` when `clipboard` catches it. Because `input-method-v2` cannot synthesize keys, `wl-ime-type` steps aside when `auto_submit = true` or when the text contains line breaks (`\n`/`\r`), and streaming engines fall back to batch mode when `wl-ime-type` is in `driver_order`.
 - `hyprland` - Hyprland's own shortcut dispatcher, through `hyprctl`. **Paste mode only, opt-in.** See [Hyprland-native paste](#hyprland-native-paste) below.
 
 **Default behavior (no driver_order set):**
 The default chain is: wtype → eitype → dotool → ydotool → clipboard → xclip
 
-New drivers such as `xdotool`, `kwin-type`, and `kwtype` are opt-in and are never added to the default chain, so upgrading never changes which driver types your text.
+New drivers such as `xdotool`, `kwin-type`, `kwtype`, `fcitx5`, and `wl-ime-type` are opt-in and are never added to the default chain, so upgrading never changes which driver types your text.
 
 **Examples:**
 
@@ -3701,7 +3986,28 @@ driver_order = ["kwin-type", "eitype", "clipboard"]
 
 # KDE Plasma Wayland: kwtype, then dotool, then the clipboard
 driver_order = ["kwtype", "dotool", "clipboard"]
+
+# Wayland without an IME daemon: wl-ime-type (input-method-v2), then clipboard
+driver_order = ["wl-ime-type", "clipboard"]
 ```
+
+### wl_ime_type_timeout_ms
+
+**Type:** Integer (milliseconds)
+**Default:** `2000`
+**Required:** No
+**Applies to:** `wl-ime-type` output driver
+
+Maximum time to wait for each `wl-ime-type` call to commit text before giving up. When no `text-input-v3` field has focus (such as an unfocused desktop or an XWayland window), `wl-ime-type` waits indefinitely for compositor activation; timing out on the first chunk returns `NoTextField` so the fallback chain advances to the next driver (typically `clipboard`).
+
+**Example:**
+```toml
+[output]
+driver_order = ["wl-ime-type", "clipboard"]
+wl_ime_type_timeout_ms = 1000
+```
+
+Also available as `--wl-ime-type-timeout-ms 1000`, `VOXTYPE_WL_IME_TYPE_TIMEOUT_MS=1000`, or `voxtype config set output.wl_ime_type_timeout_ms 1000`.
 
 **CLI override:**
 ```bash
@@ -3734,6 +4040,31 @@ How it behaves:
 - **Keys.** Modifiers `ctrl`, `shift`, `alt` and `super`, and keys named by their XKB keysym (`v`, `insert`, `return`, `F4`).
 
 Voxtype still owns the clipboard: it copies the text, sends the shortcut and, with `restore_clipboard = true`, restores what was there.
+
+### hyprland_require_original_window
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+**Applies to:** Paste delivery on Hyprland (`mode = "paste"`)
+
+When `true`, Voxtype snapshots the active Hyprland window address when recording starts and guards paste delivery so it only sends Hyprland's native shortcut if that exact eligible window is still active (rechecked right before dispatching) and physical modifiers are released.
+
+If focus moved to a different window during transcription, if the original or active window cannot be verified, if physical modifiers are still held, or if the Hyprland guard is unavailable:
+- The transcript is left on the clipboard (and `restore_clipboard` does not overwrite it).
+- Voxtype reports a copied outcome (`copied_window_changed` in `outcome.json`, shown as "Copied to clipboard" on the Quickshell OSD or via notification).
+- Focus is left untouched (unlike `return_to_start_window`), and alternate keystroke drivers (`wtype`, `eitype`, `dotool`, `ydotool`) are never invoked.
+
+When `false` (the default), paste behavior is unchanged.
+
+```toml
+[output]
+mode = "paste"
+driver_order = ["hyprland", "wtype", "eitype", "ydotool"]
+hyprland_require_original_window = true
+```
+
+Also available as `--hyprland-require-original-window`, `VOXTYPE_HYPRLAND_REQUIRE_ORIGINAL_WINDOW=true`, or `voxtype config set output.hyprland_require_original_window true`.
 
 #### Streaming performance: dotoold fast path
 
@@ -4357,6 +4688,20 @@ See [User Manual - Output Hooks](USER_MANUAL.md#output-hooks-compositor-integrat
 
 Optional post-processing command that runs after transcription. The command receives
 the transcribed text on stdin and should output the processed text on stdout.
+
+To turn all post-processing off temporarily without removing `[output.post_process]`
+or profile `post_process_command` entries, set `[output] post_process_enabled = false`
+(default: `true`), `VOXTYPE_POST_PROCESS=false`, or `--no-post-process` (re-enable
+with `--post-process`). This also disables meeting post-processing.
+
+Per-recording and live control:
+- `voxtype record start|toggle --no-post-process` skips post-processing for that recording;
+  `--post-process` turns it back on for that recording even when `post_process_enabled = false`.
+- `voxtype record stop --no-post-process` skips post-processing when stopping, or
+  immediately kills a running post-processing command (and its subprocesses) and delivers
+  the raw transcript.
+- `voxtype record cancel` while post-processing is running terminates the entire
+  command process group, discards the transcript, and resets to idle.
 
 > **Not applied when streaming is enabled.** The command is deliberately
 > bypassed on the streaming path: it would see only the newest fragment rather
@@ -5622,6 +5967,30 @@ enabled = true
 min_speech_duration_ms = 200  # Require at least 200ms of speech
 ```
 
+### streaming_check
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+
+Score Silero VAD incrementally on live audio chunks during normal batch recording so stop-time VAD only has to finish the trailing tail instead of running over the full recording after you stop speaking.
+
+- Applies only when the Whisper/Silero VAD backend is active (`backend = "whisper"`, or `backend = "auto"` with the Whisper engine) during normal batch recording.
+- Ignored by Energy VAD, native streaming, eager processing, and meetings.
+- Before reusing live probabilities, Voxtype verifies that the scored audio prefix matches the finalized capture buffer exactly; if chunks were dropped or the prefix differs, it transparently falls back to a full `detect()` pass.
+- ASR still receives the full original recording (with existing trailing-silence trimming unchanged).
+
+**Example:**
+```toml
+[vad]
+enabled = true
+backend = "whisper"
+streaming_check = true
+```
+
+**CLI override:** `--vad-streaming-check`
+**Environment variable:** `VOXTYPE_VAD_STREAMING_CHECK`
+
 ---
 
 ## [meeting]
@@ -6838,6 +7207,7 @@ Most configuration options can be overridden via command line:
 |--------------|----------|
 | Config file | `-c`, `--config` |
 | hotkey.key | `--hotkey` |
+| hotkey.additional_keys | `--additional-hotkey` |
 | whisper.model | `--model` |
 | output.mode = "clipboard" | `--clipboard` |
 | output.mode = "paste" | `--paste` |
@@ -6918,6 +7288,7 @@ Any config file setting can be overridden via environment variable. These are ap
 | Variable | Type | Config equivalent |
 |----------|------|-------------------|
 | `VOXTYPE_HOTKEY` | string | `hotkey.key` |
+| `VOXTYPE_HOTKEY_ADDITIONAL_KEYS` | comma-separated strings | `hotkey.additional_keys` |
 | `VOXTYPE_HOTKEY_ENABLED` | bool | `hotkey.enabled` |
 | `VOXTYPE_CANCEL_KEY` | string | `hotkey.cancel_key` |
 | `VOXTYPE_PASTE_LAST_KEY` | string | `hotkey.paste_last_key` |
@@ -6932,6 +7303,7 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_LOCAL_ENGINE` | string | `dictation.local_engine` |
 | `VOXTYPE_CLOUD_ENGINE` | string | `dictation.cloud_engine` |
 | `VOXTYPE_LANGUAGE` | string | the active engine's language (`whisper.language`, `cohere.language`, `gguf.language`, `sensevoice.language`, `openvino.language` or `soniox.language_hints`) |
+| `VOXTYPE_LANGUAGE_WEIGHTS` | comma-separated `LANG=WEIGHT` pairs | `whisper.language_weights` |
 | `VOXTYPE_TRANSLATE` | bool | `whisper.translate` |
 | `VOXTYPE_THREADS` | integer | `whisper.threads` |
 | `VOXTYPE_GPU_ISOLATION` | bool | `whisper.gpu_isolation` |
@@ -6943,6 +7315,7 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_REMOTE_PROVIDER` | string | `whisper.remote_provider` |
 | `VOXTYPE_REMOTE_API_KEY_FILE` | string | `whisper.remote_api_key_file` |
 | `VOXTYPE_REMOTE_MODEL` | string | `whisper.remote_model` |
+| `VOXTYPE_REMOTE_KEYWORDS` | comma-separated strings | `whisper.remote_keywords` |
 | `VOXTYPE_REMOTE_TIMEOUT_SECS` | integer | `whisper.remote_timeout_secs` |
 | `VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE` | bool | `whisper.remote_send_auto_language` |
 | `VOXTYPE_REMOTE_FALLBACK` | bool | `whisper.remote_fallback` |
@@ -7297,7 +7670,7 @@ the `voxtype-osd` wrapper launches via `[osd] frontend`.
 [osd]
 frontend = "auto"           # Default. Picks the best frontend this system can run.
 # frontend = "gtk4"         # GTK4 + layer-shell (voxtype-osd-gtk4).
-# frontend = "native"       # wgpu/egui-based (voxtype-osd-native).
+# frontend = "native"       # Software-rendered, Quickshell look (voxtype-osd-native).
 # frontend = "quickshell"   # QML/Quickshell launcher (voxtype-osd-quickshell).
 ```
 
@@ -7333,8 +7706,11 @@ symlink is what puts the sidecar on PATH where the QML expects it. Pass
 ### OSD placement and waveform
 
 The placement keys apply to every frontend. The waveform keys and the
-decibel scale below describe the GTK4 and native frontends; Quickshell
-styles draw their own visuals and set their own gain per recipe.
+decibel scale below describe the GTK4 frontend; Quickshell styles draw their
+own visuals and set their own gain per recipe. The native frontend draws the
+Quickshell card, so it uses the recipe scale (see
+[Native OSD](#native-osd)); `waveform_gain` and `peak_decay_db_per_sec` still
+apply to it.
 
 ```toml
 [osd]
@@ -7345,7 +7721,7 @@ top_margin = 0.85            # centered positions: top edge as a fraction
                              # of the output's height (like swayosd)
 waveform_gain = 10.0         # waveform sensitivity, 10 = neutral
 peak_decay_db_per_sec = 6.0  # how fast the level meter's held-peak tick falls
-opacity = 0.95               # GTK4/native card opacity, constant while shown
+opacity = 0.95               # GTK4 card opacity, constant while shown
 ```
 
 The OSD appears on the focused output and is placed using only that output's
@@ -7363,7 +7739,7 @@ or offsets each get the same relative placement.
 - With any position, `margin_px` is the minimum gap to the top and bottom
   edges, so `top_margin` can never push the card off the screen.
 
-The GTK4 and native waveform shows the absolute input level on a fixed decibel scale: the
+The GTK4 waveform shows the absolute input level on a fixed decibel scale: the
 centerline is -48 dBFS (a typical mic's noise floor sits below it, so
 silence is flat) and the card's edge is 0 dBFS, the loudest input the mic
 can produce. Normal speech lands around mid-height, louder speech draws
@@ -7388,8 +7764,40 @@ it rises within about 15 ms of a louder sound and falls back over about
 300 ms. Its held-peak tick marks the loudest recent peak and falls at
 `peak_decay_db_per_sec`.
 
-In the GTK4 and native frontends, `opacity` sets the card's opacity, which
-stays the same for as long as the card is shown.
+In the GTK4 frontend, `opacity` sets the card's opacity, which stays the
+same for as long as the card is shown. The native frontend, like Quickshell,
+ignores it and dims the card slightly between words instead.
+
+### Native OSD
+
+`voxtype-osd-native` draws the Quickshell OSD's card in software into Wayland
+shared memory. It needs no GPU driver, Quickshell or GTK, uses a few percent
+of one CPU core while the card is shown and none at all while it is hidden.
+It reads the same style settings as the Quickshell frontend, within these
+limits:
+
+- It draws the compact card: the microphone, spinner or result icon, the
+  waveform, the level meter with its held-peak tick, the recording clock and
+  countdown, the state-coloured border, glow and halo, the result text, and
+  the `engine · model` chip at the start of a recording.
+- From a style it takes the palette, the frame (`background`, `border`,
+  `glow`, `halo`), the position and margins, and the style's first
+  `waveform` and `meter` layers. Other layouts and layer types are drawn as
+  the default card. Custom QML is never run; a style that has some is drawn
+  with its colours only.
+- Omarchy theme switches apply live, as with Quickshell.
+- Sessions started with `--no-osd` stay hidden.
+
+It needs a compositor with `wlr-layer-shell` (Hyprland, Sway, KDE Plasma,
+niri and most others). It renders at the output's exact scale through
+`wp_fractional_scale_v1` and `wp_viewporter`, so it stays sharp on outputs
+scaled by 1.25, 1.333 or 1.6, and leaves fades to the compositor through
+`wp_alpha_modifier_v1`. Without those protocols it falls back to the nearest
+integer scale and fades in software. Text uses the `sans-serif` font
+fontconfig picks.
+
+`--fps` (or `VOXTYPE_OSD_FPS`) caps the animation rate; the default is 30,
+and `0` follows the display's refresh rate.
 
 ### Quickshell OSD customization
 
@@ -7419,10 +7827,11 @@ voxtype osd preview aegis-hud --frontend quickshell --layout orb
 ```
 
 Two environment variables exist for the preview and for tests. They are not
-settings: `VOXTYPE_OSD_RUNTIME_DIR` moves the resolved-style JSON out of
-`$XDG_RUNTIME_DIR/voxtype/` so a preview cannot overwrite the file a running OSD
-reads, and `VOXTYPE_OSD_STATE_FILE` points the Quickshell state reader at a file
-other than the daemon's `state`.
+settings: `VOXTYPE_OSD_RUNTIME_DIR` moves the resolved-style JSON (and the
+native OSD's watched runtime directory) out of `$XDG_RUNTIME_DIR/voxtype/` so
+a preview cannot interfere with a running OSD, and `VOXTYPE_OSD_STATE_FILE`
+points the Quickshell and native state readers at a file other than the
+daemon's `state`.
 
 The Style field in the `voxtype configure` OSD section and the Omarchy
 Settings panel pick from the same installed list that `voxtype info styles`
@@ -7479,11 +7888,6 @@ without a restart. The GTK4 frontend reads the theme at startup, so it picks
 up a new theme the next time the OSD starts. The meter's green, yellow and
 red zones come from the theme's ANSI colors, read from `color2`, `color3` and
 `color1` or, in current Omarchy themes, from `green`, `yellow` and `red`.
-
-The native frontend renders at the output's exact scale through
-`wp_fractional_scale_v1` and `wp_viewporter`, so it stays sharp on outputs
-scaled by 1.25, 1.333 or 1.6. On compositors without those protocols it falls
-back to the nearest integer scale.
 
 Recipe layer `type` can be `shadow`, `background`, `waveform`, `line`,
 `bars`, `dots`, `pulse`, `ring`, `meter`, `icon`, or `label`. Layer `source` can be `peak`,
@@ -7598,7 +8002,7 @@ until the daemon returns to idle:
 
 | Field | Meaning |
 |-------|---------|
-| `outcome` | `ok`, `no_speech`, `no_input`, `too_short`, `empty`, `cancelled`, `error`, `output_failed`, `copied_no_text_field`, or `copied_password_field` |
+| `outcome` | `ok`, `no_speech`, `no_input`, `too_short`, `empty`, `cancelled`, `error`, `output_failed`, `copied_no_text_field`, `copied_password_field`, or `copied_window_changed` |
 | `session_started_at_ms` | Matches the recording's `started_at_ms`; reject results belonging to an older session |
 | `suppressed` | Durable `--no-osd` policy; never display a result when true, including after a frontend restart |
 | `chars` | Characters delivered; `0` unless `outcome` is `ok` or `copied_*` |

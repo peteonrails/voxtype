@@ -335,9 +335,87 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  build-packages:
+    name: build-packages-${{ matrix.arch }}
+    needs: [build, build-companions]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Install packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils rpm zstd
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.2
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Determine version
+        id: version
+        run: |
+          set -euo pipefail
+          CARGO_VERSION=$(grep '^version' Cargo.toml | head -1 | cut -d'"' -f2)
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            INPUT_VERSION="${{ github.event.inputs.version }}"
+            VERSION="${INPUT_VERSION:-${CARGO_VERSION}}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            if [[ "${VERSION}" != "${CARGO_VERSION}" ]]; then
+              echo "::error::Cargo.toml version (${CARGO_VERSION}) does not match tag (${VERSION})."
+              exit 1
+            fi
+          else
+            VERSION="${CARGO_VERSION}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Resolved VERSION=${VERSION}"
+
+      - name: Download binary and companion artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: artifacts
+          pattern: voxtype-*-linux-${{ matrix.arch }}*
+
+      - name: Stage release inputs
+        run: |
+          set -euo pipefail
+          VERSION='${{ steps.version.outputs.version }}'
+          mkdir -p "releases/${VERSION}"
+          find artifacts -type f -name 'voxtype-*' -exec mv -n {} "releases/${VERSION}/" \;
+          chmod 755 "releases/${VERSION}"/voxtype-*-linux-*
+          ls -lh "releases/${VERSION}"
+
+      - name: Build ${{ matrix.arch }} deb, rpm and pacman packages
+        run: |
+          set -euo pipefail
+          VERSION='${{ steps.version.outputs.version }}'
+          ./scripts/package.sh --arch '${{ matrix.arch }}' --formats "deb rpm archlinux" --skip-build "${VERSION}"
+
+      - name: Upload ${{ matrix.arch }} packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: voxtype-${{ steps.version.outputs.version }}-linux-packages-${{ matrix.arch }}
+          path: |
+            releases/${{ steps.version.outputs.version }}/*.deb
+            releases/${{ steps.version.outputs.version }}/*.rpm
+            releases/${{ steps.version.outputs.version }}/*.pkg.tar.zst
+          if-no-files-found: error
+          retention-days: 30
+
   release:
     name: release
-    needs: [build, build-companions, build-appimage]
+    needs: [build, build-companions, build-appimage, build-packages]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -380,11 +458,11 @@ jobs:
           set -euo pipefail
           VERSION='${{ steps.version.outputs.version }}'
           mkdir -p "releases/${VERSION}"
-          find artifacts -type f -name 'voxtype-*' -exec mv -n {} "releases/${VERSION}/" \;
+          find artifacts -type f -name 'voxtype[-_]*' -exec mv -n {} "releases/${VERSION}/" \;
           chmod 755 "releases/${VERSION}"/voxtype-*-linux-* "releases/${VERSION}"/*.AppImage
           chmod 644 "releases/${VERSION}"/*.AppImage.zsync
           cd "releases/${VERSION}"
-          sha256sum voxtype-* > SHA256SUMS.txt
+          sha256sum voxtype[-_]* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Sign binary artifacts
@@ -406,7 +484,7 @@ jobs:
           gpgconf --kill gpg-agent || true
           echo "${GPG_PRIVATE_KEY}" | gpg --batch --import
           cd "releases/${VERSION}"
-          for f in voxtype-* SHA256SUMS.txt; do
+          for f in voxtype[-_]* SHA256SUMS.txt; do
             case "$f" in
               *.asc) continue ;;
             esac
@@ -423,7 +501,7 @@ jobs:
         with:
           name: voxtype-${{ steps.version.outputs.version }}-linux-all
           path: |
-            releases/${{ steps.version.outputs.version }}/voxtype-*
+            releases/${{ steps.version.outputs.version }}/voxtype[-_]*
             releases/${{ steps.version.outputs.version }}/SHA256SUMS.txt*
           if-no-files-found: error
           retention-days: 30
@@ -435,5 +513,5 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-rc') }}
           fail_on_unmatched_files: true
           files: |
-            releases/${{ steps.version.outputs.version }}/voxtype-*
+            releases/${{ steps.version.outputs.version }}/voxtype[-_]*
             releases/${{ steps.version.outputs.version }}/SHA256SUMS.txt*

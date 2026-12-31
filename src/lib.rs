@@ -90,6 +90,7 @@ pub mod history;
 pub mod hotkey;
 #[cfg(target_os = "macos")]
 pub mod hotkey_macos;
+pub(crate) mod hotkey_matcher;
 pub mod http;
 pub mod language_selection;
 pub mod llm;
@@ -128,6 +129,7 @@ pub use cli::{
     AdviseAction, AssistantAction, CalendarAction, Cli, CloudAction, Commands, CompositorType,
     ConfigAction, DictateAction, DictateOutputMode, DictateStartArgs, HistoryAction, InfoAction,
     MeetingAction, OsdAction, OutputModeOverride, RecordAction, SetupAction, TodoistAction,
+    TranscribeFormat,
 };
 pub use config::Config;
 // At the crate root so `src/cli/` names it as `crate::TranscriptionEngine`,

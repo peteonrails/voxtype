@@ -568,3 +568,112 @@ fn probe_reports_without_showing_anything() {
         "a frontend started"
     );
 }
+
+#[test]
+fn preview_native_passes_private_state_and_runtime_dir() {
+    let root = short_tempdir();
+    let home = root.path().join("home");
+    let config_home = root.path().join("config");
+    let runtime = root.path().join("runtime");
+    let bin_dir = root.path().join("bin");
+    let out_dir = root.path().join("out");
+    for d in [&home, &config_home, &runtime, &bin_dir, &out_dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // Stand-in for voxtype-osd-native: record args and VOXTYPE_* env vars, then wait.
+    let record = out_dir.join("launch.txt");
+    let frontend = bin_dir.join("voxtype-osd-native");
+    std::fs::write(
+        &frontend,
+        format!(
+            "#!/bin/sh\n\
+             {{ echo \"pid=$$\"; for a in \"$@\"; do echo \"arg=$a\"; done; \
+                env | grep '^VOXTYPE_' | sed 's/^/env=/'; echo done; }} > {tmp}\n\
+             mv {tmp} {record}\n\
+             exec sleep 60\n",
+            tmp = out_dir.join("launch.tmp").display(),
+            record = record.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&frontend, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let exe = IsolatedExe::new();
+    let path = sandbox_path(&bin_dir);
+    let mut child = Command::new(&exe.path)
+        .args(["osd", "preview", "--frontend", "native", "--duration", "60"])
+        .env_clear()
+        .env("PATH", &path)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        // Hostile parent env values must be replaced or scrubbed.
+        .env("VOXTYPE_OSD_STATE_FILE", "/run/user/0/voxtype/state")
+        .env("VOXTYPE_OSD_RUNTIME_DIR", "/run/user/0/voxtype")
+        .env("VOXTYPE_OSD_SOCKET", "/run/user/0/voxtype/audio.sock")
+        .env("VOXTYPE_OSD_STYLE", "evil-style")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn voxtype");
+    let preview_pid = child.id() as i32;
+
+    let launch = wait_for(&record);
+    let args: Vec<&str> = launch
+        .lines()
+        .filter_map(|l| l.strip_prefix("arg="))
+        .collect();
+    let env_lines: Vec<&str> = launch
+        .lines()
+        .filter_map(|l| l.strip_prefix("env="))
+        .collect();
+    let frontend_pid: i32 = launch
+        .lines()
+        .find_map(|l| l.strip_prefix("pid="))
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let flag_value = |flag: &str| -> PathBuf {
+        let i = args.iter().position(|a| *a == flag).expect(flag);
+        PathBuf::from(args[i + 1])
+    };
+    let preview_config = flag_value("--config");
+    let preview_socket = flag_value("--socket");
+    let session_dir = preview_socket.parent().unwrap().to_path_buf();
+    assert!(session_dir.starts_with(runtime.join("voxtype")));
+    assert_eq!(preview_config, session_dir.join("config.toml"));
+
+    let env_value = |key: &str| -> Option<PathBuf> {
+        let prefix = format!("{key}=");
+        env_lines
+            .iter()
+            .find_map(|l| l.strip_prefix(&prefix))
+            .map(PathBuf::from)
+    };
+    let state_file = env_value("VOXTYPE_OSD_STATE_FILE")
+        .expect("VOXTYPE_OSD_STATE_FILE must be passed to native frontend");
+    let runtime_dir = env_value("VOXTYPE_OSD_RUNTIME_DIR")
+        .expect("VOXTYPE_OSD_RUNTIME_DIR must be passed to native frontend");
+
+    assert_eq!(runtime_dir, session_dir);
+    assert_eq!(state_file, session_dir.join("state"));
+    assert_eq!(
+        std::fs::read_to_string(&state_file).unwrap().trim(),
+        "recording"
+    );
+    assert!(
+        !env_lines
+            .iter()
+            .any(|l| l.starts_with("VOXTYPE_OSD_SOCKET=") || l.starts_with("VOXTYPE_OSD_STYLE=")),
+        "user overrides leaked into native frontend: {env_lines:?}"
+    );
+
+    unsafe { libc::kill(preview_pid, libc::SIGTERM) };
+    assert!(wait_exit(&mut child).success());
+    wait_dead(frontend_pid);
+    assert!(!session_dir.exists(), "session directory left behind");
+}

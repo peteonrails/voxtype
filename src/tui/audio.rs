@@ -29,6 +29,8 @@ pub struct AudioState {
     pub duck_media_volume_percent: u8,
     pub duck_media_fade_ms: u32,
     pub wait_for_device: bool,
+    pub warm_mic_secs: u64,
+    pub pre_roll_ms: u32,
     pub dead_input_enabled: bool,
     pub dead_input_window_ms: u32,
     pub dead_input_threshold_dbfs: f32,
@@ -87,6 +89,8 @@ pub enum Field {
     DuckMediaVolume,
     DuckMediaFade,
     WaitForDevice,
+    WarmMicSecs,
+    PreRollMs,
     DeadInputEnabled,
     DeadInputWindow,
     DeadInputThreshold,
@@ -106,6 +110,8 @@ impl Field {
         Field::DuckMediaVolume,
         Field::DuckMediaFade,
         Field::WaitForDevice,
+        Field::WarmMicSecs,
+        Field::PreRollMs,
         Field::DeadInputEnabled,
         Field::DeadInputWindow,
         Field::DeadInputThreshold,
@@ -128,6 +134,8 @@ const DUCK_VOLUME_STEP: i32 = 5;
 /// `audio::media`, so every stop lands on a value that produces whole steps.
 const DUCK_FADE_STEP: i32 = 50;
 const DUCK_FADE_MAX: u32 = 2000;
+const WARM_MIC_STEP: i64 = 5;
+const PRE_ROLL_STEP: i32 = 50;
 const DEAD_INPUT_WINDOW_STEP: i32 = 100;
 const DEAD_INPUT_WINDOW_MIN: u32 = 300;
 const DEAD_INPUT_WINDOW_MAX: u32 = 30_000;
@@ -166,6 +174,14 @@ impl AudioState {
             wait_for_device: ed
                 .get_bool("audio", "wait_for_device")
                 .unwrap_or_else(|| AudioConfig::default().wait_for_device),
+            warm_mic_secs: ed
+                .get_int("audio", "warm_mic_secs")
+                .map(|n| n.clamp(0, crate::config::MAX_WARM_MIC_SECS as i64) as u64)
+                .unwrap_or_else(|| AudioConfig::default().warm_mic_secs),
+            pre_roll_ms: ed
+                .get_int("audio", "pre_roll_ms")
+                .map(|n| n.clamp(0, crate::config::MAX_PRE_ROLL_MS as i64) as u32)
+                .unwrap_or_else(|| AudioConfig::default().pre_roll_ms),
             dead_input_enabled: ed
                 .get_bool("audio.dead_input", "enabled")
                 .unwrap_or_else(|| AudioConfig::default().dead_input.enabled),
@@ -282,6 +298,8 @@ impl AudioState {
             self.duck_media_fade_ms as i64,
         );
         ed.set_bool("audio", "wait_for_device", self.wait_for_device);
+        ed.set_int("audio", "warm_mic_secs", self.warm_mic_secs as i64);
+        ed.set_int("audio", "pre_roll_ms", self.pre_roll_ms as i64);
         ed.set_bool("audio.dead_input", "enabled", self.dead_input_enabled);
         ed.set_int(
             "audio.dead_input",
@@ -409,6 +427,14 @@ impl AudioState {
             }
             Field::WaitForDevice => {
                 self.wait_for_device = !self.wait_for_device;
+            }
+            Field::WarmMicSecs => {
+                let next = self.warm_mic_secs as i64 + delta as i64 * WARM_MIC_STEP;
+                self.warm_mic_secs = next.clamp(0, crate::config::MAX_WARM_MIC_SECS as i64) as u64;
+            }
+            Field::PreRollMs => {
+                let next = self.pre_roll_ms as i32 + delta * PRE_ROLL_STEP;
+                self.pre_roll_ms = next.clamp(0, crate::config::MAX_PRE_ROLL_MS as i32) as u32;
             }
             Field::DeadInputEnabled => {
                 self.dead_input_enabled = !self.dead_input_enabled;
@@ -581,6 +607,25 @@ pub fn rows(state: &AudioState) -> Vec<FormRowSpec> {
             yesno(state.wait_for_device),
         ),
         FormRowSpec::setting(
+            !state.on_calibrate && state.field == Field::WarmMicSecs,
+            "audio.warm_mic_secs",
+            if state.warm_mic_secs == 0 {
+                "Off".to_string()
+            } else {
+                format!("{} s", state.warm_mic_secs)
+            },
+        ),
+        FormRowSpec::setting(
+            !state.on_calibrate && state.field == Field::PreRollMs,
+            "audio.pre_roll_ms",
+            if state.pre_roll_ms == 0 {
+                "Off".to_string()
+            } else {
+                format!("{} ms", state.pre_roll_ms)
+            },
+        )
+        .dimmed(state.warm_mic_secs == 0),
+        FormRowSpec::setting(
             !state.on_calibrate && state.field == Field::DeadInputEnabled,
             "audio.dead_input.enabled",
             yesno(state.dead_input_enabled),
@@ -743,6 +788,26 @@ fn guidance_for_field(state: &AudioState) -> Vec<Line<'_>> {
             dim("Gives up after 1.5 s. Turn it off if your source emits \
                  exact silence when the room is quiet and the cue feels late."),
         ],
+        Field::WarmMicSecs => vec![
+            text(
+                "Keeps the microphone stream open for this many seconds after \
+                 a dictation ends so the next take starts with zero PipeWire \
+                 wake-up gap.",
+            ),
+            dim("0 closes the mic right away. While warm, your desktop's \
+                 microphone privacy indicator stays lit."),
+        ],
+        Field::PreRollMs => vec![
+            text(
+                "Keeps a short rolling in-memory buffer while the mic is warm \
+                 and prepends it to the next take so the first syllable is not \
+                 clipped.",
+            ),
+            dim(
+                "Unused on cold starts. Excluded from the too-short guard and \
+                 saved failed recordings.",
+            ),
+        ],
         Field::DeadInputEnabled => vec![
             text(
                 "Stops a recording whose microphone sends no sound at all, plays \
@@ -877,6 +942,8 @@ mod tests {
                 Field::DuckMediaVolume => "audio.duck_media_volume_percent",
                 Field::DuckMediaFade => "audio.duck_media_fade_ms",
                 Field::WaitForDevice => "audio.wait_for_device",
+                Field::WarmMicSecs => "audio.warm_mic_secs",
+                Field::PreRollMs => "audio.pre_roll_ms",
                 Field::DeadInputEnabled => "audio.dead_input.enabled",
                 Field::DeadInputWindow => "audio.dead_input.window_ms",
                 Field::DeadInputThreshold => "audio.dead_input.threshold_dbfs",

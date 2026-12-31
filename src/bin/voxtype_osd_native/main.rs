@@ -1,47 +1,65 @@
-//! `voxtype-osd-native` — native (SCTK + wgpu + egui-wgpu) on-screen
-//! mic visualizer for the Voxtype daemon.
+//! `voxtype-osd-native`: Voxtype's recording overlay, drawn in software.
 //!
-//! Architecture:
+//! What: the same compact card as the Quickshell OSD's default look —
+//! state icon, scrolling waveform, level meter with a held peak, session
+//! clock and countdown, transcribing spinner, result card, state-coloured
+//! border, voice-driven glow and halo, and the engine/model chip — in the
+//! colours of the selected style and the live Omarchy theme.
 //!
-//! - The IPC reader runs on a dedicated thread with a single-threaded Tokio
-//!   runtime; it pushes decoded `AudioFrame`s into an `Arc<Mutex<FrameRing>>`,
-//!   feeds an `Arc<Mutex<LevelMeter>>`, and notifies the main thread via a
-//!   `calloop::ping::Ping` so the renderer can wake the surface up.
-//! - The main thread runs the Wayland event loop (calloop + SCTK), creates
-//!   the wlr-layer-shell surface on demand when frames start arriving, and
-//!   destroys it after a configurable idle timeout. While the surface is
-//!   alive, Wayland frame callbacks pace redraws at the display refresh rate.
-//! - When no daemon is running, the IPC thread sleeps in its reconnect loop
-//!   and the main thread sleeps in `EventLoop::run`. Idle CPU is essentially
-//!   zero rendering work.
+//! Why: the Quickshell OSD costs about a third of a CPU core and hundreds of
+//! wake-ups a second while recording, and the previous native frontend
+//! needed a working Vulkan or GLES driver (wgpu + egui), woke 20 times a
+//! second while idle, and showed only a waveform. This one needs nothing
+//! but a Wayland compositor with wlr-layer-shell, costs a few percent of a
+//! core while recording, and nothing while idle.
 //!
-//! The actual GUI smoke test (does it look right) is a human concern; the
-//! bar this binary clears is "starts cleanly when the daemon is absent" plus
-//! "exits cleanly on SIGTERM".
+//! Design notes:
+//! - Looks and rules are transcribed from quickshell/OsdSurface.qml,
+//!   voxtype-shared/RecipeRenderer.qml and StateIcon.qml; colours come from
+//!   `osd::style::resolve_runtime_style`, the resolver the Quickshell
+//!   launcher uses, so styles and Omarchy themes recolour both alike.
+//! - It follows the daemon's runtime files (state, recording.json,
+//!   outcome.json, osd_suppressed) through inotify, and reads `audio.sock`
+//!   only while shown. See daemon.rs.
+//! - Software rendering into shared memory; the compositor fades, zooms and
+//!   composites the parts. See app.rs and card.rs.
+//!
+//! Gotchas:
+//! - Only the compact layout with the waveform and meter layers is drawn.
+//!   Other layouts and layer types of a style fall back to that card, and a
+//!   style's custom QML is not loaded. The engine picker and meeting
+//!   controls exist only in the Quickshell OSD.
+//! - `width_px`, `height_px` and `opacity` from `[osd]` are accepted but
+//!   unused: the card follows the Quickshell layout. `waveform_gain` scales
+//!   the style's waveform gain (10 = as the style sets it).
+//! - Text uses fontconfig's sans-serif (via `fc-match`); without it, a few
+//!   common font paths are tried, and failing those the OSD draws no text.
 
 mod app;
+mod card;
+mod daemon;
+mod levels;
+mod look;
+mod paint;
 
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::Instant;
 
 use anyhow::Context as _;
 use clap::Parser;
 
-use voxtype::audio::levels::AudioFrame;
-use voxtype::osd::config::{OsdConfig, OsdPaletteSource};
-use voxtype::osd::ipc::{resolve_socket_path, run_ipc_loop, FrameRing};
-use voxtype::osd::theme;
-use voxtype::osd::visual::{LevelMeter, Palette};
+use voxtype::config::Config;
+use voxtype::osd::config::OsdConfig;
+use voxtype::osd::ipc::resolve_socket_path;
+use voxtype::osd::style::{follow_omarchy_theme, resolve_runtime_style};
 
-use crate::app::SharedState;
+use crate::look::Look;
 
 #[derive(Parser, Debug)]
 #[command(
     name = "voxtype-osd-native",
     version,
-    about = "Voxtype on-screen mic visualizer (native: SCTK + wgpu + egui-wgpu)"
+    about = "Voxtype on-screen recording overlay (native, software-rendered)"
 )]
 struct Args {
     /// Path to the voxtype config file. Defaults to
@@ -54,35 +72,54 @@ struct Args {
     #[arg(long, env = "VOXTYPE_OSD_SOCKET")]
     socket: Option<PathBuf>,
 
-    /// Seconds to wait between reconnect attempts when the daemon is down.
-    #[arg(long, default_value = "1.0", env = "VOXTYPE_OSD_RECONNECT_SECS")]
-    reconnect_secs: f32,
+    /// Style name, installed package name, or package path (overrides
+    /// `[osd] style`).
+    #[arg(long, env = "VOXTYPE_OSD_STYLE")]
+    style: Option<String>,
 
-    /// Print one debug line per N frames received (0 = quiet).
-    #[arg(long, default_value = "0", env = "VOXTYPE_OSD_LOG_EVERY")]
-    log_every: u32,
-
-    /// Surface width in pixels (overrides config default).
-    #[arg(long, env = "VOXTYPE_OSD_WIDTH")]
-    width_px: Option<u32>,
-
-    /// Surface height in pixels (overrides config default).
-    #[arg(long, env = "VOXTYPE_OSD_HEIGHT")]
-    height_px: Option<u32>,
-
-    /// Margin from the screen edge in pixels (overrides config default).
+    /// Margin from the screen edge in logical pixels (overrides config).
     #[arg(long, env = "VOXTYPE_OSD_MARGIN")]
     margin_px: Option<u32>,
 
-    /// Background opacity 0.0..=1.0 (overrides config default).
-    #[arg(long, env = "VOXTYPE_OSD_OPACITY")]
-    opacity: Option<f32>,
-
-    /// Waveform sensitivity. 10 is neutral; each doubling shows the input
-    /// 6 dB louder. Reduce for hot mics (e.g. 5.0); raise for quiet
-    /// sources (e.g. 20.0). The waveform always stays inside the card.
+    /// Waveform sensitivity. 10 shows the style's own gain; each doubling
+    /// draws the waveform twice as tall.
     #[arg(long, env = "VOXTYPE_OSD_GAIN")]
     waveform_gain: Option<f32>,
+
+    /// How fast the meter's held-peak tick falls, in dB per second.
+    #[arg(long, env = "VOXTYPE_OSD_PEAK_DECAY")]
+    peak_decay_db_per_sec: Option<f32>,
+
+    /// Frames per second while the overlay moves; 0 draws on every frame
+    /// the compositor offers (the display's refresh rate).
+    #[arg(long, default_value = "30", env = "VOXTYPE_OSD_FPS")]
+    fps: f32,
+
+    /// Accepted for compatibility; the card size follows the style.
+    #[arg(long, env = "VOXTYPE_OSD_WIDTH", hide = true)]
+    width_px: Option<u32>,
+
+    /// Accepted for compatibility; the card size follows the style.
+    #[arg(long, env = "VOXTYPE_OSD_HEIGHT", hide = true)]
+    height_px: Option<u32>,
+
+    /// Accepted for compatibility; the card's opacity follows the voice,
+    /// as in the Quickshell OSD.
+    #[arg(long, env = "VOXTYPE_OSD_OPACITY", hide = true)]
+    opacity: Option<f32>,
+
+    /// Accepted for compatibility; the socket is reconnected while shown.
+    #[arg(long, env = "VOXTYPE_OSD_RECONNECT_SECS", hide = true)]
+    reconnect_secs: Option<f32>,
+
+    /// Accepted for compatibility; unused.
+    #[arg(long, env = "VOXTYPE_OSD_LOG_EVERY", hide = true)]
+    log_every: Option<u32>,
+
+    /// Play a scripted session of this many seconds with a synthetic voice
+    /// instead of following the daemon, then exit (for trying styles).
+    #[arg(long, value_name = "SECONDS", hide = true)]
+    demo: Option<f32>,
 }
 
 /// Load the `[osd]` section from the voxtype config file, falling back to
@@ -91,7 +128,7 @@ struct Args {
 fn load_osd_config_from_file(explicit: Option<&std::path::Path>) -> OsdConfig {
     let path = explicit
         .map(std::path::Path::to_path_buf)
-        .or_else(voxtype::config::Config::default_path);
+        .or_else(Config::default_path);
     let Some(path) = path else {
         return OsdConfig::default();
     };
@@ -108,7 +145,10 @@ fn load_osd_config_from_file(explicit: Option<&std::path::Path>) -> OsdConfig {
 
     match toml::from_str::<PartialConfig>(&content) {
         Ok(p) => p.osd.unwrap_or_default(),
-        Err(_) => OsdConfig::default(),
+        Err(e) => {
+            tracing::warn!("could not read [osd] from {}: {e}", path.display());
+            OsdConfig::default()
+        }
     }
 }
 
@@ -118,162 +158,100 @@ fn main() -> anyhow::Result<()> {
         .init();
 
     let args = Args::parse();
-    let socket_path = resolve_socket_path(args.socket.clone());
-
-    // Layer config: defaults < config file [osd] < CLI/env overrides.
-    let mut osd_config = load_osd_config_from_file(args.config.as_deref());
-    if let Some(w) = args.width_px {
-        osd_config.width_px = w;
-    }
-    if let Some(h) = args.height_px {
-        osd_config.height_px = h;
-    }
+    let mut osd = load_osd_config_from_file(args.config.as_deref());
     if let Some(m) = args.margin_px {
-        osd_config.margin_px = m;
-    }
-    if let Some(o) = args.opacity {
-        osd_config.opacity = o.clamp(0.0, 1.0);
+        osd.margin_px = m;
     }
     if let Some(g) = args.waveform_gain {
-        osd_config.waveform_gain = g;
+        osd.waveform_gain = g;
     }
-
-    if !osd_config.enabled {
+    if let Some(d) = args.peak_decay_db_per_sec {
+        osd.peak_decay_db_per_sec = d;
+    }
+    if !osd.enabled {
         tracing::info!("OSD disabled in config; exiting");
         return Ok(());
     }
+    if args.width_px.is_some() || args.height_px.is_some() || args.opacity.is_some() {
+        tracing::info!("width, height and opacity are set by the style; ignoring those overrides");
+    }
+    let _ = (args.reconnect_secs, args.log_every);
 
-    tracing::info!(
-        "voxtype-osd-native starting; socket={:?}, size={}x{}",
-        socket_path,
-        osd_config.width_px,
-        osd_config.height_px
-    );
-
-    // Same palette roles as the GTK4 and Quickshell frontends: the active
-    // Omarchy theme unless `[osd] palette` pins another source.
-    let follow_omarchy = osd_config.palette.unwrap_or_default() == OsdPaletteSource::Omarchy;
-    let palette = Arc::new(Mutex::new(if follow_omarchy {
-        theme::load_palette()
-    } else {
-        Palette::fallback()
-    }));
-
-    // Follow Omarchy theme switches live, like the Quickshell OSD. The next
-    // rendered frame picks up the new palette; no redraw is forced, so a
-    // theme switch never makes a hidden OSD appear.
-    let _theme_watch = if follow_omarchy {
-        let palette = Arc::clone(&palette);
-        theme::watch_current_theme(move || {
-            let reloaded = theme::load_palette();
-            tracing::info!("Omarchy theme changed; reloaded OSD palette");
-            if let Ok(mut p) = palette.lock() {
-                *p = reloaded;
+    let style_override = args.style.clone();
+    let resolve = {
+        let osd = osd.clone();
+        move || match resolve_runtime_style(&osd, style_override.as_deref()) {
+            Ok(style) => Some(style),
+            Err(e) => {
+                tracing::warn!("OSD style: {e}; using the default look");
+                resolve_runtime_style(&osd, Some("default")).ok()
             }
-        })
-    } else {
+        }
+    };
+    let style = resolve().context("resolve the OSD style")?;
+    if style.custom_qml.is_some() {
+        tracing::info!(
+            "style {:?} uses custom QML, which only the Quickshell OSD runs; drawing its colours on the default card",
+            style.style
+        );
+    }
+    let gain = osd.waveform_gain;
+    let look = Look::from_style(&style, gain);
+
+    // Theme switches wake the loop through a socket pair; the loop then
+    // resolves the style again.
+    let (theme_rx, theme_tx) = UnixStream::pair().context("theme wake-up pipe")?;
+    theme_rx.set_nonblocking(true).ok();
+    theme_tx.set_nonblocking(true).ok();
+    let _theme_watch = follow_omarchy_theme(&style, move || app::notify(&theme_tx));
+    let theme_changed = _theme_watch.as_ref().map(|_| theme_rx);
+    let resolve_again = resolve;
+    let reload_look = Box::new(move || resolve_again().map(|s| Look::from_style(&s, gain)));
+
+    let fonts = paint::load_fonts();
+    if fonts.is_none() {
+        tracing::warn!(
+            "no usable font found (is fontconfig installed?); the OSD will show no text"
+        );
+    }
+
+    let daemon = if args.demo.is_some() {
         None
+    } else {
+        let dir = std::env::var_os("VOXTYPE_OSD_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(Config::runtime_dir);
+        let state_file = std::env::var_os("VOXTYPE_OSD_STATE_FILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dir.join("state"));
+        let socket = resolve_socket_path(args.socket.clone());
+        tracing::info!(
+            "voxtype-osd-native starting; runtime dir {}, socket {}",
+            dir.display(),
+            socket.display()
+        );
+        Some(
+            daemon::Daemon::open(dir, state_file, socket)
+                .context("watch the daemon's runtime files")?,
+        )
     };
 
-    let shared = SharedState {
-        ring: Arc::new(Mutex::new(FrameRing::for_window(
-            osd_config.waveform_window_secs,
-        ))),
-        meter: Arc::new(Mutex::new(LevelMeter::new(
-            osd_config.peak_decay_db_per_sec,
-        ))),
-        last_frame_at: Arc::new(Mutex::new(None)),
-        palette,
-        config: osd_config,
-    };
-
-    // Set up the wakeup channel so the IPC thread can ping the main loop on
-    // every frame. Calloop's ping is a single fd; the renderer wakes up,
-    // creates the surface if needed, and resets the idle timer.
-    let (frame_ping, frame_ping_source) =
-        calloop::ping::make_ping().context("create calloop ping")?;
-
-    // Spawn the IPC thread.
-    let ipc_shared = shared.clone();
-    let log_every = args.log_every;
-    let reconnect_secs = args.reconnect_secs;
-    let frame_ping_for_ipc = frame_ping.clone();
-    let _ipc_thread = thread::Builder::new()
-        .name("voxtype-osd-ipc".into())
-        .spawn(move || {
-            ipc_thread_main(
-                ipc_shared,
-                socket_path,
-                reconnect_secs,
-                log_every,
-                frame_ping_for_ipc,
-            );
-        })
-        .context("spawn IPC thread")?;
-
-    // Run the Wayland + render event loop on the main thread.
-    app::run(shared, frame_ping_source)
-}
-
-/// Entry point of the IPC thread. Owns a single-threaded Tokio runtime,
-/// runs the reconnect-and-read loop, and pings the main thread on every
-/// frame.
-fn ipc_thread_main(
-    shared: SharedState,
-    socket_path: PathBuf,
-    reconnect_secs: f32,
-    log_every: u32,
-    frame_ping: calloop::ping::Ping,
-) {
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            tracing::error!("Failed to build IPC runtime: {}", e);
-            return;
-        }
-    };
-
-    let mut total: u64 = 0;
-    let mut last_log = Instant::now();
-
-    let on_frame = move |frame: AudioFrame| {
-        if let Ok(mut r) = shared.ring.lock() {
-            r.push(frame);
-        }
-        // The renderer advances the meter once per drawn frame.
-        if let Ok(mut m) = shared.meter.lock() {
-            m.push(frame.peak_dbfs);
-        }
-        if let Ok(mut t) = shared.last_frame_at.lock() {
-            *t = Some(Instant::now());
-        }
-        // Wake the renderer. Pings coalesce; calling 100x/sec is fine.
-        frame_ping.ping();
-
-        total += 1;
-        if log_every > 0 && total.is_multiple_of(u64::from(log_every)) {
-            let elapsed = last_log.elapsed().as_secs_f32();
-            let rate = if elapsed > 0.0 {
-                log_every as f32 / elapsed
+    app::run(
+        app::Inputs {
+            look,
+            fonts,
+            peak_decay_db_per_sec: osd.peak_decay_db_per_sec,
+            daemon,
+            theme_changed,
+            reload_look,
+        },
+        app::Options {
+            fps: if args.fps.is_finite() {
+                args.fps.max(0.0)
             } else {
-                0.0
-            };
-            tracing::debug!(
-                target: "osd::frames",
-                frontend = "native",
-                seq = frame.seq,
-                peak_dbfs = frame.peak_dbfs,
-                min = frame.min,
-                max = frame.max,
-                rate_hz = rate,
-                "frame batch"
-            );
-            last_log = Instant::now();
-        }
-    };
-
-    rt.block_on(run_ipc_loop(socket_path, reconnect_secs, on_frame));
+                30.0
+            },
+            demo: args.demo,
+        },
+    )
 }

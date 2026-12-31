@@ -34,8 +34,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::signal::unix::{signal, SignalKind};
 
+mod cancel_recovery;
 mod first_run;
 mod setups;
+
+pub use cancel_recovery::{RECOVER_RESULT_FILE, RECOVER_TRIGGER_FILE};
 
 /// Runtime-directory marker holding the last model-load failure notified at
 /// startup, so restarting into the same failure doesn't repeat the notice.
@@ -146,6 +149,33 @@ fn cap_warning_due(elapsed: Duration, max_duration: Duration) -> Option<Duration
 /// panic warrants discarding cached engine instances (#643).
 fn join_error_poisons_engine(e: &tokio::task::JoinError) -> bool {
     !e.is_cancelled()
+}
+
+/// Decide whether a streaming capture must retain the full PCM buffer in
+/// memory alongside chunk delivery (`CaptureRetention::Retain`) or can stream
+/// chunks without retaining a duplicate full-recording buffer
+/// (`CaptureRetention::ChannelOnly`, #953).
+///
+/// Full PCM retention stays on whenever any post-stop path may read the
+/// captured buffer:
+/// - `[streaming_recovery] enabled` (defaults to `true`): batch fallback on
+///   streaming failure or empty stream with speech (and failed-audio saving if
+///   that fallback also fails).
+/// - `[output] streaming_final_pass`: re-transcribes the full buffered
+///   recording via the batch path at stop. Kept conservative regardless of
+///   `streaming_commit` so enabling `streaming_final_pass` never drops PCM.
+/// - `needs_retained_audio`: caller-supplied flag for any other post-stop
+///   consumer that requires the full PCM buffer.
+pub(crate) fn streaming_capture_retention(
+    config: &Config,
+    needs_retained_audio: bool,
+) -> audio::CaptureRetention {
+    let recovery_enabled = config.streaming_recovery.unwrap_or_default().enabled;
+    if recovery_enabled || config.output.streaming_final_pass || needs_retained_audio {
+        audio::CaptureRetention::Retain
+    } else {
+        audio::CaptureRetention::ChannelOnly
+    }
 }
 
 /// The tray state for a daemon state. "Ready" would be untrue while the
@@ -357,6 +387,57 @@ fn check_cancel_requested() -> bool {
     }
 }
 
+/// Written by `voxtype record stop --no-post-process` (or toggle-stop) to skip
+/// post-processing or abandon an in-flight post-process command (#924).
+pub const SKIP_POST_PROCESS_FILE: &str = "skip_post_process";
+
+/// Check and consume a pending skip-post-process trigger file (#924).
+fn check_skip_post_process_requested() -> bool {
+    let skip_file = Config::runtime_dir().join(SKIP_POST_PROCESS_FILE);
+    if skip_file.exists() {
+        let _ = std::fs::remove_file(&skip_file);
+        true
+    } else {
+        false
+    }
+}
+
+/// Drop a leftover `skip_post_process` trigger before a recording starts,
+/// keeping one issued after this start request (same ordering rule as cancel).
+fn discard_stale_skip_post_process(start_at: Option<u128>) {
+    let skip_file = Config::runtime_dir().join(SKIP_POST_PROCESS_FILE);
+    if !skip_file.exists() {
+        return;
+    }
+    if cancel_targets_start(start_at, read_trigger_stamp(&skip_file)) {
+        tracing::debug!("Skip-post-process was issued after this start request; keeping it");
+        return;
+    }
+    let _ = std::fs::remove_file(&skip_file);
+}
+
+/// Poll for `record cancel` or `record stop --no-post-process` triggers while
+/// a post-processing command is running (#924).
+async fn wait_for_post_process_control() -> crate::output::post_process::PostProcessControl {
+    let mut tick = tokio::time::interval(Duration::from_millis(50));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        if check_cancel_requested() {
+            return crate::output::post_process::PostProcessControl::Cancel;
+        }
+        if check_skip_post_process_requested() {
+            return crate::output::post_process::PostProcessControl::Skip;
+        }
+    }
+}
+
+/// Result of running the post-processing stage on a finalized transcript.
+enum PostProcessStageOutcome {
+    Text(String),
+    Cancelled,
+}
+
 /// Whether a pending `record cancel` has a session to act on. Idle and
 /// outputting states are left alone: a trigger written while idle is
 /// consumed when the next capture starts (#606), not by this path.
@@ -482,29 +563,8 @@ fn peek_file_output_path(config: &Config) -> Option<PathBuf> {
     }
 }
 
-/// Read and consume the output mode override file
-/// Format: "type", "clipboard", "paste", "file", or "file:/path/to/file.txt"
-fn read_output_mode_override() -> Option<OutputOverride> {
-    let override_file = Config::runtime_dir().join("output_mode_override");
-    if !override_file.exists() {
-        return None;
-    }
-
-    let content = match std::fs::read_to_string(&override_file) {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::warn!("Failed to read output mode override file: {}", e);
-            return None;
-        }
-    };
-
-    // Consume the file (delete it after reading)
-    if let Err(e) = std::fs::remove_file(&override_file) {
-        tracing::warn!("Failed to remove output mode override file: {}", e);
-    }
-
-    let trimmed = content.trim();
-
+/// Parse the trimmed body of an `output_mode_override` value.
+fn parse_output_mode_override_value(trimmed: &str) -> Option<OutputOverride> {
     // Check for file mode with path: "file:/path/to/file.txt"
     if let Some(path) = trimmed.strip_prefix("file:") {
         let path = path.trim();
@@ -538,6 +598,30 @@ fn read_output_mode_override() -> Option<OutputOverride> {
             None
         }
     }
+}
+
+/// Read and consume the output mode override file
+/// Format: "type", "clipboard", "paste", "file", or "file:/path/to/file.txt"
+fn read_output_mode_override() -> Option<OutputOverride> {
+    let override_file = Config::runtime_dir().join("output_mode_override");
+    if !override_file.exists() {
+        return None;
+    }
+
+    let content = match std::fs::read_to_string(&override_file) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!("Failed to read output mode override file: {}", e);
+            return None;
+        }
+    };
+
+    // Consume the file (delete it after reading)
+    if let Err(e) = std::fs::remove_file(&override_file) {
+        tracing::warn!("Failed to remove output mode override file: {}", e);
+    }
+
+    parse_output_mode_override_value(content.trim())
 }
 
 /// The settings a profile's `post_process_command` runs with: the profile's
@@ -591,7 +675,7 @@ fn live_partial_output_error(error: &impl std::fmt::Display, setting: &str) -> S
 }
 
 /// Every override file a single recording can carry, in the runtime dir.
-const RECORDING_OVERRIDE_FILES: [&str; 7] = [
+const RECORDING_OVERRIDE_FILES: [&str; 9] = [
     "output_mode_override",
     "model_override",
     "language_override",
@@ -599,6 +683,8 @@ const RECORDING_OVERRIDE_FILES: [&str; 7] = [
     "auto_submit_override",
     "shift_enter_override",
     "smart_auto_submit_override",
+    "post_process_override",
+    SKIP_POST_PROCESS_FILE,
 ];
 
 fn discard_recording_overrides_in(runtime_dir: &std::path::Path) {
@@ -626,6 +712,8 @@ fn clear_previous_daemon_files(runtime_dir: &Path, state_file: Option<&Path>) {
         "no_osd_override",
         "no_feedback_override",
         "cancel",
+        RECOVER_TRIGGER_FILE,
+        RECOVER_RESULT_FILE,
         START_REQUEST_FILE,
     ] {
         let _ = std::fs::remove_file(runtime_dir.join(name));
@@ -1128,6 +1216,10 @@ fn copied_outcome(delivery: output::Delivery) -> Option<(osd::session::OutcomeKi
             osd::session::OutcomeKind::CopiedPasswordField,
             "Not typed into a password field.",
         )),
+        output::Delivery::CopiedWindowChanged => Some((
+            osd::session::OutcomeKind::CopiedWindowChanged,
+            "Original Hyprland window was not active for paste.",
+        )),
     }
 }
 
@@ -1377,10 +1469,22 @@ fn read_language_override() -> Option<String> {
     })
 }
 
+/// Whether a `voxtype record recover` trigger is waiting in the runtime dir.
+fn check_recover_requested() -> bool {
+    Config::runtime_dir().join(RECOVER_TRIGGER_FILE).exists()
+}
+
+/// Remove the `voxtype record recover` trigger file once the daemon has acted
+/// on it (after writing `recover_result` on immediate rejection, or once
+/// recovery transcription has been queued).
+fn remove_recover_trigger() {
+    let _ = std::fs::remove_file(Config::runtime_dir().join(RECOVER_TRIGGER_FILE));
+}
+
 /// The transcriber configuration a `record start --language` recording
 /// runs with, and the name its transcriber is cached under.
-#[derive(Clone)]
-struct LanguageOverride {
+#[derive(Debug, Clone)]
+pub(crate) struct LanguageOverride {
     /// Model and language, e.g. "large-v3-turbo (language de)". Keys the
     /// override cache and names the transcriber in messages.
     key: String,
@@ -1413,6 +1517,8 @@ struct DeferredOutput {
     original: String,
     /// Its history entry, committed once the text is delivered
     history: Option<crate::history::recorder::Pending>,
+    /// Start window pinned when the deferred dictation started recording
+    start_window: Option<output::focus::PinnedWindow>,
 }
 
 /// Main daemon that orchestrates all components
@@ -1454,6 +1560,9 @@ pub struct Daemon {
     /// engine and model it records with when it starts. `None` when the
     /// recording uses the configured language. See `prepare_for_recording`.
     recording_language: Option<LanguageOverride>,
+    /// Per-recording override from `record start|toggle --post-process` or
+    /// `--no-post-process` (#924). `None` follows `[output] post_process_enabled`.
+    recording_post_process: Option<bool>,
     post_processor: Option<PostProcessor>,
     /// Last post-processed text and when it was produced, for context in subsequent dictations
     last_dictation: Option<(String, Instant)>,
@@ -1500,6 +1609,30 @@ pub struct Daemon {
     /// this independently of the backend tap so a failed stream can fall back
     /// to ordinary batch transcription.
     streaming_recovery_audio: Vec<f32>,
+    /// Pre-roll samples at the front of `streaming_recovery_audio` (#1191).
+    streaming_pre_roll_samples: usize,
+    /// Open capture stream kept warm between dictations when
+    /// `[audio] warm_mic_secs > 0` (#1191).
+    warm_capture: Option<audio::pre_roll::WarmCapture>,
+    /// Pre-roll sample count prepended to the currently recording take (#1191).
+    current_take_pre_roll_samples: usize,
+    /// Pre-roll sample count at the front of `State::Transcribing { audio }`,
+    /// stripped before writing failed recordings (#1191).
+    transcribing_pre_roll_samples: usize,
+    /// Model override of the in-flight `State::Transcribing` take, preserved
+    /// if the user cancels during transcription and later recovers (#1193).
+    transcribing_model_override: Option<String>,
+    /// Single-slot in-memory buffer for `voxtype record recover` (#1193).
+    cancelled_take: cancel_recovery::CancelledTakeBuffer,
+    /// In-memory output overrides restored from a recovered cancelled take,
+    /// consulted before runtime override files so recovered takes never write
+    /// anything back to disk (#1193).
+    pending_output_overrides: Option<cancel_recovery::PendingOutputOverrides>,
+    /// True while transcribing/delivering a take started by `record recover`
+    /// so every exit path writes `recover_result` and `--wait` never hangs.
+    recovering_cancelled_take: bool,
+    #[cfg(test)]
+    test_focused_app: Option<String>,
     /// Deadline armed when the microphone stops while the backend drains.
     /// An absolute deadline survives unrelated select! iterations.
     streaming_stop_deadline: Option<tokio::time::Instant>,
@@ -1533,12 +1666,19 @@ pub struct Daemon {
     /// The GPU was quarantined when this daemon started, so its models may
     /// be on the CPU; they are reloaded once the quarantine ends.
     gpu_quarantined_at_start: bool,
-    // Background task for loading model on-demand
+    // Background task for loading model on-demand (or lazily reloading an
+    // idle-unloaded resident local model in the background while recording).
     model_load_task: Option<
         tokio::task::JoinHandle<
             std::result::Result<Arc<dyn Transcriber>, crate::error::TranscribeError>,
         >,
     >,
+    // Model name that a non-on-demand background Whisper reload in
+    // `model_load_task` should be adopted under when it completes (#940).
+    model_load_target: Option<String>,
+    // Timestamp of the most recent dictation, streaming, meeting, API, or
+    // model-load activity; drives `[inference] unload_after_idle_secs` (#940).
+    last_activity_at: Instant,
     // A failed on-demand load that eager chunking took from `model_load_task`
     // during recording; recording stop reports it in the task's place (#1217).
     model_load_error: Option<crate::error::TranscribeError>,
@@ -1615,6 +1755,8 @@ pub struct Daemon {
     eager_decoded: Arc<std::sync::atomic::AtomicBool>,
     // Voice Activity Detection (filters silence-only recordings)
     vad: Option<Arc<dyn crate::vad::VoiceActivityDetector>>,
+    // Active opt-in incremental Silero VAD worker for normal batch capture (#1276)
+    streaming_vad: Option<crate::vad::StreamingVadSession>,
     // Meeting mode daemon (optional, created when meeting starts)
     /// The running meeting, its chunks processed on the worker's thread
     meeting_daemon: Option<MeetingWorker>,
@@ -1782,14 +1924,15 @@ impl Daemon {
 
         if config.streaming_active() && !output::supports_streaming(&config.output) {
             tracing::warn!(
-                "Streaming is enabled, but the fcitx5 output driver can't stream. \
-                 Dictation runs in batch mode: text is committed when you finish."
+                "Streaming is enabled, but the configured input-method output driver \
+                 (fcitx5 / wl-ime-type) can't stream. Dictation runs in batch mode: \
+                 text is committed when you finish."
             );
         }
 
         if config.streaming_active()
             && output::supports_streaming(&config.output)
-            && config.output.post_process.is_some()
+            && config.output.active_post_process().is_some()
         {
             // [text] rules no longer belong in this warning: since the #669
             // fix they are applied when a streaming segment is committed, and
@@ -1817,20 +1960,29 @@ impl Daemon {
             );
         }
 
-        // Initialize post-processor if configured
-        let post_processor = config.output.active_post_process().map(|cfg| {
-            match cfg.llm() {
-                Some(llm) => tracing::warn!(
-                    "Post-processing enabled through the {} model backend, timeout={}ms. {}",
-                    llm.provider.as_str(),
-                    cfg.timeout_ms,
-                    crate::output::post_process::LATENCY_WARNING
-                ),
-                None => tracing::info!(
-                    "Post-processing enabled: command={:?}, timeout={}ms",
-                    cfg.command,
-                    cfg.timeout_ms
-                ),
+        // Build the post-processor whenever configured (even when globally
+        // disabled) so a single recording can opt back in with `--post-process`
+        // (#924). Execution is gated on `post_process_enabled` and per-recording
+        // overrides in `run_post_processing`.
+        let post_processor = config.output.configured_post_process().map(|cfg| {
+            if config.output.post_process_enabled {
+                match cfg.llm() {
+                    Some(llm) => tracing::warn!(
+                        "Post-processing enabled through the {} model backend, timeout={}ms. {}",
+                        llm.provider.as_str(),
+                        cfg.timeout_ms,
+                        crate::output::post_process::LATENCY_WARNING
+                    ),
+                    None => tracing::info!(
+                        "Post-processing enabled: command={:?}, timeout={}ms",
+                        cfg.command,
+                        cfg.timeout_ms
+                    ),
+                }
+            } else {
+                tracing::info!(
+                    "Post-processing is configured but disabled ([output] post_process_enabled = false)"
+                );
             }
             PostProcessor::new(cfg)
         });
@@ -1885,6 +2037,7 @@ impl Daemon {
             vocabularies,
             recording_profile: None,
             recording_language: None,
+            recording_post_process: None,
             post_processor,
             last_dictation: None,
             level_hub: None,
@@ -1898,6 +2051,16 @@ impl Daemon {
             streaming_drain_pump: None,
             streaming_preview: None,
             streaming_recovery_audio: Vec::new(),
+            streaming_pre_roll_samples: 0,
+            warm_capture: None,
+            current_take_pre_roll_samples: 0,
+            transcribing_pre_roll_samples: 0,
+            transcribing_model_override: None,
+            cancelled_take: cancel_recovery::CancelledTakeBuffer::new(),
+            pending_output_overrides: None,
+            recovering_cancelled_take: false,
+            #[cfg(test)]
+            test_focused_app: None,
             streaming_stop_deadline: None,
             streaming_recovery_file_output_path: None,
             disowned_streaming_chain: None,
@@ -1913,6 +2076,8 @@ impl Daemon {
             model_failed_at_startup: false,
             gpu_quarantined_at_start: false,
             model_load_task: None,
+            model_load_target: None,
+            last_activity_at: Instant::now(),
             model_load_error: None,
             override_cache: None,
             override_load_task: None,
@@ -1944,6 +2109,7 @@ impl Daemon {
             eager_chunk_tasks: Vec::new(),
             eager_decoded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             vad,
+            streaming_vad: None,
             meeting_daemon: None,
             meeting_resume: None,
             meeting_spool: None,
@@ -2439,7 +2605,8 @@ impl Daemon {
             let decided = match outcome {
                 OutcomeKind::Ok
                 | OutcomeKind::CopiedNoTextField
-                | OutcomeKind::CopiedPasswordField => Outcome::Delivered,
+                | OutcomeKind::CopiedPasswordField
+                | OutcomeKind::CopiedWindowChanged => Outcome::Delivered,
                 OutcomeKind::NoSpeech => Outcome::NoSpeech,
                 OutcomeKind::TooShort => Outcome::TooShort,
                 OutcomeKind::Empty => Outcome::Empty,
@@ -2517,17 +2684,181 @@ impl Daemon {
         self.dead_input_rx = None;
     }
 
+    /// Whether the current batch capture should run incremental Silero VAD (#1276).
+    fn should_use_streaming_vad(&self) -> bool {
+        self.config.vad.enabled
+            && self.config.vad.streaming_check
+            && !self.config.eager_enabled()
+            && self.vad.is_some()
+    }
+
     /// Hold the "listening" cues until the device delivers real samples
     /// (see [`audio::wait_for_signal`]). Returns the chunk that proved the
     /// device warm, which the caller must hand to the chunk pump.
+    ///
+    /// On cold starts, emits a PipeWire idle-suspension warning (#817) if
+    /// reaching the first live audio frame took longer than 200 ms.
     async fn await_device_warmup(
         &self,
         chunk_rx: &mut tokio::sync::mpsc::Receiver<Vec<f32>>,
+        capture_started: Instant,
     ) -> Option<Vec<f32>> {
         if !self.config.audio.wait_for_device {
+            if let Some(warning) = audio::pre_roll::cold_start_wakeup_warning(
+                capture_started.elapsed(),
+                self.config.audio.effective_warm_mic_secs(),
+            ) {
+                tracing::warn!("{warning}");
+            }
             return None;
         }
-        audio::wait_for_signal(chunk_rx, DEVICE_WARMUP_TIMEOUT).await
+        let chunk = audio::wait_for_signal(chunk_rx, DEVICE_WARMUP_TIMEOUT).await;
+        if chunk.is_some() {
+            if let Some(warning) = audio::pre_roll::cold_start_wakeup_warning(
+                capture_started.elapsed(),
+                self.config.audio.effective_warm_mic_secs(),
+            ) {
+                tracing::warn!("{warning}");
+            }
+        }
+        chunk
+    }
+
+    /// Expiry deadline for the parked warm microphone stream, if one is open.
+    fn warm_capture_deadline(&self) -> Option<tokio::time::Instant> {
+        self.warm_capture.as_ref().map(|w| w.expires_at)
+    }
+
+    /// Close any warm microphone stream cleanly (#1191).
+    async fn teardown_warm_capture(&mut self, reason: &str) {
+        if let Some(mut warm) = self.warm_capture.take() {
+            tracing::debug!(reason, device = %warm.device, "Closing warm microphone stream");
+            let _ = warm.capture.stop().await;
+        }
+    }
+
+    /// If `config.toml` changed while idle and altered the configured audio
+    /// device, sample rate, or disabled `warm_mic_secs`, tear down any open
+    /// warm capture stream immediately (#1191).
+    async fn check_warm_capture_config_changed(&mut self, idle: bool) {
+        if !idle || self.warm_capture.is_none() {
+            return;
+        }
+        let Some(path) = self.config_path.as_deref() else {
+            return;
+        };
+        let Ok(file) = crate::config::load_config(Some(path)) else {
+            return;
+        };
+        let changed = self.warm_capture.as_ref().is_some_and(|warm| {
+            file.audio.effective_warm_mic_secs() == 0
+                || file.audio.device != warm.device
+                || file.audio.sample_rate != warm.sample_rate
+        });
+        if changed {
+            self.teardown_warm_capture("audio config changed on disk")
+                .await;
+        }
+    }
+
+    /// Attempt to reuse the parked warm capture stream for a new take with
+    /// zero PipeWire wake-up gap (#1191). Returns `None` on cold starts, after
+    /// expiry, on device/sample-rate change, or if the warm stream died.
+    async fn try_take_warm_capture(
+        &mut self,
+        retention: audio::CaptureRetention,
+    ) -> Option<(Box<dyn AudioCapture>, audio::WarmResume)> {
+        let mut warm = self.warm_capture.take()?;
+        let warm_secs = self.config.audio.effective_warm_mic_secs();
+        if !warm.is_reusable_at(
+            &self.config.audio.device,
+            self.config.audio.sample_rate,
+            warm_secs,
+            tokio::time::Instant::now(),
+        ) {
+            tracing::debug!(
+                warm_device = %warm.device,
+                configured_device = %self.config.audio.device,
+                "Warm microphone stream no longer valid; closing before cold start"
+            );
+            let _ = warm.capture.stop().await;
+            return None;
+        }
+        match warm.capture.resume_warm(retention).await {
+            Ok(resumed) => {
+                tracing::debug!(
+                    pre_roll_samples = resumed.pre_roll.len(),
+                    device = %warm.device,
+                    "Reusing warm microphone stream"
+                );
+                Some((warm.capture, resumed))
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "Warm microphone stream unavailable ({error}); opening fresh capture"
+                );
+                let _ = warm.capture.stop().await;
+                None
+            }
+        }
+    }
+
+    /// End a take's capture, keeping the stream warm for `warm_mic_secs` when
+    /// enabled and `allow_warm` is true (normal stop or clean cancel), or
+    /// stopping it outright otherwise (#1191).
+    async fn finish_capture(
+        &mut self,
+        mut capture: Box<dyn AudioCapture>,
+        allow_warm: bool,
+    ) -> std::result::Result<Vec<f32>, crate::error::AudioError> {
+        let warm_secs = self.config.audio.effective_warm_mic_secs();
+        if allow_warm && warm_secs > 0 && self.meeting_daemon.is_none() {
+            self.teardown_warm_capture("replacing prior warm stream")
+                .await;
+            let pre_roll_ms = self.config.audio.effective_pre_roll_ms();
+            let (samples, kept_warm) = capture.park_warm(pre_roll_ms).await?;
+            if kept_warm {
+                self.warm_capture = Some(audio::pre_roll::WarmCapture {
+                    capture,
+                    device: self.config.audio.device.clone(),
+                    sample_rate: self.config.audio.sample_rate,
+                    expires_at: tokio::time::Instant::now() + Duration::from_secs(warm_secs),
+                });
+            }
+            Ok(samples)
+        } else {
+            capture.stop().await
+        }
+    }
+
+    /// Like [`Self::await_device_warmup`], also collecting any leading
+    /// all-zero chunks skipped during warm-up so incremental VAD observes the
+    /// exact prefix stored in the capture buffer.
+    async fn await_device_warmup_with_skipped(
+        &self,
+        chunk_rx: &mut tokio::sync::mpsc::Receiver<Vec<f32>>,
+        capture_started: Instant,
+    ) -> (Option<Vec<f32>>, Vec<Vec<f32>>) {
+        if !self.config.audio.wait_for_device {
+            if let Some(warning) = audio::pre_roll::cold_start_wakeup_warning(
+                capture_started.elapsed(),
+                self.config.audio.effective_warm_mic_secs(),
+            ) {
+                tracing::warn!("{warning}");
+            }
+            return (None, Vec::new());
+        }
+        let (chunk, skipped) =
+            audio::wait_for_signal_with_skipped(chunk_rx, DEVICE_WARMUP_TIMEOUT).await;
+        if chunk.is_some() {
+            if let Some(warning) = audio::pre_roll::cold_start_wakeup_warning(
+                capture_started.elapsed(),
+                self.config.audio.effective_warm_mic_secs(),
+            ) {
+                tracing::warn!("{warning}");
+            }
+        }
+        (chunk, skipped)
     }
 
     /// Start a batch (non-streaming) audio capture. `track_silence` arms
@@ -2548,13 +2879,71 @@ impl Daemon {
         // ever apply to a recording that was live, or already requested,
         // when it was issued (#606).
         discard_stale_cancel(self.start_request);
+        discard_stale_skip_post_process(self.start_request);
         #[cfg(test)]
-        let capture = match self.history_test_capture.take() {
+        let test_capture = self.history_test_capture.take();
+        #[cfg(not(test))]
+        let test_capture: Option<Box<dyn AudioCapture>> = None;
+
+        if test_capture.is_none() {
+            if let Some((capture, resumed)) = self
+                .try_take_warm_capture(audio::CaptureRetention::Retain)
+                .await
+            {
+                self.current_take_pre_roll_samples = resumed.pre_roll.len();
+                self.is_external_trigger = track_silence;
+                let speech_tracker = self.new_speech_tracker(track_silence);
+                self.silence_tracker = speech_tracker.clone();
+                let guard = self.start_dead_input_guard();
+                let sink = self.level_hub.as_ref().map(|hub| hub.frame_sink());
+
+                if let Some(handle) = self.level_emitter_task.take() {
+                    handle.abort();
+                }
+                self.streaming_vad = None;
+                let mut vad_tap = None;
+                if self.should_use_streaming_vad() {
+                    if let Some(mut session) = self
+                        .vad
+                        .as_ref()
+                        .and_then(|vad| vad.start_streaming_session())
+                    {
+                        if let Some(tap) = session.take_tap() {
+                            if !resumed.pre_roll.is_empty() {
+                                tap.try_send(resumed.pre_roll);
+                            }
+                            vad_tap = Some(tap);
+                            self.streaming_vad = Some(session);
+                        }
+                    }
+                }
+                if audio::levels::needs_chunk_pump(
+                    sink.is_some(),
+                    speech_tracker.is_some(),
+                    guard.is_some(),
+                    vad_tap.is_some(),
+                ) {
+                    self.level_emitter_task = Some(audio::levels::spawn_chunk_pump_with_vad_tap(
+                        resumed.chunk_rx,
+                        None,
+                        sink,
+                        None,
+                        speech_tracker,
+                        guard,
+                        vad_tap,
+                    ));
+                }
+                self.capture_notices.clear();
+                return Ok(capture);
+            }
+        }
+
+        self.current_take_pre_roll_samples = 0;
+        let capture = match test_capture {
             Some(capture) => Ok(capture),
             None => audio::create_capture(&self.config.audio),
         };
-        #[cfg(not(test))]
-        let capture = audio::create_capture(&self.config.audio);
+        let capture_started = Instant::now();
         match capture {
             Ok(mut capture) => match capture.start().await {
                 Ok(mut chunk_rx) => {
@@ -2566,32 +2955,55 @@ impl Daemon {
                     // independently of this channel. The warm chunk goes to
                     // the chunk pump below, so the OSD, the silence tracker
                     // and the dead-input guard see the first real samples.
-                    let warm_chunk = self.await_device_warmup(&mut chunk_rx).await;
+                    let (warm_chunk, skipped_zero_chunks) = self
+                        .await_device_warmup_with_skipped(&mut chunk_rx, capture_started)
+                        .await;
                     self.is_external_trigger = track_silence;
                     let speech_tracker = self.new_speech_tracker(track_silence);
                     self.silence_tracker = speech_tracker.clone();
                     let guard = self.start_dead_input_guard();
                     let sink = self.level_hub.as_ref().map(|hub| hub.frame_sink());
 
-                    // Cancel any prior emitter (defensive; should be idle).
+                    // Cancel any prior emitter and incremental VAD session (defensive).
                     if let Some(handle) = self.level_emitter_task.take() {
                         handle.abort();
                     }
+                    self.streaming_vad = None;
+                    let mut vad_tap = None;
+                    if self.should_use_streaming_vad() {
+                        if let Some(mut session) = self
+                            .vad
+                            .as_ref()
+                            .and_then(|vad| vad.start_streaming_session())
+                        {
+                            if let Some(tap) = session.take_tap() {
+                                for zeros in skipped_zero_chunks {
+                                    tap.try_send(zeros);
+                                }
+                                vad_tap = Some(tap);
+                                self.streaming_vad = Some(session);
+                            }
+                        }
+                    }
+
                     // With no consumer, chunk_rx is dropped, as it was before
                     // silence tracking and the dead-input guard existed.
                     if audio::levels::needs_chunk_pump(
                         sink.is_some(),
                         speech_tracker.is_some(),
                         guard.is_some(),
+                        vad_tap.is_some(),
                     ) {
-                        self.level_emitter_task = Some(audio::levels::spawn_chunk_pump(
-                            chunk_rx,
-                            warm_chunk,
-                            sink,
-                            None,
-                            speech_tracker,
-                            guard,
-                        ));
+                        self.level_emitter_task =
+                            Some(audio::levels::spawn_chunk_pump_with_vad_tap(
+                                chunk_rx,
+                                warm_chunk,
+                                sink,
+                                None,
+                                speech_tracker,
+                                guard,
+                                vad_tap,
+                            ));
                     }
                     self.capture_notices.clear();
                     Ok(capture)
@@ -2721,6 +3133,7 @@ impl Daemon {
         // an is_recording() state, so a leftover cancel file would kill the
         // session moments after it starts. See #606.
         discard_stale_cancel(self.start_request);
+        discard_stale_skip_post_process(self.start_request);
         // An override model, or an override language (#484), has its own
         // transcriber, which records in batch mode; streaming would run the
         // default model in the configured language instead.
@@ -2740,19 +3153,27 @@ impl Daemon {
             return false;
         }
         // Clone out of the field so the borrow doesn't overlap the
-        // `&mut self` capture start below.
-        let Some(transcriber) = self.transcriber_preloaded.clone() else {
-            return false;
+        // `&mut self` capture start below. When an idle unload (#940) or a
+        // fresh setup left `transcriber_preloaded` empty, reload it here so
+        // streaming mode is preserved across idle unloads.
+        let transcriber = match self.transcriber_preloaded.clone() {
+            Some(transcriber) => transcriber,
+            None => match self.reload_resident_transcriber_for_streaming().await {
+                Some(transcriber) => transcriber,
+                None => return false,
+            },
         };
         if transcriber.as_streaming().is_none() {
             return false;
         }
+        self.note_activity();
         // For the Whisper engine, prepare_for_recording hands the terms to the
         // model manager, which keeps them only for a gpu_isolation worker, so
         // this adapter never gets them there; a recovery may also have left
         // other terms on it.
         transcriber.set_vocabulary(&self.recording_vocabulary_terms());
         self.streaming_recovery_audio.clear();
+        self.streaming_pre_roll_samples = 0;
         self.streaming_stop_deadline = None;
         self.streaming_recovery_file_output_path = None;
         self.disowned_streaming_chain = None;
@@ -2932,30 +3353,53 @@ impl Daemon {
             self.start_transcription_task(state, audio_capture, model_override)
                 .await;
         } else if state.is_eager_recording() {
-            // Handle eager recording stop via external trigger - extract model_override first
-            let model_override = match &*state {
-                State::EagerRecording { model_override, .. } => model_override.clone(),
-                _ => None,
-            };
+            self.stop_eager_recording(state, audio_capture, eager_transcriber, None)
+                .await;
+        }
+    }
 
-            let duration = state.recording_duration().unwrap_or_default();
+    /// Stop an active eager recording, drain remaining samples, transcribe any
+    /// tail, and deliver or clean up. Shared by push-to-talk release, toggle
+    /// stop, external trigger / silence stop, and the max-duration cap so
+    /// `eager_transcriber`, `active_transcriber`, and error teardown cannot
+    /// drift across paths (#1203).
+    async fn stop_eager_recording(
+        &mut self,
+        state: &mut State,
+        audio_capture: &mut Option<Box<dyn AudioCapture>>,
+        eager_transcriber: &mut Option<Arc<dyn Transcriber>>,
+        capped_at: Option<Duration>,
+    ) {
+        let model_override = match &*state {
+            State::EagerRecording { model_override, .. } => model_override.clone(),
+            _ => return,
+        };
+
+        let duration = state.recording_duration().unwrap_or_default();
+        if capped_at.is_none() {
             tracing::info!("Eager recording stopped ({:.1}s)", duration.as_secs_f32());
+        }
 
-            // Stop audio capture and get remaining samples
-            if let Some(mut capture) = audio_capture.take() {
-                if let Ok(final_samples) = capture.stop().await {
-                    if let State::EagerRecording {
-                        accumulated_audio, ..
-                    } = state
-                    {
-                        accumulated_audio.extend(final_samples);
-                    }
+        // Take the cached chunk transcriber up front so every exit path (error,
+        // empty, or normal output) leaves `*eager_transcriber` cleared.
+        let cached_transcriber = eager_transcriber.take();
+
+        // Stop audio capture (or park warm) and get remaining samples
+        self.current_take_pre_roll_samples = 0;
+        if let Some(capture) = audio_capture.take() {
+            if let Ok(final_samples) = self.finish_capture(capture, true).await {
+                if let State::EagerRecording {
+                    accumulated_audio, ..
+                } = state
+                {
+                    accumulated_audio.extend(final_samples);
                 }
             }
-            self.restore_recording_media();
+        }
+        self.restore_recording_media();
 
+        if capped_at.is_none() {
             self.play_feedback(SoundEvent::RecordingStop);
-
             end_recording_notification(
                 "Recording Stopped",
                 "Transcribing...",
@@ -2963,35 +3407,44 @@ impl Daemon {
                 self.config.engine,
             )
             .await;
-
-            let transcriber = if let Some(selected) = eager_transcriber.as_ref() {
-                selected.clone()
-            } else {
-                match self
-                    .get_transcriber_for_recording(model_override.as_deref())
-                    .await
-                {
-                    Ok(t) => t,
-                    Err(()) => {
-                        *state = State::Idle;
-                        self.update_state("idle");
-                        return;
-                    }
-                }
-            };
-
-            self.update_state("transcribing");
-
-            if let Some(text) = self.finish_eager_recording(state, transcriber).await {
-                *state = State::Transcribing { audio: Vec::new() };
-                self.handle_transcription_result(state, Ok(Ok(text))).await;
-            } else {
-                tracing::debug!("Eager recording produced empty result");
-                self.active_transcriber = None;
-                self.finish_empty_eager_recording(state).await;
-            }
-            *eager_transcriber = None;
         }
+
+        let transcriber = if let Some(selected) = cached_transcriber {
+            selected
+        } else {
+            match self
+                .get_transcriber_for_recording(model_override.as_deref())
+                .await
+            {
+                Ok(t) => t,
+                Err(()) => {
+                    for (_, task) in self.eager_chunk_tasks.drain(..) {
+                        task.abort();
+                    }
+                    self.active_transcriber = None;
+                    self.reset_to_idle(state, output::PostOutputOutcome::Error)
+                        .await;
+                    return;
+                }
+            }
+        };
+
+        self.update_state("transcribing");
+        if let Some(max_duration) = capped_at {
+            self.notify_recording_capped(max_duration).await;
+        }
+
+        if let Some(text) = self.finish_eager_recording(state, transcriber).await {
+            *state = State::Transcribing { audio: Vec::new() };
+            self.handle_transcription_result(state, Ok(Ok(text))).await;
+        } else {
+            tracing::debug!(
+                "Eager recording{} produced empty result",
+                if capped_at.is_some() { " timeout" } else { "" }
+            );
+            self.finish_empty_eager_recording(state).await;
+        }
+        self.note_activity();
     }
 
     /// End a streaming session gracefully (called when the backend emits
@@ -3032,18 +3485,26 @@ impl Daemon {
     }
 
     /// Early-stop the streaming capture: cut audio flow to the backend,
-    /// retain the capture's complete sample buffer for recovery, start the
-    /// OSD silence pump, and stop the mic.
+    /// retain the capture's complete sample buffer when enabled, start the
+    /// OSD silence pump, and stop (or park warm) the mic.
     async fn stop_streaming_capture(&mut self, audio_capture: &mut Option<Box<dyn AudioCapture>>) {
         self.disarm_dead_input_guard();
         self.cut_streaming_audio();
         self.start_streaming_drain_pump();
-        if let Some(mut capture) = audio_capture.take() {
-            match capture.stop().await {
+        if let Some(capture) = audio_capture.take() {
+            let pre_roll_samples = std::mem::take(&mut self.current_take_pre_roll_samples);
+            let live_counter = capture.captured_samples();
+            match self.finish_capture(capture, true).await {
                 Ok(samples) => {
-                    self.history_note(|pending| pending.entry.audio_ms = samples.len() as u64 / 16);
+                    let sample_count = if !samples.is_empty() {
+                        audio::pre_roll::live_sample_count(samples.len(), pre_roll_samples) as u64
+                    } else {
+                        live_counter.unwrap_or(0)
+                    };
+                    self.history_note(|pending| pending.entry.audio_ms = sample_count / 16);
                     // Kept for `end_streaming`, which recovers the dictation
                     // from it if the backend fails before typing anything.
+                    self.streaming_pre_roll_samples = pre_roll_samples;
                     self.streaming_recovery_audio = samples;
                 }
                 Err(error) => tracing::warn!("Streaming capture stop failed: {}", error),
@@ -3097,6 +3558,7 @@ impl Daemon {
         streaming_session: &mut Option<StreamingSession>,
         streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
     ) {
+        self.note_activity();
         // File-output sessions (`--file=path`) accumulate into
         // finalized_text via the `_silent` session methods
         // instead of typing through `chain` — there's no
@@ -3456,6 +3918,7 @@ impl Daemon {
         streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
         reason: StreamingEndReason,
     ) {
+        self.note_activity();
         // The last words land before the session goes; the file is emptied
         // when the dictation is over (see update_state).
         if let Some(mut preview) = self.streaming_preview.take() {
@@ -3878,13 +4341,17 @@ impl Daemon {
         // A buffered session left the override for the batch result path,
         // and passes `None` here.
         self.streaming_recovery_file_output_path = file_output_path;
-        self.history_note(|p| p.transcribing(samples.len()));
+        let pre_roll_samples = std::mem::take(&mut self.streaming_pre_roll_samples);
+        let live_samples = audio::pre_roll::live_sample_count(samples.len(), pre_roll_samples);
+        self.history_note(|p| p.transcribing(live_samples));
 
+        let live_duration = live_samples as f32 / 16000.0;
         let mut audio_duration = samples.len() as f32 / 16000.0;
-        if audio_duration < 0.3 {
+        if live_duration < 0.3 {
             tracing::debug!(
-                "Recovered recording too short ({:.2}s), ignoring",
-                audio_duration
+                "Recovered recording too short ({:.2}s live, {} pre-roll samples), ignoring",
+                live_duration,
+                pre_roll_samples
             );
             self.publish_empty_outcome();
             self.publish_osd_outcome(osd::session::OutcomeKind::TooShort, 0);
@@ -3933,6 +4400,7 @@ impl Daemon {
             audio_duration,
             fallback
         );
+        self.transcribing_pre_roll_samples = pre_roll_samples;
         *state = State::Transcribing {
             audio: samples.clone(),
         };
@@ -3984,6 +4452,286 @@ impl Daemon {
         .await;
     }
 
+    /// Current `[history]` settings refreshed from disk (so `voxtype history pause`
+    /// takes effect immediately on the next cancel/recover check).
+    fn current_history_config(&self) -> crate::config::HistoryConfig {
+        let mut recorder = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        recorder.refresh().clone()
+    }
+
+    /// Whether the current take is private (history paused or focused in an
+    /// excluded app such as a password manager) and must not be buffered in
+    /// [`CancelledTakeBuffer`] (#1193).
+    async fn is_current_take_private(&self) -> bool {
+        let history = self.current_history_config();
+        #[cfg(test)]
+        {
+            let apps: Vec<&str> = self.test_focused_app.as_deref().into_iter().collect();
+            cancel_recovery::is_private_take(&history, &apps)
+        }
+        #[cfg(not(test))]
+        {
+            let focused = crate::history::focus::focused_window().await;
+            let apps: Vec<&str> = focused
+                .as_ref()
+                .map(|w| w.app.as_str())
+                .into_iter()
+                .collect();
+            cancel_recovery::is_private_take(&history, &apps)
+        }
+    }
+
+    /// Snapshot pending per-recording output overrides without deleting the
+    /// runtime files (used before `discard_recording_overrides` on cancel).
+    fn snapshot_output_overrides(
+        &self,
+        file_output_path: Option<&Path>,
+    ) -> cancel_recovery::PendingOutputOverrides {
+        let mut overrides = self.pending_output_overrides.clone().unwrap_or_else(|| {
+            cancel_recovery::PendingOutputOverrides::peek_from_dir(&Config::runtime_dir())
+        });
+        if overrides.output_mode_raw.is_none() {
+            if let Some(path) = file_output_path {
+                overrides.output_mode_raw = Some(format!("file:{}", path.display()));
+            }
+        }
+        overrides
+    }
+
+    /// Publish `recover_result` if the current dictation was started by
+    /// `voxtype record recover`, so `--wait` never hangs on any exit path.
+    fn finish_recover_result(&mut self, status: &str, chars: usize, message: Option<&str>) {
+        if std::mem::take(&mut self.recovering_cancelled_take) {
+            cancel_recovery::write_recover_result(&Config::runtime_dir(), status, chars, message);
+        }
+    }
+
+    /// Evaluate a cancelled take and hold it in memory if it meets the
+    /// privacy, duration (>= 2.0 s live), and speech (>= 1.0 s) criteria (#1193).
+    async fn consider_buffer_cancelled_take(
+        &mut self,
+        samples: Vec<f32>,
+        pre_roll_samples: usize,
+        context: cancel_recovery::CancelledTakeContext,
+    ) {
+        if samples.is_empty() {
+            return;
+        }
+        let is_private = self.is_current_take_private().await;
+        let live_secs =
+            audio::pre_roll::live_sample_count(samples.len(), pre_roll_samples) as f32 / 16_000.0;
+        let decision = self.cancelled_take.consider_store(
+            cancel_recovery::CancelledTake {
+                samples,
+                pre_roll_samples,
+                context,
+            },
+            self.vad.as_deref(),
+            &self.config.vad,
+            is_private,
+            Instant::now(),
+        );
+        match decision {
+            cancel_recovery::StoreDecision::Stored => tracing::info!(
+                "Kept cancelled dictation in memory ({:.1}s live audio; run `voxtype record recover` within 10 minutes)",
+                live_secs
+            ),
+            cancel_recovery::StoreDecision::SkippedPrivate => tracing::debug!(
+                "Cancelled dictation not buffered for recovery (private session or excluded app)"
+            ),
+            cancel_recovery::StoreDecision::SkippedTooShort => tracing::debug!(
+                "Cancelled dictation not buffered for recovery ({:.2}s live < {:.1}s)",
+                live_secs,
+                cancel_recovery::MIN_TOTAL_DURATION_SECS
+            ),
+            cancel_recovery::StoreDecision::SkippedInsufficientSpeech => tracing::debug!(
+                "Cancelled dictation not buffered for recovery (less than {:.1}s of speech)",
+                cancel_recovery::MIN_SPEECH_DURATION_SECS
+            ),
+        }
+    }
+
+    /// Prepare the configured transcriber for a recovered cancelled take when
+    /// `on_demand_loading` is enabled and no language/separate-model/setup load
+    /// is already handling it (#1193).
+    fn prepare_model_for_recovery(&mut self, model_override: Option<&str>) {
+        if self.recording_language.is_some() || self.setup_loading() {
+            return;
+        }
+        if let Some(name) = model_override {
+            if matches!(
+                model_catalog::override_route(&self.config, name),
+                Ok(model_catalog::OverrideRoute::Separate { .. })
+            ) {
+                return;
+            }
+        }
+        if !self.config.on_demand_loading() || self.model_load_task.is_some() {
+            return;
+        }
+        let vocabulary = self.recording_vocabulary_terms();
+        self.model_load_error = None;
+        match self.dispatch_engine() {
+            crate::config::TranscriptionEngine::Whisper => {
+                let config = self.config.whisper.clone();
+                let inference = self.config.inference.clone();
+                let config_path = self.config_path.clone();
+                let model_to_load = model_override.map(str::to_string);
+                self.model_load_task = Some(tokio::task::spawn_blocking(move || {
+                    let mut temp_manager =
+                        ModelManager::new(&config, config_path).with_inference(&inference);
+                    let transcriber = temp_manager.get_transcriber(model_to_load.as_deref())?;
+                    transcriber.set_vocabulary(&vocabulary);
+                    Ok(transcriber)
+                }));
+            }
+            _ => {
+                let config = self.config.clone();
+                self.model_load_task = Some(tokio::task::spawn_blocking(move || {
+                    let transcriber: Arc<dyn Transcriber> =
+                        Arc::from(crate::transcribe::create_transcriber(&config)?);
+                    transcriber.set_vocabulary(&vocabulary);
+                    Ok(transcriber)
+                }));
+            }
+        }
+    }
+
+    /// Handle a `voxtype record recover` trigger: restore the buffered
+    /// cancelled take (if any, not expired, and not paused) and transcribe +
+    /// deliver it with its original context (#1193).
+    async fn recover_cancelled_take(&mut self, state: &mut State) {
+        if !state.is_idle() {
+            let msg = format!(
+                "Cannot recover cancelled dictation while daemon is {} (stop or cancel it first).",
+                state
+            );
+            tracing::info!("{msg}");
+            cancel_recovery::write_recover_result(&Config::runtime_dir(), "error", 0, Some(&msg));
+            remove_recover_trigger();
+            notification::send_status(
+                "Nothing recovered",
+                &msg,
+                &self.config.output.notification.urgency,
+                Lifetime::Millis(4000),
+            )
+            .await;
+            return;
+        }
+
+        // If the user paused history after cancelling, drop any buffered take
+        // rather than surfacing it.
+        if self.current_history_config().paused {
+            self.cancelled_take.clear();
+        }
+
+        let Some(take) = self.cancelled_take.take() else {
+            let msg = "No recoverable cancelled dictation is available (nothing was cancelled, \
+                       it was too short or private, or the 10-minute recovery window expired).";
+            tracing::info!("{msg}");
+            cancel_recovery::write_recover_result(&Config::runtime_dir(), "empty", 0, Some(msg));
+            remove_recover_trigger();
+            self.play_feedback(SoundEvent::Error);
+            notification::send_status(
+                "Nothing to recover",
+                "No recent cancelled dictation is available to recover.",
+                &self.config.output.notification.urgency,
+                Lifetime::Millis(4000),
+            )
+            .await;
+            return;
+        };
+
+        // Trigger acknowledged: `recover_result` will be published once
+        // transcription and delivery finish (or fail).
+        remove_recover_trigger();
+
+        let cancel_recovery::CancelledTake {
+            mut samples,
+            pre_roll_samples,
+            context,
+        } = take;
+
+        self.select_setup_for_recording(context.profile.as_deref())
+            .await;
+        self.recording_profile = context.profile;
+        self.vocabularies
+            .refresh_for_profile(self.recording_profile.as_deref());
+        self.recording_language = context.language_override;
+        self.recording_post_process = context.post_process_override;
+        self.pending_output_overrides =
+            (!context.output_overrides.is_empty()).then_some(context.output_overrides);
+        self.pinned_start_window = context.start_window;
+        self.session_text_is_english = match &self.recording_language {
+            Some(language) => crate::setup::lard::is_english(language.config.text_language()),
+            None => self.override_text_is_english(context.model_override.as_deref()),
+        };
+        self.recovering_cancelled_take = true;
+
+        let mut speech_secs: Option<f32> = None;
+        if let Some(ref vad) = self.vad {
+            match vad.detect(&samples) {
+                Ok(result) if result.has_speech => {
+                    speech_secs = Some(result.speech_duration_secs);
+                    let _ = crate::vad::trim_trailing_silence(&mut samples, &result);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        "VAD trim failed on recovered cancelled take, proceeding anyway: {error}"
+                    );
+                }
+            }
+        }
+
+        let live_samples = audio::pre_roll::live_sample_count(samples.len(), pre_roll_samples);
+        let audio_duration = samples.len() as f32 / 16_000.0;
+        tracing::info!(
+            "Recovering cancelled dictation ({:.1}s of audio)...",
+            audio_duration
+        );
+
+        let model_override = context.model_override;
+        self.prepare_model_for_recovery(model_override.as_deref());
+
+        self.dictation_timing = Some(DictationTiming {
+            audio_secs: audio_duration,
+            speech_secs,
+        });
+        self.transcribing_pre_roll_samples = pre_roll_samples;
+        self.transcribing_model_override = model_override.clone();
+        *state = State::Transcribing {
+            audio: samples.clone(),
+        };
+        self.history_begin(state);
+        self.history_note(|p| p.transcribing(live_samples));
+        self.update_state("transcribing");
+
+        let transcriber = match self
+            .get_transcriber_for_recording(model_override.as_deref())
+            .await
+        {
+            Ok(transcriber) => transcriber,
+            Err(()) => {
+                self.history_note(|p| {
+                    p.outcome(
+                        crate::history::Outcome::TranscriptionFailed,
+                        Some("the model could not be loaded".into()),
+                    )
+                });
+                self.finish_recover_result("error", 0, Some("the model could not be loaded"));
+                self.reset_to_idle(state, output::PostOutputOutcome::Error)
+                    .await;
+                return;
+            }
+        };
+
+        self.active_transcriber = Some(transcriber.clone());
+        self.transcription_task = Some(tokio::task::spawn_blocking(move || {
+            transcriber.transcribe(&samples)
+        }));
+    }
+
     /// Carry out a `voxtype record cancel` trigger against whatever session is
     /// live: discard a recording (batch, eager, or streaming) or abort a
     /// transcription. The caller has already consumed the trigger file.
@@ -3997,6 +4745,29 @@ impl Daemon {
         streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
         eager_transcriber: &mut Option<Arc<dyn Transcriber>>,
     ) {
+        self.cancel_requested_session_with_recovery(
+            state,
+            audio_capture,
+            streaming_handle,
+            streaming_session,
+            streaming_chain,
+            eager_transcriber,
+            true,
+        )
+        .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn cancel_requested_session_with_recovery(
+        &mut self,
+        state: &mut State,
+        audio_capture: &mut Option<Box<dyn AudioCapture>>,
+        streaming_handle: &mut Option<StreamHandle>,
+        streaming_session: &mut Option<StreamingSession>,
+        streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
+        eager_transcriber: &mut Option<Arc<dyn Transcriber>>,
+        allow_recovery: bool,
+    ) {
         self.disarm_dead_input_guard();
 
         if state.is_streaming() {
@@ -4009,6 +4780,7 @@ impl Daemon {
                 streaming_session,
                 streaming_chain,
                 "Recording discarded",
+                allow_recovery,
             )
             .await;
             return;
@@ -4017,11 +4789,52 @@ impl Daemon {
         if state.is_recording() {
             tracing::info!("Recording cancelled");
 
-            // Stop recording and discard audio
-            if let Some(mut capture) = audio_capture.take() {
-                let _ = capture.stop().await;
-            }
+            self.stop_level_emitter();
+            self.streaming_vad = None;
+
+            let pre_roll_samples = std::mem::take(&mut self.current_take_pre_roll_samples);
+            let (model_override, eager_samples) = match state {
+                State::Recording { model_override, .. } => (model_override.clone(), Vec::new()),
+                State::EagerRecording {
+                    model_override,
+                    accumulated_audio,
+                    ..
+                } => (model_override.clone(), std::mem::take(accumulated_audio)),
+                _ => (None, Vec::new()),
+            };
+
+            // Stop (or park warm) recording and collect samples before
+            // discarding so substantive cancels can be recovered (#1193).
+            let captured_tail = if let Some(capture) = audio_capture.take() {
+                self.finish_capture(capture, true).await.unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             self.restore_recording_media();
+
+            let mut cancelled_samples = eager_samples;
+            cancelled_samples.extend(captured_tail);
+
+            let profile = self
+                .recording_profile
+                .clone()
+                .or_else(peek_profile_override);
+            let recovery_context = cancel_recovery::CancelledTakeContext {
+                profile,
+                model_override,
+                language_override: self.recording_language.clone(),
+                post_process_override: self.recording_post_process,
+                output_overrides: self.snapshot_output_overrides(None),
+                start_window: self.pinned_start_window.take(),
+            };
+            if allow_recovery {
+                self.consider_buffer_cancelled_take(
+                    cancelled_samples,
+                    pre_roll_samples,
+                    recovery_context,
+                )
+                .await;
+            }
 
             // Cancel any pending model load task
             if let Some(task) = self.model_load_task.take() {
@@ -4094,8 +4907,37 @@ impl Daemon {
             return;
         }
 
-        if matches!(state, State::Transcribing { .. }) {
+        if let State::Transcribing { audio } = state {
             tracing::info!("Transcription cancelled");
+
+            let cancelled_samples = std::mem::take(audio);
+            let pre_roll_samples = std::mem::take(&mut self.transcribing_pre_roll_samples);
+            let model_override = self.transcribing_model_override.take();
+            let file_target = self.streaming_recovery_file_output_path.take();
+
+            let profile = self
+                .recording_profile
+                .clone()
+                .or_else(peek_profile_override);
+            let recovery_context = cancel_recovery::CancelledTakeContext {
+                profile,
+                model_override,
+                language_override: self.recording_language.clone(),
+                post_process_override: self.recording_post_process,
+                output_overrides: self.snapshot_output_overrides(file_target.as_deref()),
+                start_window: self.pinned_start_window.take(),
+            };
+
+            self.finish_recover_result("empty", 0, Some("recovery cancelled"));
+
+            if allow_recovery {
+                self.consider_buffer_cancelled_take(
+                    cancelled_samples,
+                    pre_roll_samples,
+                    recovery_context,
+                )
+                .await;
+            }
 
             // Abort the transcription task
             if let Some(task) = self.transcription_task.take() {
@@ -4108,9 +4950,6 @@ impl Daemon {
             }
             self.history_note(|pending| pending.transcribed());
             self.active_transcriber = None;
-            // A cancelled streaming recovery must not hand its file target
-            // to the next batch dictation.
-            self.streaming_recovery_file_output_path = None;
 
             self.discard_recording_overrides();
             *state = State::Idle;
@@ -4149,6 +4988,32 @@ impl Daemon {
         streaming_session: &mut Option<StreamingSession>,
         streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
         outcome: osd::session::OutcomeKind,
+        allow_warm: bool,
+    ) {
+        self.teardown_streaming_to_idle_with_recovery(
+            state,
+            audio_capture,
+            streaming_handle,
+            streaming_session,
+            streaming_chain,
+            outcome,
+            allow_warm,
+            false,
+        )
+        .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn teardown_streaming_to_idle_with_recovery(
+        &mut self,
+        state: &mut State,
+        audio_capture: &mut Option<Box<dyn AudioCapture>>,
+        streaming_handle: &mut Option<StreamHandle>,
+        streaming_session: &mut Option<StreamingSession>,
+        streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
+        outcome: osd::session::OutcomeKind,
+        allow_warm: bool,
+        allow_recovery: bool,
     ) {
         self.streaming_preview = None;
         if let Some(handle) = streaming_handle.take() {
@@ -4156,15 +5021,60 @@ impl Daemon {
             handle.task.abort();
         }
         self.cut_streaming_audio();
-        if let Some(mut capture) = audio_capture.take() {
-            let _ = capture.stop().await;
-        }
+
+        let (model_override, file_output_path) = match state {
+            State::Streaming {
+                model_override,
+                file_output_path,
+                ..
+            } => (model_override.clone(), file_output_path.clone()),
+            _ => (None, None),
+        };
+        let pre_roll_samples = if audio_capture.is_some() {
+            std::mem::take(&mut self.current_take_pre_roll_samples)
+        } else {
+            self.current_take_pre_roll_samples = 0;
+            std::mem::take(&mut self.streaming_pre_roll_samples)
+        };
+        self.streaming_pre_roll_samples = 0;
+
+        let cancelled_samples = if let Some(capture) = audio_capture.take() {
+            self.finish_capture(capture, allow_warm)
+                .await
+                .unwrap_or_default()
+        } else {
+            std::mem::take(&mut self.streaming_recovery_audio)
+        };
         self.streaming_recovery_audio.clear();
         self.streaming_stop_deadline = None;
-        self.streaming_recovery_file_output_path = None;
+        let recovery_file_target = self
+            .streaming_recovery_file_output_path
+            .take()
+            .or(file_output_path);
         self.disowned_streaming_chain = None;
         // A cancelled session delivers nothing to time.
         self.streaming_stopped_at = None;
+
+        if allow_recovery {
+            let profile = self
+                .recording_profile
+                .clone()
+                .or_else(peek_profile_override);
+            let recovery_context = cancel_recovery::CancelledTakeContext {
+                profile,
+                model_override,
+                language_override: self.recording_language.clone(),
+                post_process_override: self.recording_post_process,
+                output_overrides: self.snapshot_output_overrides(recovery_file_target.as_deref()),
+                start_window: self.pinned_start_window.take(),
+            };
+            self.consider_buffer_cancelled_take(
+                cancelled_samples,
+                pre_roll_samples,
+                recovery_context,
+            )
+            .await;
+        }
 
         self.restore_recording_media();
         if let Some(chain) = streaming_chain.as_deref() {
@@ -4202,15 +5112,18 @@ impl Daemon {
         streaming_session: &mut Option<StreamingSession>,
         streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
         notification_body: &str,
+        allow_recovery: bool,
     ) {
         self.play_feedback(SoundEvent::Cancelled);
-        self.teardown_streaming_to_idle(
+        self.teardown_streaming_to_idle_with_recovery(
             state,
             audio_capture,
             streaming_handle,
             streaming_session,
             streaming_chain,
             osd::session::OutcomeKind::Cancelled,
+            true,
+            allow_recovery,
         )
         .await;
 
@@ -4260,6 +5173,7 @@ impl Daemon {
                 streaming_session,
                 streaming_chain,
                 osd::session::OutcomeKind::NoInput,
+                false,
             )
             .await;
             // Leave the compositor submap that pre_recording_command entered,
@@ -4273,6 +5187,7 @@ impl Daemon {
             }
         } else {
             self.stop_level_emitter();
+            self.streaming_vad = None;
             if let Some(mut capture) = audio_capture.take() {
                 let _ = capture.stop().await;
             }
@@ -4340,19 +5255,57 @@ impl Daemon {
         track_silence: bool,
     ) -> std::result::Result<(Box<dyn AudioCapture>, tokio::sync::mpsc::Receiver<Vec<f32>>), ()>
     {
+        let retention = streaming_capture_retention(&self.config, false);
         #[cfg(test)]
-        let capture = match self.history_test_capture.take() {
-            Some(capture) => Ok(capture),
-            None => audio::create_capture(&self.config.audio),
-        };
+        let test_capture = self.history_test_capture.take();
         #[cfg(not(test))]
-        let capture = audio::create_capture(&self.config.audio);
+        let test_capture: Option<Box<dyn AudioCapture>> = None;
+
+        if test_capture.is_none() {
+            if let Some((capture, resumed)) = self.try_take_warm_capture(retention).await {
+                self.current_take_pre_roll_samples = resumed.pre_roll.len();
+                let (streaming_tx, streaming_rx) =
+                    tokio::sync::mpsc::channel::<Vec<f32>>(STREAMING_TAP_CAPACITY);
+                // Deliver pre-roll ahead of live chunks in ~100 ms slices so
+                // streaming backends receive the onset without a burst spike.
+                for slice in resumed.pre_roll.chunks(1_600) {
+                    let _ = streaming_tx.try_send(slice.to_vec());
+                }
+                if let Some(handle) = self.level_emitter_task.take() {
+                    handle.abort();
+                }
+                self.is_external_trigger = track_silence;
+                let speech_tracker = self.new_speech_tracker(track_silence);
+                self.silence_tracker = speech_tracker.clone();
+                let guard = self.start_dead_input_guard();
+                let sink = self.level_hub.as_ref().map(|hub| hub.frame_sink());
+                self.level_emitter_task = Some(audio::levels::spawn_chunk_pump(
+                    resumed.chunk_rx,
+                    None,
+                    sink,
+                    Some(streaming_tx),
+                    speech_tracker,
+                    guard,
+                ));
+                self.capture_notices.clear();
+                return Ok((capture, streaming_rx));
+            }
+        }
+
+        self.current_take_pre_roll_samples = 0;
+        let capture = match test_capture {
+            Some(capture) => Ok(capture),
+            None => audio::create_capture_with_retention(&self.config.audio, retention),
+        };
+        let capture_started = Instant::now();
         match capture {
             Ok(mut capture) => match capture.start().await {
                 Ok(mut chunk_rx) => {
                     // Also keeps a resuming device's leading zeros out of
                     // the streaming backend.
-                    let warm_chunk = self.await_device_warmup(&mut chunk_rx).await;
+                    let warm_chunk = self
+                        .await_device_warmup(&mut chunk_rx, capture_started)
+                        .await;
                     // Bounded; backed-up streaming backend drops chunks
                     // rather than back-pressuring the capture.
                     let (streaming_tx, streaming_rx) =
@@ -4420,12 +5373,15 @@ impl Daemon {
         discard_recording_overrides_in(&Config::runtime_dir());
         self.recording_profile = None;
         self.recording_language = None;
+        self.recording_post_process = None;
+        self.pending_output_overrides = None;
     }
 
     /// Forget the profile of a recording whose capture failed to start.
     fn discard_recording_profile(&mut self) {
         cleanup_profile_override();
         self.recording_profile = None;
+        self.recording_post_process = None;
         self.feedback_session_suppressed
             .store(false, std::sync::atomic::Ordering::Relaxed);
     }
@@ -4444,12 +5400,16 @@ impl Daemon {
     /// or warm the preloaded transcriber (spawning the gpu_isolation worker).
     /// An override the active transcriber can't serve loads its own instead.
     fn prepare_for_recording(&mut self, model_override: Option<&str>) {
+        self.note_activity();
         // Consume per-recording audio feedback suppression before capture
         // starts so start, error, stop, complete, and cancel cues are all
         // silenced for this recording only (#1141).
         let suppress_feedback = read_bool_override("no_feedback").unwrap_or(false);
         self.feedback_session_suppressed
             .store(suppress_feedback, std::sync::atomic::Ordering::Relaxed);
+        // Consume per-recording post-process override (`--post-process` /
+        // `--no-post-process`) at start so it applies only to this recording (#924).
+        self.recording_post_process = read_bool_override("post_process");
         // A new recording carries only the profile its own override names.
         self.recording_profile = read_profile_override();
         self.vocabularies
@@ -4477,6 +5437,7 @@ impl Daemon {
         if self.config.on_demand_loading() {
             // A failure left by an earlier recording belongs to that one.
             self.model_load_error = None;
+            self.model_load_target = None;
             // Start model loading in background
             match self.dispatch_engine() {
                 crate::config::TranscriptionEngine::Whisper => {
@@ -4501,6 +5462,7 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Omnilingual
                 | crate::config::TranscriptionEngine::Cohere
                 | crate::config::TranscriptionEngine::Gguf
+                | crate::config::TranscriptionEngine::TinyAsr
                 | crate::config::TranscriptionEngine::OpenVino
                 | crate::config::TranscriptionEngine::Soniox
                 | crate::config::TranscriptionEngine::Deepgram
@@ -4520,10 +5482,44 @@ impl Daemon {
             }
             tracing::debug!("Started background model loading");
         } else {
-            // Prepare model (spawns subprocess for gpu_isolation mode)
+            // Prepare model (spawns subprocess for gpu_isolation mode, or
+            // lazily reloads a resident local model that was unloaded after
+            // `unload_after_idle_secs` of inactivity so loading overlaps with
+            // recording).
+            let idle_unload_active = self.config.unload_after_idle_secs() > 0;
             match self.dispatch_engine() {
-                crate::config::TranscriptionEngine::Whisper => {
-                    if let Some(ref mut mm) = self.model_manager {
+                crate::config::TranscriptionEngine::Whisper if !self.config.whisper.streaming => {
+                    let needs_idle_reload = idle_unload_active
+                        && setups::has_resident_local_model(&self.config)
+                        && self
+                            .model_manager
+                            .as_ref()
+                            .is_some_and(|mm| !mm.is_model_loaded(model_override));
+                    if needs_idle_reload && self.model_load_task.is_none() {
+                        self.model_load_error = None;
+                        let target = model_override
+                            .filter(|name| {
+                                self.model_manager
+                                    .as_ref()
+                                    .is_some_and(|mm| mm.is_model_available(name))
+                            })
+                            .map(str::to_string)
+                            .unwrap_or_else(|| self.config.whisper.model.clone());
+                        let config = self.config.whisper.clone();
+                        let inference = self.config.inference.clone();
+                        let config_path = self.config_path.clone();
+                        let model_to_load = target.clone();
+                        let vocabulary = vocabulary.clone();
+                        self.model_load_target = Some(target);
+                        self.model_load_task = Some(tokio::task::spawn_blocking(move || {
+                            let mut temp_manager =
+                                ModelManager::new(&config, config_path).with_inference(&inference);
+                            let transcriber = temp_manager.get_transcriber(Some(&model_to_load))?;
+                            transcriber.set_vocabulary(&vocabulary);
+                            Ok(transcriber)
+                        }));
+                        tracing::debug!("Started background reload of idle-unloaded Whisper model");
+                    } else if let Some(ref mut mm) = self.model_manager {
                         match mm.prepare_model(model_override, &vocabulary) {
                             Ok(handle) => {
                                 self.whisper_prepare_task = handle;
@@ -4534,7 +5530,8 @@ impl Daemon {
                         }
                     }
                 }
-                crate::config::TranscriptionEngine::Parakeet
+                crate::config::TranscriptionEngine::Whisper
+                | crate::config::TranscriptionEngine::Parakeet
                 | crate::config::TranscriptionEngine::Moonshine
                 | crate::config::TranscriptionEngine::SenseVoice
                 | crate::config::TranscriptionEngine::Paraformer
@@ -4542,6 +5539,7 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Omnilingual
                 | crate::config::TranscriptionEngine::Cohere
                 | crate::config::TranscriptionEngine::Gguf
+                | crate::config::TranscriptionEngine::TinyAsr
                 | crate::config::TranscriptionEngine::OpenVino
                 | crate::config::TranscriptionEngine::Soniox
                 | crate::config::TranscriptionEngine::Deepgram
@@ -4555,6 +5553,23 @@ impl Daemon {
                         tokio::task::spawn_blocking(move || {
                             transcriber.prepare();
                         });
+                    } else if idle_unload_active
+                        && setups::has_resident_local_model(&self.config)
+                        && self.model_load_task.is_none()
+                    {
+                        self.model_load_error = None;
+                        self.model_load_target = None;
+                        let config = self.config.clone();
+                        let vocabulary = vocabulary.clone();
+                        self.model_load_task = Some(tokio::task::spawn_blocking(move || {
+                            let transcriber: Arc<dyn Transcriber> =
+                                Arc::from(crate::transcribe::create_transcriber(&config)?);
+                            transcriber.set_vocabulary(&vocabulary);
+                            Ok(transcriber)
+                        }));
+                        tracing::debug!(
+                            "Started background reload of idle-unloaded resident model"
+                        );
                     }
                 }
             }
@@ -4640,19 +5655,25 @@ impl Daemon {
         .await;
     }
 
+    /// Audio slice to persist on a failed transcription, excluding any
+    /// warm-microphone pre-roll prefix (#1191).
+    fn failed_recording_audio(&self, state: &State) -> Option<Vec<f32>> {
+        let State::Transcribing { audio } = state else {
+            return None;
+        };
+        let trimmed = audio::pre_roll::strip_pre_roll(audio, self.transcribing_pre_roll_samples);
+        (!trimmed.is_empty()).then(|| trimmed.to_vec())
+    }
+
     /// Save the audio of a recording whose transcription failed, so the
     /// failure costs a retry instead of the whole dictation, and tell the
     /// user where it is and how to retry it. With `[audio]
     /// keep_failed_recordings` off nothing is written, and the notification
     /// says so instead of naming a file.
     async fn keep_failed_recording(&self, state: &State) {
-        let State::Transcribing { audio } = state else {
+        let Some(audio) = self.failed_recording_audio(state) else {
             return;
         };
-        if audio.is_empty() {
-            return;
-        }
-        let audio = audio.clone();
         let keep = self.config.audio.keep_failed_recordings;
         let saved =
             tokio::task::spawn_blocking(move || crate::failed_recording::keep(keep, &audio))
@@ -4964,6 +5985,151 @@ impl Daemon {
     /// recording ends, so the model is still freed after each recording. A
     /// failed load is kept in `model_load_error`, and recording stop reports
     /// it as it would have reported the task's own failure.
+    /// Record recent daemon activity so `[inference] unload_after_idle_secs`
+    /// only counts truly idle time (#940).
+    fn note_activity(&mut self) {
+        self.last_activity_at = Instant::now();
+    }
+
+    /// Whether the daemon is completely idle and safe to unload resident local
+    /// models (no dictation, streaming, eager chunks, in-flight loads,
+    /// pipelining, or meeting/soundcheck active).
+    fn is_idle_for_model_unload(&self, state: &State) -> bool {
+        let meeting_busy = self.meeting_active()
+            || self.meeting_soundcheck.is_some()
+            || self
+                .meeting_daemon
+                .as_ref()
+                .is_some_and(|d| !matches!(d.state(), meeting::MeetingState::Idle));
+        state.is_idle()
+            && self.transcription_task.is_none()
+            && self.eager_chunk_tasks.is_empty()
+            && self.active_transcriber.is_none()
+            && self.model_load_task.is_none()
+            && self.override_load_task.is_none()
+            && self.whisper_prepare_task.is_none()
+            && !self.setup_loading()
+            && self.standby_capture.is_none()
+            && self.deferred_output.is_none()
+            && !meeting_busy
+    }
+
+    /// Unload resident local models once the daemon has stayed idle for at
+    /// least `unload_after_idle_secs` (#940).
+    fn maybe_unload_idle_models(&mut self, state: &State) -> bool {
+        self.maybe_unload_idle_models_at(state, Instant::now())
+    }
+
+    fn maybe_unload_idle_models_at(&mut self, state: &State, now: Instant) -> bool {
+        let timeout_secs = self.config.unload_after_idle_secs();
+        if timeout_secs == 0 || self.config.on_demand_loading() {
+            return false;
+        }
+        if !self.is_idle_for_model_unload(state) {
+            return false;
+        }
+        let elapsed = now.saturating_duration_since(self.last_activity_at);
+        if elapsed < Duration::from_secs(timeout_secs) {
+            return false;
+        }
+
+        let mut unloaded = 0usize;
+        if setups::has_resident_local_model(&self.config) {
+            if self.transcriber_preloaded.take().is_some() {
+                unloaded += 1;
+            }
+            if let Some(ref mut mm) = self.model_manager {
+                unloaded += mm.drop_loaded_models();
+            }
+        }
+        if self.override_cache.take().is_some() {
+            unloaded += 1;
+        }
+        unloaded += self.unload_idle_parked_local_models();
+
+        if unloaded == 0 {
+            return false;
+        }
+
+        release_freed_memory();
+        tracing::info!(
+            "Unloaded idle local model after {}s of inactivity",
+            elapsed.as_secs()
+        );
+        true
+    }
+
+    /// Store a background-reloaded resident transcriber back into the daemon's
+    /// cache (`model_manager` for non-streaming Whisper, `transcriber_preloaded`
+    /// for streaming Whisper and all other engines).
+    fn adopt_reloaded_transcriber(
+        &mut self,
+        target: Option<String>,
+        transcriber: &Arc<dyn Transcriber>,
+    ) {
+        if self.dispatch_engine() == crate::config::TranscriptionEngine::Whisper
+            && !self.config.whisper.streaming
+        {
+            if let Some(ref mut mm) = self.model_manager {
+                mm.adopt_model(target.as_deref(), transcriber.clone());
+            }
+        } else {
+            self.transcriber_preloaded = Some(transcriber.clone());
+        }
+    }
+
+    /// Lazily reload a resident streaming transcriber that was unloaded while
+    /// idle (or is still cold-loading for a setup) so streaming mode survives
+    /// `unload_after_idle_secs` without falling back to batch (#940).
+    async fn reload_resident_transcriber_for_streaming(&mut self) -> Option<Arc<dyn Transcriber>> {
+        if self.config.on_demand_loading() || !self.config.streaming_enabled() {
+            return None;
+        }
+        if !self.setup_loading()
+            && self.model_load_task.is_none()
+            && self.config.unload_after_idle_secs() == 0
+        {
+            return None;
+        }
+
+        let loaded = if let Some(result) = self.finish_setup_load().await {
+            result
+        } else if let Some(task) = self.model_load_task.take() {
+            self.model_load_target = None;
+            match task.await {
+                Ok(result) => result,
+                Err(e) => Err(crate::error::TranscribeError::InitFailed(format!(
+                    "model loading panicked: {e}"
+                ))),
+            }
+        } else {
+            let config = self.config.clone();
+            match tokio::task::spawn_blocking(move || {
+                crate::transcribe::create_transcriber(&config).map(Arc::<dyn Transcriber>::from)
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(e) => Err(crate::error::TranscribeError::InitFailed(format!(
+                    "model loading panicked: {e}"
+                ))),
+            }
+        };
+
+        match loaded {
+            Ok(transcriber) => {
+                self.transcriber_preloaded = Some(transcriber.clone());
+                self.note_recording_model_ready(None);
+                Some(transcriber)
+            }
+            Err(e) => {
+                tracing::error!("Failed to reload idle-unloaded streaming model: {}", e);
+                self.model_load_error = Some(e);
+                None
+            }
+        }
+    }
+
     async fn ready_on_demand_model(
         &mut self,
         model_override: Option<&str>,
@@ -4976,9 +6142,13 @@ impl Daemon {
             return None;
         }
         let task = self.model_load_task.take()?;
+        let target = self.model_load_target.take();
         let failure = match task.await {
             Ok(Ok(transcriber)) => {
-                tracing::debug!("On-demand model loaded; eager chunks can start");
+                tracing::debug!("Background model loaded; eager chunks can start");
+                if !self.config.on_demand_loading() {
+                    self.adopt_reloaded_transcriber(target, &transcriber);
+                }
                 self.note_recording_model_ready(model_override);
                 return Some(transcriber);
             }
@@ -4987,7 +6157,7 @@ impl Daemon {
                 crate::error::TranscribeError::InitFailed(format!("model loading panicked: {e}"))
             }
         };
-        tracing::debug!("On-demand model failed to load: {}", failure);
+        tracing::debug!("Background model failed to load: {}", failure);
         self.model_load_error = Some(failure);
         None
     }
@@ -4996,6 +6166,7 @@ impl Daemon {
     /// records with, and clearing failure notices so the next failure is
     /// news again. Also called when eager chunking takes an on-demand load.
     fn note_recording_model_ready(&mut self, model_override: Option<&str>) {
+        self.note_activity();
         self.recording_engine = self.recording_engine_and_model(model_override).0;
         self.model_notices.clear();
         if self.model_failed_at_startup && model_override.is_none() {
@@ -5107,6 +6278,39 @@ impl Daemon {
                 Err(())
             }
         } else {
+            // If an idle-unloaded resident local model was reloading in the
+            // background while recording, adopt it back into the resident cache
+            // now so subsequent dictations stay warm (#940).
+            if let Some(task) = self.model_load_task.take() {
+                let target = self.model_load_target.take();
+                return match task.await {
+                    Ok(Ok(transcriber)) => {
+                        tracing::info!("Reloaded idle local model");
+                        transcriber.set_vocabulary(&vocabulary);
+                        self.adopt_reloaded_transcriber(target, &transcriber);
+                        Ok(transcriber)
+                    }
+                    Ok(Err(e)) => {
+                        tracing::error!("Model loading failed: {}", e);
+                        self.report_model_failure(model_override, &e).await;
+                        Err(())
+                    }
+                    Err(e) => {
+                        tracing::error!("Model loading task panicked: {}", e);
+                        let e = crate::error::TranscribeError::InitFailed(format!(
+                            "model loading panicked: {e}"
+                        ));
+                        self.report_model_failure(model_override, &e).await;
+                        Err(())
+                    }
+                };
+            }
+            if let Some(e) = self.model_load_error.take() {
+                tracing::error!("Model loading failed: {}", e);
+                self.report_model_failure(model_override, &e).await;
+                return Err(());
+            }
+
             // Use preloaded transcriber based on engine type
             match self.dispatch_engine() {
                 crate::config::TranscriptionEngine::Parakeet
@@ -5117,6 +6321,7 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Omnilingual
                 | crate::config::TranscriptionEngine::Cohere
                 | crate::config::TranscriptionEngine::Gguf
+                | crate::config::TranscriptionEngine::TinyAsr
                 | crate::config::TranscriptionEngine::OpenVino
                 | crate::config::TranscriptionEngine::Soniox
                 | crate::config::TranscriptionEngine::Deepgram
@@ -5231,18 +6436,20 @@ impl Daemon {
         if !separate_override
             && override_resolves
             && selected.is_none()
-            && self.config.on_demand_loading()
-            && self.dispatch_engine() != crate::config::TranscriptionEngine::Whisper
+            && (self.config.on_demand_loading() || self.model_load_task.is_some())
         {
             // Chunks wait until the background load started at recording start
-            // has finished; the poll retries (#1217).
+            // has finished; the poll retries (#1217, #1203, #940). Works for
+            // every engine (Whisper, Cohere, Parakeet, GGUF, …).
             selected = self.ready_on_demand_model(model_override).await;
         }
         if !separate_override
             && selected.is_none()
-            && self.config.engine == crate::config::TranscriptionEngine::Whisper
+            && !self.config.on_demand_loading()
+            && self.model_load_task.is_none()
+            && self.dispatch_engine() == crate::config::TranscriptionEngine::Whisper
         {
-            // Whisper engine: get from model manager
+            // Resident Whisper engine: get from model manager
             if let Some(ref mut mm) = self.model_manager {
                 match mm.get_prepared_transcriber(model_override) {
                     Ok(t) => {
@@ -5263,6 +6470,7 @@ impl Daemon {
 
     /// Update the meeting state file if configured
     fn update_meeting_state(&mut self, state_name: &str, meeting_id: Option<&str>) {
+        self.note_activity();
         if let Some(ref path) = self.meeting_state_file_path {
             write_meeting_state_file(path, state_name, meeting_id);
         }
@@ -5472,6 +6680,7 @@ impl Daemon {
             self.transcriber_preloaded.clone()
         }?;
         transcriber.set_vocabulary(&[]);
+        self.note_activity();
         Some(transcriber)
     }
 
@@ -5558,6 +6767,9 @@ impl Daemon {
             tracing::warn!("Meeting already in progress");
             return Ok(());
         }
+        // Release any warm dictation microphone stream before the meeting opens
+        // its own capture (#1191).
+        self.teardown_warm_capture("meeting started").await;
 
         // The CLI checked these before writing the trigger; check again, as
         // anything can write the trigger file.
@@ -5993,6 +7205,7 @@ impl Daemon {
     /// Keep a sound check's capture from piling up audio nobody records,
     /// and end it when its time is up.
     async fn tick_soundcheck(&mut self) {
+        self.note_activity();
         let Some(sc) = self.meeting_soundcheck.as_mut() else {
             return;
         };
@@ -6903,15 +8116,18 @@ impl Daemon {
     }
 
     /// Snapshot the currently focused window when recording starts, so text
-    /// output can hand focus back to it (output.return_to_start_window).
+    /// output can hand focus back to it (`output.return_to_start_window`) or
+    /// verify the original Hyprland window before pasting
+    /// (`output.hyprland_require_original_window`).
     ///
-    /// Inactive (and cheap) when the config flag is off. When the session
+    /// Inactive (and cheap) when both config flags are off. When the session
     /// has no supported focused-window mechanism (GNOME/KDE Wayland, a TTY),
-    /// this logs at debug level and leaves the pin empty; output then
-    /// follows focus exactly as before.
+    /// this logs at debug level and leaves the pin empty.
     async fn pin_start_window(&mut self) {
         self.pinned_start_window = None;
-        if !self.config.output.return_to_start_window {
+        if !self.config.output.return_to_start_window
+            && !self.config.output.hyprland_require_original_window
+        {
             return;
         }
         match output::focus::PinnedWindow::capture().await {
@@ -6921,23 +8137,15 @@ impl Daemon {
             }
             None => {
                 tracing::debug!(
-                    "return_to_start_window: no focused-window mechanism for this \
-                     session; output will follow focus as before"
+                    "start window capture unavailable for this session; \
+                     return_to_start_window stays inactive and guarded Hyprland paste \
+                     will fall back to clipboard"
                 );
             }
         }
     }
 
-    /// Re-focus the window pinned at recording start, if any, and wait for
-    /// the configured settle delay so the window manager and target
-    /// application process the focus change before text is delivered.
-    ///
-    /// Consumes the pin: once called (or once a cancel path clears it), a
-    /// later failure can never re-focus a stale window.
-    async fn restore_start_window(&mut self) {
-        let Some(window) = self.pinned_start_window.take() else {
-            return;
-        };
+    async fn refocus_pinned_window(&self, window: &output::focus::PinnedWindow) {
         let describe = window.describe();
         if window.refocus().await {
             tracing::info!("Restored focus to start window: {describe}");
@@ -6950,6 +8158,23 @@ impl Daemon {
         }
     }
 
+    /// Re-focus the window pinned at recording start, if `return_to_start_window`
+    /// is enabled, and wait for the configured settle delay so the window manager
+    /// and target application process the focus change before text is delivered.
+    ///
+    /// Consumes the pin: once called (or once a cancel path clears it), a
+    /// later failure can never re-focus a stale window. When only
+    /// `hyprland_require_original_window` is enabled, never changes focus.
+    async fn restore_start_window(&mut self) {
+        let Some(window) = self.pinned_start_window.take() else {
+            return;
+        };
+        if !self.config.output.return_to_start_window {
+            return;
+        }
+        self.refocus_pinned_window(&window).await;
+    }
+
     /// Reset state to idle and run post_output_command to reset compositor submap
     /// Call this when exiting from recording/transcribing without normal output flow
     async fn reset_to_idle(&mut self, state: &mut State, outcome: output::PostOutputOutcome) {
@@ -6959,7 +8184,12 @@ impl Daemon {
         // taken for transcription (too short, no speech, capture error), so
         // its finished JoinHandle does not keep the model resident while idle (#796).
         self.model_load_task = None;
+        self.model_load_target = None;
         self.dictation_timing = None;
+        if self.standby_capture.is_none() {
+            self.streaming_vad = None;
+        }
+        self.note_activity();
 
         self.discard_recording_overrides();
         // The recording is over and no output will be delivered; drop the
@@ -7043,7 +8273,7 @@ impl Daemon {
         tasks_in_flight: &mut usize,
         transcriber: &Arc<dyn Transcriber>,
     ) -> usize {
-        let eager_config = EagerConfig::from_whisper_config(&self.config.whisper);
+        let eager_config = EagerConfig::from_config(&self.config);
         let boundaries = eager::chunk_boundaries(accumulated_audio, &eager_config);
 
         let mut spawned = 0;
@@ -7190,7 +8420,7 @@ impl Daemon {
         // Transcribe the tail (audio after last complete chunk). Chunk
         // boundaries depend only on the audio before them, so recomputing
         // them over the final audio reproduces the bounds of every chunk sent.
-        let eager_config = EagerConfig::from_whisper_config(&self.config.whisper);
+        let eager_config = EagerConfig::from_config(&self.config);
         let boundaries = eager::chunk_boundaries(&accumulated_audio, &eager_config);
         let chunks_sent = chunk_results
             .iter()
@@ -7303,6 +8533,7 @@ impl Daemon {
             tracing::debug!("Closing the standby capture");
             let _ = capture.stop().await;
             self.stop_level_emitter();
+            self.streaming_vad = None;
         }
     }
 
@@ -7315,8 +8546,14 @@ impl Daemon {
         // Its history entry stands in for the recording's in progress while
         // it is delivered.
         let current = self.history_swap(deferred.history);
-        self.deliver_dictation(&deferred.config, &deferred.text, &deferred.original, false)
-            .await;
+        self.deliver_dictation(
+            &deferred.config,
+            &deferred.text,
+            &deferred.original,
+            false,
+            deferred.start_window,
+        )
+        .await;
         if let Some(finished) = self.history_swap(current) {
             self.history_commit_pending(finished);
         }
@@ -7331,19 +8568,26 @@ impl Daemon {
         final_text: &str,
         original: &str,
         osd: bool,
+        start_window: Option<output::focus::PinnedWindow>,
     ) {
-        // Return focus to the window the recording started in, so the
-        // transcription is typed there rather than into whatever window
-        // happens to have focus by now (output.return_to_start_window).
-        self.restore_start_window().await;
+        // Return focus to the window the recording started in, only when
+        // output.return_to_start_window is enabled. Keeping `start_window`
+        // intact lets the opt-in Hyprland paste guard verify the original
+        // window without ever changing focus.
+        if self.config.output.return_to_start_window {
+            if let Some(ref window) = start_window {
+                self.refocus_pinned_window(window).await;
+            }
+        }
 
         #[cfg(test)]
         let output_chain = match self.history_test_output_chain.take() {
             Some(chain) => chain,
-            None => output::create_output_chain(output_config),
+            None => output::create_output_chain_for_window(output_config, start_window.as_ref()),
         };
         #[cfg(not(test))]
-        let output_chain = output::create_output_chain(output_config);
+        let output_chain =
+            output::create_output_chain_for_window(output_config, start_window.as_ref());
 
         let history_context = self.history_context();
         let output_options = output::OutputOptions {
@@ -7385,6 +8629,7 @@ impl Daemon {
         match delivery {
             Err(e) => {
                 tracing::error!("Output failed: {}", e);
+                self.finish_recover_result("error", 0, Some(&e.to_string()));
                 if osd {
                     self.publish_osd_outcome(osd::session::OutcomeKind::OutputFailed, 0);
                 }
@@ -7399,6 +8644,7 @@ impl Daemon {
                 .await;
             }
             Ok(delivered) => {
+                self.finish_recover_result("ok", final_text.chars().count(), None);
                 let copied = copied_outcome(delivered.delivery);
                 if osd {
                     match copied {
@@ -7455,14 +8701,18 @@ impl Daemon {
         audio_capture: &mut Option<Box<dyn AudioCapture>>,
         model_override: Option<String>,
     ) -> bool {
+        self.note_activity();
         let duration = state.recording_duration().unwrap_or_default();
         tracing::info!("Recording stopped ({:.1}s)", duration.as_secs_f32());
 
-        // Tear down the OSD audio-frame emitter for this session.
+        // Tear down the OSD audio-frame emitter for this session (which also
+        // closes the incremental Silero VAD tap so the worker can finish draining).
         self.stop_level_emitter();
+        let streaming_vad = self.streaming_vad.take();
 
         // Stop recording before waiting on model loading or doing any
         // transcription work, then restore media immediately.
+        let pre_roll_samples = std::mem::take(&mut self.current_take_pre_roll_samples);
         if let Some(mut capture) = audio_capture.take() {
             let max_tail = Duration::from_millis(self.config.audio.stop_tail_ms.into());
             let head = if max_tail.is_zero() {
@@ -7470,7 +8720,10 @@ impl Daemon {
             } else {
                 record_until_quiet(capture.as_mut(), max_tail).await
             };
-            let stop_result = capture.stop().await.map(|rest| [head, rest].concat());
+            let stop_result = self
+                .finish_capture(capture, true)
+                .await
+                .map(|rest| [head, rest].concat());
             self.restore_recording_media();
 
             self.play_feedback(SoundEvent::RecordingStop);
@@ -7485,12 +8738,20 @@ impl Daemon {
 
             match stop_result {
                 Ok(mut samples) => {
+                    let live_samples =
+                        audio::pre_roll::live_sample_count(samples.len(), pre_roll_samples);
+                    let live_duration = live_samples as f32 / 16000.0;
                     let mut audio_duration = samples.len() as f32 / 16000.0;
-                    self.history_note(|p| p.transcribing(samples.len()));
+                    self.history_note(|p| p.transcribing(live_samples));
 
-                    // Skip if too short (likely accidental press)
-                    if audio_duration < 0.3 {
-                        tracing::debug!("Recording too short ({:.2}s), ignoring", audio_duration);
+                    // Skip if too short (likely accidental press). Warm pre-roll
+                    // must NOT count toward the minimum duration guard (#1191).
+                    if live_duration < 0.3 {
+                        tracing::debug!(
+                            "Recording too short ({:.2}s live, {} pre-roll samples), ignoring",
+                            live_duration,
+                            pre_roll_samples
+                        );
                         self.publish_empty_outcome();
                         self.publish_osd_outcome(osd::session::OutcomeKind::TooShort, 0);
                         self.reset_to_idle(state, output::PostOutputOutcome::Empty)
@@ -7501,7 +8762,12 @@ impl Daemon {
                     // Voice Activity Detection: skip if no speech detected
                     let mut speech_secs: Option<f32> = None;
                     if let Some(ref vad) = self.vad {
-                        match vad.detect(&samples) {
+                        let vad_result = if let Some(session) = streaming_vad {
+                            session.finish(&samples)
+                        } else {
+                            vad.detect(&samples)
+                        };
+                        match vad_result {
                             Ok(result) if !result.has_speech => {
                                 self.report_no_speech(&result).await;
                                 self.publish_empty_outcome();
@@ -7539,6 +8805,8 @@ impl Daemon {
                         audio_secs: audio_duration,
                         speech_secs,
                     });
+                    self.transcribing_pre_roll_samples = pre_roll_samples;
+                    self.transcribing_model_override = model_override.clone();
                     *state = State::Transcribing {
                         audio: samples.clone(),
                     };
@@ -7632,6 +8900,125 @@ impl Daemon {
         }
     }
 
+    /// Run post-processing for a finalized transcript (normal batch completion
+    /// and `streaming_commit = "on_stop"`), honoring `[output] post_process_enabled`,
+    /// per-recording `--post-process` / `--no-post-process` overrides, and live
+    /// `record cancel` / `record stop --no-post-process` triggers (#924).
+    async fn run_post_processing(
+        &self,
+        recording_post_process: Option<bool>,
+        active_profile: Option<&crate::config::Profile>,
+        profile_name: Option<&str>,
+        processed_text: &str,
+        recent_context: Option<&str>,
+        vocabulary: Option<&crate::text::vocabulary::Vocabulary>,
+    ) -> PostProcessStageOutcome {
+        let recording_override =
+            recording_post_process.or_else(|| read_bool_override("post_process"));
+
+        if check_cancel_requested() {
+            tracing::info!("Post-processing cancelled before start; discarding transcript");
+            return PostProcessStageOutcome::Cancelled;
+        }
+
+        let skip_requested = check_skip_post_process_requested();
+        let enabled = !skip_requested
+            && recording_override.unwrap_or(self.config.output.post_process_enabled);
+        if !enabled {
+            tracing::debug!(
+                skip_requested,
+                ?recording_override,
+                global_enabled = self.config.output.post_process_enabled,
+                "Skipping post-processing"
+            );
+            return PostProcessStageOutcome::Text(processed_text.to_string());
+        }
+
+        let profile_processor = active_profile.and_then(|profile| {
+            profile.post_process_command.as_ref().map(|cmd| {
+                let timeout_ms = profile.post_process_timeout_ms.unwrap_or(30000);
+                let profile_config = profile_post_process_config(
+                    self.config.output.post_process.as_ref(),
+                    cmd,
+                    timeout_ms,
+                );
+                let name = profile_name.unwrap_or_default();
+                PostProcessor::new(&profile_config).for_profile(name)
+            })
+        });
+
+        let (processor, is_profile) = match (&profile_processor, &self.post_processor) {
+            (Some(p), _) => (p, true),
+            (None, Some(p)) => (p, false),
+            (None, None) => return PostProcessStageOutcome::Text(processed_text.to_string()),
+        };
+
+        if is_profile {
+            tracing::info!(
+                "Post-processing with profile: {:?}, has_context: {}",
+                profile_name.unwrap_or_default(),
+                recent_context.is_some()
+            );
+            tracing::debug!("Post-processing context: {:?}", recent_context);
+        } else {
+            tracing::info!("Post-processing, has_context: {}", recent_context.is_some());
+            tracing::debug!(
+                "Post-processing input: {:?}, context: {:?}",
+                processed_text,
+                recent_context
+            );
+        }
+
+        match processor
+            .process_cancellable(
+                processed_text,
+                recent_context,
+                vocabulary,
+                wait_for_post_process_control(),
+            )
+            .await
+        {
+            crate::output::post_process::PostProcessResult::Completed(result) => {
+                tracing::info!("Post-processed: changed: {}", result != processed_text);
+                tracing::debug!("Post-processed result: {:?}", result);
+                PostProcessStageOutcome::Text(result)
+            }
+            crate::output::post_process::PostProcessResult::Skipped => {
+                tracing::info!("Post-processing skipped; delivering raw transcript");
+                PostProcessStageOutcome::Text(processed_text.to_string())
+            }
+            crate::output::post_process::PostProcessResult::Cancelled => {
+                tracing::info!("Post-processing cancelled; discarding transcript");
+                PostProcessStageOutcome::Cancelled
+            }
+        }
+    }
+
+    /// Cleanly abort an in-flight post-processing stage on `record cancel`:
+    /// discard the transcript, resolve any `--wait` caller immediately, and
+    /// reset the daemon to Idle (#924).
+    async fn cancel_post_processing(&mut self, state: &mut State) {
+        if let Some(path) = self
+            .streaming_recovery_file_output_path
+            .as_deref()
+            .map(PathBuf::from)
+            .or_else(|| peek_file_output_path(&self.config))
+        {
+            write_result_sidecar(&path, &TranscriptOutcome::empty());
+        }
+        self.publish_osd_outcome(osd::session::OutcomeKind::Cancelled, 0);
+        self.play_feedback(SoundEvent::Cancelled);
+        self.reset_to_idle(state, output::PostOutputOutcome::Cancelled)
+            .await;
+        end_recording_notification(
+            "Cancelled",
+            "Post-processing aborted",
+            &self.config.output.notification,
+            self.config.engine,
+        )
+        .await;
+    }
+
     /// Handle transcription completion (called when transcription_task completes)
     async fn handle_transcription_result(
         &mut self,
@@ -7649,6 +9036,19 @@ impl Daemon {
         self.log_stop_to_delivery("batch output");
         // The dictation is over whichever way it ended.
         self.recording_profile = None;
+        self.transcribing_pre_roll_samples = 0;
+        self.transcribing_model_override = None;
+        self.pending_output_overrides = None;
+        // Backstop: ensure a recovered take never leaves `--wait` hanging.
+        self.finish_recover_result(
+            if failed { "error" } else { "empty" },
+            0,
+            if failed {
+                Some("recovered transcription failed")
+            } else {
+                None
+            },
+        );
         if failed {
             self.show_tray_error();
         }
@@ -7657,6 +9057,7 @@ impl Daemon {
         if self.config.on_demand_loading() {
             release_freed_memory();
         }
+        self.note_activity();
     }
 
     async fn handle_transcription_result_inner(
@@ -7680,6 +9081,7 @@ impl Daemon {
             Ok(Ok(text)) => {
                 if text.is_empty() {
                     tracing::debug!("Transcription was empty");
+                    self.finish_recover_result("empty", 0, Some("transcription was empty"));
                     self.publish_osd_outcome(osd::session::OutcomeKind::Empty, 0);
                     // An empty transcription is still a completed recording
                     // session: return focus to the start window so the user
@@ -7703,12 +9105,19 @@ impl Daemon {
                     crate::text::learn::record_last_transcript(&text);
                     self.record_model_upgrade_success();
 
+                    // Take any in-memory overrides restored by `record recover`
+                    // up front so reading them does not conflict with borrows
+                    // on `self.vocabularies` below (#1193).
+                    let mut pending_overrides = self.pending_output_overrides.take();
+
                     // Resolve the profile before cleanup because vocabulary is
                     // the first profile-aware stage in the cleanup pipeline.
                     let profile_override = self.recording_profile();
+                    let recording_post_process = self.recording_post_process.take();
                     let active_profile = profile_override
                         .as_ref()
-                        .and_then(|name| self.config.get_profile(name));
+                        .and_then(|name| self.config.get_profile(name))
+                        .cloned();
 
                     if let Some(profile_name) = &profile_override {
                         if active_profile.is_none() {
@@ -7732,7 +9141,10 @@ impl Daemon {
 
                     // Smart auto-submit: detect "submit" trigger word at end
                     // CLI override (--smart-auto-submit / --no-smart-auto-submit) takes priority
-                    let smart_auto_submit_cli = read_bool_override("smart_auto_submit");
+                    let smart_auto_submit_cli = pending_overrides
+                        .as_mut()
+                        .and_then(|o| o.smart_auto_submit.take())
+                        .or_else(|| read_bool_override("smart_auto_submit"));
                     let (processed_text, smart_submit) = self
                         .text_processor
                         .detect_submit(&processed_text, smart_auto_submit_cli);
@@ -7755,6 +9167,7 @@ impl Daemon {
                         );
                         // A `record stop --wait` client hears "empty" at once,
                         // as it did when the empty text was written.
+                        self.finish_recover_result("empty", 0, Some("transcription was empty"));
                         self.publish_empty_outcome();
                         self.publish_osd_outcome(osd::session::OutcomeKind::Empty, 0);
                         self.reset_to_idle(state, output::PostOutputOutcome::Empty)
@@ -7771,84 +9184,22 @@ impl Daemon {
                         }
                     });
                     // Apply post-processing command (profile overrides default)
-                    let final_text = if let Some(profile) = active_profile {
-                        if let Some(ref cmd) = profile.post_process_command {
-                            let timeout_ms = profile.post_process_timeout_ms.unwrap_or(30000);
-                            let profile_config = profile_post_process_config(
-                                self.config.output.post_process.as_ref(),
-                                cmd,
-                                timeout_ms,
-                            );
-                            let profile_name = profile_override.as_deref().unwrap_or_default();
-                            let profile_processor =
-                                PostProcessor::new(&profile_config).for_profile(profile_name);
-                            tracing::info!(
-                                "Post-processing with profile: {:?}, has_context: {}",
-                                profile_name,
-                                recent_context.is_some()
-                            );
-                            tracing::debug!("Post-processing context: {:?}", recent_context);
-                            let result = profile_processor
-                                .process_with_vocabulary(
-                                    &processed_text,
-                                    recent_context.as_deref(),
-                                    vocabulary,
-                                )
-                                .await;
-                            tracing::info!("Post-processed: changed: {}", result != processed_text);
-                            tracing::debug!("Post-processed result: {:?}", result);
-                            result
-                        } else {
-                            // Profile exists but has no post_process_command, use default
-                            if let Some(ref post_processor) = self.post_processor {
-                                tracing::info!(
-                                    "Post-processing, has_context: {}",
-                                    recent_context.is_some()
-                                );
-                                tracing::debug!(
-                                    "Post-processing input: {:?}, context: {:?}",
-                                    processed_text,
-                                    recent_context
-                                );
-                                let result = post_processor
-                                    .process_with_vocabulary(
-                                        &processed_text,
-                                        recent_context.as_deref(),
-                                        vocabulary,
-                                    )
-                                    .await;
-                                tracing::info!(
-                                    "Post-processed: changed: {}",
-                                    result != processed_text
-                                );
-                                tracing::debug!("Post-processed result: {:?}", result);
-                                result
-                            } else {
-                                processed_text
-                            }
+                    let final_text = match self
+                        .run_post_processing(
+                            recording_post_process,
+                            active_profile.as_ref(),
+                            profile_override.as_deref(),
+                            &processed_text,
+                            recent_context.as_deref(),
+                            vocabulary,
+                        )
+                        .await
+                    {
+                        PostProcessStageOutcome::Text(text) => text,
+                        PostProcessStageOutcome::Cancelled => {
+                            self.cancel_post_processing(state).await;
+                            return;
                         }
-                    } else if let Some(ref post_processor) = self.post_processor {
-                        tracing::info!(
-                            "Post-processing, has_context: {}",
-                            recent_context.is_some()
-                        );
-                        tracing::debug!(
-                            "Post-processing input: {:?}, context: {:?}",
-                            processed_text,
-                            recent_context
-                        );
-                        let result = post_processor
-                            .process_with_vocabulary(
-                                &processed_text,
-                                recent_context.as_deref(),
-                                vocabulary,
-                            )
-                            .await;
-                        tracing::info!("Post-processed: changed: {}", result != processed_text);
-                        tracing::debug!("Post-processed result: {:?}", result);
-                        result
-                    } else {
-                        processed_text
                     };
 
                     // Track last dictation for context in subsequent post-processing
@@ -7887,8 +9238,13 @@ impl Daemon {
                         );
                     }
 
-                    // Check for output mode override from CLI flags.
-                    let output_override = read_output_mode_override();
+                    // Check for output mode override from CLI flags (or
+                    // restored in-memory overrides from `record recover`).
+                    let output_override = pending_overrides
+                        .as_mut()
+                        .and_then(|o| o.output_mode_raw.take())
+                        .and_then(|raw| parse_output_mode_override_value(raw.trim()))
+                        .or_else(read_output_mode_override);
 
                     // Check if profile specifies output mode override
                     let profile_output_mode = active_profile.and_then(|p| p.output_mode.clone());
@@ -7909,8 +9265,14 @@ impl Daemon {
                     // the next recording (typically the user's own hotkey, in
                     // type mode) then picked them up. Any client that passes
                     // --no-auto-submit with --file hit this on every dictation.
-                    let auto_submit_override = read_bool_override("auto_submit");
-                    let shift_enter_override = read_bool_override("shift_enter");
+                    let auto_submit_override = pending_overrides
+                        .as_mut()
+                        .and_then(|o| o.auto_submit.take())
+                        .or_else(|| read_bool_override("auto_submit"));
+                    let shift_enter_override = pending_overrides
+                        .as_mut()
+                        .and_then(|o| o.shift_enter.take())
+                        .or_else(|| read_bool_override("shift_enter"));
 
                     {
                         let language = active_transcriber
@@ -7966,26 +9328,31 @@ impl Daemon {
                                     FileMode::Append => "appended",
                                 };
                                 tracing::info!("{} transcription to {:?}", mode_str, output_path);
+                                let chars = final_text.chars().count();
                                 let outcome = if final_text.is_empty() {
+                                    self.finish_recover_result("empty", 0, None);
                                     TranscriptOutcome::empty()
                                 } else {
-                                    TranscriptOutcome::ok(final_text.chars().count())
+                                    self.finish_recover_result("ok", chars, None);
+                                    TranscriptOutcome::ok(chars)
                                 };
                                 write_result_sidecar(&output_path, &outcome);
                                 self.publish_osd_text_outcome(&final_text);
                                 self.play_feedback(SoundEvent::TranscriptionComplete);
                             }
                             FileDelivery::FellBack(err) => {
-                                write_result_sidecar(
-                                    &output_path,
-                                    &TranscriptOutcome::error(&format!(
-                                        "{err}; copied to the clipboard instead"
-                                    )),
+                                let msg = format!("{err}; copied to the clipboard instead");
+                                self.finish_recover_result(
+                                    "ok",
+                                    final_text.chars().count(),
+                                    Some(&msg),
                                 );
+                                write_result_sidecar(&output_path, &TranscriptOutcome::error(&msg));
                                 self.publish_osd_text_outcome(&final_text);
                                 self.play_feedback(SoundEvent::TranscriptionComplete);
                             }
                             FileDelivery::Lost(err) => {
+                                self.finish_recover_result("error", 0, Some(&err));
                                 write_result_sidecar(&output_path, &TranscriptOutcome::error(&err));
                                 self.publish_osd_outcome(
                                     osd::session::OutcomeKind::OutputFailed,
@@ -8101,11 +9468,14 @@ impl Daemon {
                             "Hotkey held for the next dictation; output waits for the release"
                         );
                         let history = self.history_take();
+                        let start_window = self.pinned_start_window.take();
+                        self.finish_recover_result("ok", final_text.chars().count(), None);
                         self.deferred_output = Some(DeferredOutput {
                             config: output_config,
                             text: final_text,
                             original: text.clone(),
                             history,
+                            start_window,
                         });
                         *state = State::Idle;
                         self.update_state("idle");
@@ -8115,7 +9485,8 @@ impl Daemon {
                     *state = State::Outputting {
                         text: final_text.clone(),
                     };
-                    self.deliver_dictation(&output_config, &final_text, &text, true)
+                    let start_window = self.pinned_start_window.take();
+                    self.deliver_dictation(&output_config, &final_text, &text, true, start_window)
                         .await;
 
                     *state = State::Idle;
@@ -8124,6 +9495,7 @@ impl Daemon {
             }
             Ok(Err(e)) => {
                 tracing::error!("Transcription failed: {}", e);
+                self.finish_recover_result("error", 0, Some(&e.to_string()));
                 self.history_note(|p| {
                     p.outcome(
                         crate::history::Outcome::TranscriptionFailed,
@@ -8141,10 +9513,16 @@ impl Daemon {
                 // JoinError - task was cancelled or panicked
                 let outcome = if !join_error_poisons_engine(&e) {
                     tracing::debug!("Transcription task was cancelled");
+                    self.finish_recover_result("empty", 0, Some("recovery cancelled"));
                     self.history_note(|p| p.outcome(crate::history::Outcome::Cancelled, None));
                     output::PostOutputOutcome::Cancelled
                 } else {
                     tracing::error!("Transcription task panicked: {}", e);
+                    self.finish_recover_result(
+                        "error",
+                        0,
+                        Some("the transcription engine crashed"),
+                    );
                     self.history_note(|p| {
                         p.outcome(
                             crate::history::Outcome::TranscriptionFailed,
@@ -8320,6 +9698,7 @@ impl Daemon {
             | crate::config::TranscriptionEngine::Omnilingual
             | crate::config::TranscriptionEngine::Cohere
             | crate::config::TranscriptionEngine::Gguf
+            | crate::config::TranscriptionEngine::TinyAsr
             | crate::config::TranscriptionEngine::OpenVino
             | crate::config::TranscriptionEngine::Soniox
             | crate::config::TranscriptionEngine::Deepgram
@@ -8352,6 +9731,7 @@ impl Daemon {
         variant_mismatch_notified: bool,
     ) {
         let Err(e) = self.preload_transcriber(model_manager) else {
+            self.note_activity();
             tracing::info!("Model loaded, ready for voice input");
             return;
         };
@@ -8643,6 +10023,7 @@ impl Daemon {
             return Lease::Busy(BusyReason::Dictation);
         }
         if self.config.on_demand_loading() {
+            self.note_activity();
             return Lease::Load(Box::new(self.config.clone()));
         }
         if self.config.engine == crate::config::TranscriptionEngine::Whisper {
@@ -8651,11 +10032,18 @@ impl Daemon {
                 .as_mut()
                 .map(|mm| mm.resident_transcriber())
             {
-                Some(Ok(Some(engine))) => Lease::Ready(engine),
-                Some(Ok(None)) | None => Lease::Load(Box::new(self.config.clone())),
+                Some(Ok(Some(engine))) => {
+                    self.note_activity();
+                    Lease::Ready(engine)
+                }
+                Some(Ok(None)) | None => {
+                    self.note_activity();
+                    Lease::Load(Box::new(self.config.clone()))
+                }
                 Some(Err(e)) => Lease::Unavailable(e.to_string()),
             };
         }
+        self.note_activity();
         match self.transcriber_preloaded.clone() {
             Some(engine) => Lease::Ready(engine),
             None => Lease::Load(Box::new(self.config.clone())),
@@ -8910,50 +10298,61 @@ impl Daemon {
         }
 
         // Initialize hotkey listener (Linux: evdev, macOS: rdev)
+        let hotkey_enabled = self.config.hotkey.enabled;
         #[cfg(target_os = "linux")]
-        let mut hotkey_listener: Option<Box<dyn hotkey::HotkeyListener>> =
-            if self.config.hotkey.enabled {
-                tracing::info!("Hotkey: {}", self.config.hotkey.key);
-                let secondary_model = self.config.whisper.secondary_model.clone();
-                Some(hotkey::create_listener(
-                    &self.config.hotkey,
-                    secondary_model,
-                )?)
+        let mut hotkey_listener: Option<Box<dyn hotkey::HotkeyListener>> = if hotkey_enabled {
+            let keys = self.config.hotkey.all_keys();
+            if keys.len() == 1 {
+                tracing::info!("Hotkey: {}", keys[0]);
             } else {
-                tracing::info!(
+                tracing::info!("Hotkeys: {}", keys.join(", "));
+            }
+            let secondary_model = self.config.whisper.secondary_model.clone();
+            Some(hotkey::create_listener(
+                &self.config.hotkey,
+                secondary_model,
+            )?)
+        } else {
+            tracing::info!(
                 "Built-in hotkey disabled, use 'voxtype record' commands or compositor keybindings"
             );
-                None
-            };
+            None
+        };
 
         #[cfg(target_os = "macos")]
-        let mut hotkey_listener: Option<Box<dyn hotkey::HotkeyListener>> =
-            if self.config.hotkey.enabled {
-                tracing::info!("Hotkey: {}", self.config.hotkey.key);
-                if let Some(issue) = crate::config::macos_hotkey_issue(&self.config.hotkey.key) {
+        let mut hotkey_listener: Option<Box<dyn hotkey::HotkeyListener>> = if hotkey_enabled {
+            let keys = self.config.hotkey.all_keys();
+            if keys.len() == 1 {
+                tracing::info!("Hotkey: {}", keys[0]);
+            } else {
+                tracing::info!("Hotkeys: {}", keys.join(", "));
+            }
+            for key in &keys {
+                if let Some(issue) = crate::config::macos_hotkey_issue(key) {
                     tracing::warn!("{} {}", issue, crate::config::MACOS_HOTKEY_RECOMMENDATION);
                 }
-                let secondary_model = self.config.whisper.secondary_model.clone();
-                match hotkey::create_listener(&self.config.hotkey, secondary_model) {
-                    Ok(listener) => Some(listener),
-                    Err(e) => {
-                        tracing::warn!(
-                            "Failed to create hotkey listener: {}. {}",
-                            e,
-                            crate::config::MACOS_HOTKEY_RECOMMENDATION
-                        );
-                        None
-                    }
+            }
+            let secondary_model = self.config.whisper.secondary_model.clone();
+            match hotkey::create_listener(&self.config.hotkey, secondary_model) {
+                Ok(listener) => Some(listener),
+                Err(e) => {
+                    tracing::warn!(
+                        "Failed to create hotkey listener: {}. {}",
+                        e,
+                        crate::config::MACOS_HOTKEY_RECOMMENDATION
+                    );
+                    None
                 }
-            } else {
-                tracing::info!(
+            }
+        } else {
+            tracing::info!(
                 "Built-in hotkey disabled, use 'voxtype record' commands or compositor keybindings"
             );
-                None
-            };
+            None
+        };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let hotkey_listener: Option<()> = {
-            if self.config.hotkey.enabled {
+            if hotkey_enabled {
                 tracing::warn!(
                     "Built-in hotkey not supported on this platform, use 'voxtype record' commands"
                 );
@@ -9074,11 +10473,12 @@ impl Daemon {
                 ActivationMode::PushToTalk => "hold to record, release to transcribe",
                 ActivationMode::Toggle => "press to start/stop recording",
             };
-            tracing::info!(
-                "Listening for hotkey: {} ({})",
-                self.config.hotkey.key,
-                mode_desc
-            );
+            let keys = self.config.hotkey.all_keys();
+            if keys.len() == 1 {
+                tracing::info!("Listening for hotkey: {} ({})", keys[0], mode_desc);
+            } else {
+                tracing::info!("Listening for hotkeys: {} ({})", keys.join(", "), mode_desc);
+            }
         }
 
         // Write initial state
@@ -9147,8 +10547,14 @@ impl Daemon {
         // on this tick, the cadence it had on the old 100ms poll.
         let mut soundcheck_poll = tokio::time::interval(Duration::from_millis(100));
         soundcheck_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // Idle model eviction (#644) and GPU quarantine expiry, once a minute.
-        let mut eviction_poll = tokio::time::interval(Duration::from_secs(60));
+        // Idle model eviction (#644), idle resident model unloading (#940), and
+        // GPU quarantine expiry. Stays at 60s when `unload_after_idle_secs` is
+        // off (0), or polls at half the timeout (clamped to 1..=60s) when set.
+        let eviction_interval = match self.config.unload_after_idle_secs() {
+            0 => Duration::from_secs(60),
+            secs => Duration::from_secs((secs / 2).clamp(1, 60)),
+        };
+        let mut eviction_poll = tokio::time::interval(eviction_interval);
         eviction_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         if let Some(plan) = self.meeting_resume.take() {
@@ -9171,6 +10577,7 @@ impl Daemon {
                 .streaming_preview
                 .as_ref()
                 .and_then(crate::output::preview::PreviewFile::flush_deadline);
+            let warm_capture_deadline = self.warm_capture_deadline();
             tokio::select! {
                 // A throttled streaming preview update, once its interval
                 // has passed, so the newest words always land.
@@ -9304,8 +10711,8 @@ impl Daemon {
                                             tracing::debug!("Audio capture started successfully");
                                             audio_capture = Some(capture);
 
-                                            // Use EagerRecording state if eager_processing is enabled
-                                            if self.config.whisper.eager_processing {
+                                            // Use EagerRecording state if eager processing is enabled
+                                            if self.config.eager_enabled() {
                                                 tracing::info!("Using eager input processing");
                                                 state = State::EagerRecording {
                                                     started_at: std::time::Instant::now(),
@@ -9381,54 +10788,13 @@ impl Daemon {
                                     model_override,
                                 ).await;
                             } else if state.is_eager_recording() {
-                                // Handle eager recording stop - extract model_override first
-                                let model_override = match &state {
-                                    State::EagerRecording { model_override, .. } => model_override.clone(),
-                                    _ => None,
-                                };
-
-                                let duration = state.recording_duration().unwrap_or_default();
-                                tracing::info!("Eager recording stopped ({:.1}s)", duration.as_secs_f32());
-
-                                // Stop audio capture and get remaining samples
-                                if let Some(mut capture) = audio_capture.take() {
-                                    if let Ok(final_samples) = capture.stop().await {
-                                        // Add final samples to accumulated audio
-                                        if let State::EagerRecording { accumulated_audio, .. } = &mut state {
-                                            accumulated_audio.extend(final_samples);
-                                        }
-                                    }
-                                }
-                                self.restore_recording_media();
-
-                                self.play_feedback(SoundEvent::RecordingStop);
-
-                                end_recording_notification("Recording Stopped", "Transcribing...", &self.config.output.notification, self.config.engine).await;
-
-                                let transcriber = if let Some(selected) = eager_transcriber.as_ref() {
-                                    selected.clone()
-                                } else {
-                                    match self.get_transcriber_for_recording(model_override.as_deref()).await {
-                                        Ok(t) => t,
-                                        Err(()) => {
-                                            state = State::Idle;
-                                            self.update_state("idle");
-                                            continue;
-                                        }
-                                    }
-                                };
-
-                                self.update_state("transcribing");
-
-                                if let Some(text) = self.finish_eager_recording(&mut state, transcriber).await {
-                                    // Move to outputting state and handle via transcription result flow
-                                    state = State::Transcribing { audio: Vec::new() };
-                                    self.handle_transcription_result(&mut state, Ok(Ok(text))).await;
-                                } else {
-                                    tracing::debug!("Eager recording produced empty result");
-                                    self.finish_empty_eager_recording(&mut state).await;
-                                }
-                                eager_transcriber = None;
+                                self.stop_eager_recording(
+                                    &mut state,
+                                    &mut audio_capture,
+                                    &mut eager_transcriber,
+                                    None,
+                                )
+                                .await;
                             }
                         }
 
@@ -9476,8 +10842,8 @@ impl Daemon {
                                         Ok(capture) => {
                                             audio_capture = Some(capture);
 
-                                            // Use EagerRecording state if eager_processing is enabled
-                                            if self.config.whisper.eager_processing {
+                                            // Use EagerRecording state if eager processing is enabled
+                                            if self.config.eager_enabled() {
                                                 tracing::info!("Using eager input processing");
                                                 state = State::EagerRecording {
                                                     started_at: std::time::Instant::now(),
@@ -9541,52 +10907,13 @@ impl Daemon {
                                     model_override,
                                 ).await;
                             } else if state.is_eager_recording() {
-                                // Handle eager recording stop in toggle mode - extract model_override first
-                                let model_override = match &state {
-                                    State::EagerRecording { model_override, .. } => model_override.clone(),
-                                    _ => None,
-                                };
-
-                                let duration = state.recording_duration().unwrap_or_default();
-                                tracing::info!("Eager recording stopped ({:.1}s)", duration.as_secs_f32());
-
-                                // Stop audio capture and get remaining samples
-                                if let Some(mut capture) = audio_capture.take() {
-                                    if let Ok(final_samples) = capture.stop().await {
-                                        if let State::EagerRecording { accumulated_audio, .. } = &mut state {
-                                            accumulated_audio.extend(final_samples);
-                                        }
-                                    }
-                                }
-                                self.restore_recording_media();
-
-                                self.play_feedback(SoundEvent::RecordingStop);
-
-                                end_recording_notification("Recording Stopped", "Transcribing...", &self.config.output.notification, self.config.engine).await;
-
-                                let transcriber = if let Some(selected) = eager_transcriber.as_ref() {
-                                    selected.clone()
-                                } else {
-                                    match self.get_transcriber_for_recording(model_override.as_deref()).await {
-                                        Ok(t) => t,
-                                        Err(()) => {
-                                            state = State::Idle;
-                                            self.update_state("idle");
-                                            continue;
-                                        }
-                                    }
-                                };
-
-                                self.update_state("transcribing");
-
-                                if let Some(text) = self.finish_eager_recording(&mut state, transcriber).await {
-                                    state = State::Transcribing { audio: Vec::new() };
-                                    self.handle_transcription_result(&mut state, Ok(Ok(text))).await;
-                                } else {
-                                    tracing::debug!("Eager recording produced empty result");
-                                    self.finish_empty_eager_recording(&mut state).await;
-                                }
-                                eager_transcriber = None;
+                                self.stop_eager_recording(
+                                    &mut state,
+                                    &mut audio_capture,
+                                    &mut eager_transcriber,
+                                    None,
+                                )
+                                .await;
                             }
                         }
 
@@ -9636,14 +10963,16 @@ impl Daemon {
                             }
                             self.flush_deferred_output().await;
                             self.stop_standby_capture().await;
-                            self.cancel_requested_session(
+                            self.cancel_requested_session_with_recovery(
                                 &mut state,
                                 &mut audio_capture,
                                 &mut streaming_handle,
                                 &mut streaming_session,
                                 &mut streaming_chain,
                                 &mut eager_transcriber,
-                            ).await;
+                                matches!(cancel_or_tap, HotkeyEvent::Cancel),
+                            )
+                            .await;
                         }
                     }
                 }
@@ -9780,54 +11109,13 @@ impl Daemon {
                             };
 
                             if state.is_eager_recording() {
-                                if let Some(mut capture) = audio_capture.take() {
-                                    if let Ok(final_samples) = capture.stop().await {
-                                        if let State::EagerRecording {
-                                            accumulated_audio, ..
-                                        } = &mut state
-                                        {
-                                            accumulated_audio.extend(final_samples);
-                                        }
-                                    }
-                                }
-                                self.restore_recording_media();
-
-                                let transcriber = if let Some(selected) = eager_transcriber.as_ref()
-                                {
-                                    selected.clone()
-                                } else {
-                                    match self
-                                        .get_transcriber_for_recording(model_override.as_deref())
-                                        .await
-                                    {
-                                        Ok(transcriber) => transcriber,
-                                        Err(()) => {
-                                            self.reset_to_idle(
-                                                &mut state,
-                                                output::PostOutputOutcome::Error,
-                                            )
-                                            .await;
-                                            continue;
-                                        }
-                                    }
-                                };
-
-                                self.update_state("transcribing");
-                                self.notify_recording_capped(max_duration).await;
-
-                                if let Some(text) =
-                                    self.finish_eager_recording(&mut state, transcriber).await
-                                {
-                                    state = State::Transcribing { audio: Vec::new() };
-                                    self.handle_transcription_result(&mut state, Ok(Ok(text)))
-                                        .await;
-                                } else {
-                                    tracing::debug!(
-                                        "Eager recording timeout produced empty result"
-                                    );
-                                    self.finish_empty_eager_recording(&mut state).await;
-                                }
-                                eager_transcriber = None;
+                                self.stop_eager_recording(
+                                    &mut state,
+                                    &mut audio_capture,
+                                    &mut eager_transcriber,
+                                    Some(max_duration),
+                                )
+                                .await;
                             } else {
                                 for (_, task) in self.eager_chunk_tasks.drain(..) {
                                     task.abort();
@@ -9917,8 +11205,8 @@ impl Daemon {
                                 Ok(capture) => {
                                     audio_capture = Some(capture);
 
-                                    // Use EagerRecording state if eager_processing is enabled
-                                    if self.config.whisper.eager_processing {
+                                    // Use EagerRecording state if eager processing is enabled
+                                    if self.config.eager_enabled() {
                                         tracing::info!("Using eager input processing");
                                         state = State::EagerRecording {
                                             started_at: std::time::Instant::now(),
@@ -10074,13 +11362,19 @@ impl Daemon {
                     }
                 }
 
-                // Evict idle models and check GPU quarantine expiry, only while
-                // idle: unloading a model out from under a recording would be
-                // worse than holding it (#644, #1255).
-                _ = eviction_poll.tick(), if matches!(state, State::Idle) && (self.model_manager.is_some() || self.gpu_quarantined_at_start) => {
+                // Evict idle models, expire stale cancel-recovery buffers, unload
+                // resident local models after `unload_after_idle_secs` (#940),
+                // and check GPU quarantine expiry, only while idle: unloading a
+                // model out from under a recording would be worse than holding
+                // it (#644, #1255, #1193).
+                _ = eviction_poll.tick(), if matches!(state, State::Idle) && (self.model_manager.is_some() || self.gpu_quarantined_at_start || self.cancelled_take.is_occupied() || self.config.unload_after_idle_secs() > 0) => {
+                    if self.cancelled_take.purge_if_expired_at(Instant::now()) {
+                        tracing::debug!("Expired cancelled dictation recovery buffer cleared");
+                    }
                     if let Some(ref mut mm) = self.model_manager {
                         mm.evict_idle_models();
                     }
+                    self.maybe_unload_idle_models(&state);
                     // A short GPU quarantine has run out: models loaded on
                     // the CPU because of it load again on the GPU.
                     if self.gpu_quarantined_at_start
@@ -10099,8 +11393,11 @@ impl Daemon {
 
                 // === MEETING MODE HANDLERS ===
 
-                // A meeting command (file-based IPC) may have landed.
+                // A meeting or `record recover` command (file-based IPC) may have landed.
                 _ = triggers.changed() => {
+                    if check_recover_requested() {
+                        self.recover_cancelled_take(&mut state).await;
+                    }
                     self.handle_meeting_triggers().await;
                 }
 
@@ -10111,7 +11408,19 @@ impl Daemon {
                         Some(w) => w.changed().await,
                         None => std::future::pending().await,
                     }
-                }, if config_watch.is_some() => {}
+                }, if config_watch.is_some() => {
+                    self.check_warm_capture_config_changed(state.is_idle()).await;
+                }
+
+                // Tear down the warm microphone stream when its window expires (#1191).
+                _ = async {
+                    match warm_capture_deadline {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending().await,
+                    }
+                }, if warm_capture_deadline.is_some() => {
+                    self.teardown_warm_capture("warm_mic_secs window expired").await;
+                }
 
                 _ = soundcheck_poll.tick(), if self.meeting_soundcheck.is_some() => {
                     self.tick_soundcheck().await;
@@ -10124,6 +11433,9 @@ impl Daemon {
                     // handled here too. A start that went unread here used to
                     // sit on disk and begin a second meeting the moment this
                     // one stopped.
+                    if check_recover_requested() {
+                        self.recover_cancelled_take(&mut state).await;
+                    }
                     if self.handle_meeting_triggers().await {
                         continue;
                     }
@@ -10300,6 +11612,7 @@ impl Daemon {
         if let Some(mut capture) = audio_capture.take() {
             let _ = capture.stop().await;
         }
+        self.teardown_warm_capture("daemon shutting down").await;
         self.restore_recording_media();
         // Await the media duck restore fade so a SIGTERM mid-recording does
         // not exit before volumes are written back (#1125).
@@ -13138,7 +14451,7 @@ mod tests {
     fn override_config_swaps_the_engine_and_turns_off_streaming() {
         let mut base = Config::default();
         base.set_model_for(TranscriptionEngine::Parakeet, "parakeet-tdt-0.6b-v2");
-        base.parakeet.as_mut().unwrap().streaming = true;
+        base.parakeet.as_mut().unwrap().streaming = crate::config::ParakeetStreamingMode::Auto;
         base.whisper.streaming = true;
 
         let whisper = override_config(&base, TranscriptionEngine::Whisper, "base.en");
@@ -13151,7 +14464,7 @@ mod tests {
             override_config(&base, TranscriptionEngine::Parakeet, "parakeet-tdt-0.6b-v3");
         let section = parakeet.parakeet.unwrap();
         assert_eq!(section.model, "parakeet-tdt-0.6b-v3");
-        assert!(!section.streaming);
+        assert!(!section.streaming.is_enabled());
 
         // The daemon's own config is untouched.
         assert_eq!(base.engine, TranscriptionEngine::Parakeet);
@@ -13470,6 +14783,10 @@ mod tests {
         assert_eq!(
             copied_outcome(output::Delivery::CopiedPasswordField).map(|(k, _)| k),
             Some(OutcomeKind::CopiedPasswordField)
+        );
+        assert_eq!(
+            copied_outcome(output::Delivery::CopiedWindowChanged).map(|(k, _)| k),
+            Some(OutcomeKind::CopiedWindowChanged)
         );
     }
 
@@ -14829,6 +16146,7 @@ mod tests {
                     &mut session,
                     &mut chain,
                     osd::session::OutcomeKind::Cancelled,
+                    true,
                 )
                 .await;
         });
@@ -15522,6 +16840,258 @@ mod tests {
                 );
             }
         }
+
+        /// #924: `record cancel` and `record stop --no-post-process` work
+        /// while `streaming_commit = "on_stop"` is running post-processing.
+        #[tokio::test]
+        async fn cancel_and_skip_work_during_on_stop_post_processing() {
+            if !in_scratch_runtime("cancel_and_skip_work_during_on_stop_post_processing") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let started_marker = dir.path().join("started");
+            let slow_cmd = format!(
+                "touch '{}'; sleep 15; sed 's/^/POST:/'",
+                started_marker.display()
+            );
+            let runtime = Config::runtime_dir();
+            fs::create_dir_all(&runtime).unwrap();
+
+            // 1. Live skip (`record stop --no-post-process`) delivers raw text.
+            let mut cfg = config(true);
+            cfg.output.post_process.as_mut().unwrap().command = slow_cmd.clone();
+            let outputs = Outputs::default();
+            let mut d = daemon(cfg, &outputs);
+            let mut s = Session::start(&mut d).await;
+            s.event(&mut d, final_("hello vox type")).await;
+            s.stop(&mut d).await;
+
+            let marker = started_marker.clone();
+            let skip_path = runtime.join(SKIP_POST_PROCESS_FILE);
+            let trigger_task = tokio::spawn(async move {
+                while !marker.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                fs::write(&skip_path, trigger_stamp()).unwrap();
+            });
+            s.end(&mut d).await;
+            trigger_task.await.unwrap();
+
+            assert!(s.state.is_idle());
+            assert_eq!(
+                outputs.delivered.all(),
+                vec!["hello voxtype".to_string()],
+                "skip must deliver raw text-processed transcript without POST: prefix"
+            );
+
+            // 2. Live cancel (`record cancel`) discards transcript and resets to idle.
+            let _ = fs::remove_file(&started_marker);
+            let mut cfg = config(true);
+            cfg.output.post_process.as_mut().unwrap().command = slow_cmd;
+            let outputs = Outputs::default();
+            let mut d = daemon(cfg, &outputs);
+            let mut s = Session::start(&mut d).await;
+            s.event(&mut d, final_("discard me")).await;
+            s.stop(&mut d).await;
+
+            let marker = started_marker.clone();
+            let cancel_path = runtime.join("cancel");
+            let trigger_task = tokio::spawn(async move {
+                while !marker.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                fs::write(&cancel_path, trigger_stamp()).unwrap();
+            });
+            s.end(&mut d).await;
+            trigger_task.await.unwrap();
+
+            assert!(s.state.is_idle());
+            assert_eq!(
+                outputs.delivered.all(),
+                Vec::<String>::new(),
+                "cancel during on_stop post-processing must discard the transcript"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn post_process_global_off_switch_and_per_recording_overrides() {
+        if !own_scratch_process(
+            "daemon::tests::post_process_global_off_switch_and_per_recording_overrides",
+        ) {
+            return;
+        }
+        let dir = TempDir::new().unwrap();
+        let out_file = dir.path().join("out.txt");
+        let runtime = Config::runtime_dir();
+        fs::create_dir_all(&runtime).unwrap();
+
+        let mut cfg = Config::default();
+        cfg.vad.enabled = false;
+        cfg.output.mode = OutputMode::File;
+        cfg.output.file_path = Some(out_file.clone());
+        cfg.output.file_mode = FileMode::Overwrite;
+        cfg.output.post_process_enabled = false;
+        cfg.output.post_process = Some(crate::config::PostProcessConfig {
+            command: "sed 's/^/CLEAN:/'".to_string(),
+            timeout_ms: 5000,
+            ..Default::default()
+        });
+        cfg.profiles.insert(
+            "slack".to_string(),
+            crate::config::Profile {
+                post_process_command: Some("sed 's/^/SLACK:/'".to_string()),
+                post_process_timeout_ms: Some(5000),
+                ..Default::default()
+            },
+        );
+        let mut daemon = Daemon::new(cfg, None);
+
+        // 1. Global off disables [output.post_process] without removing config.
+        let mut state = State::Transcribing { audio: Vec::new() };
+        daemon
+            .handle_transcription_result(&mut state, Ok(Ok("hello".to_string())))
+            .await;
+        assert!(state.is_idle());
+        assert_eq!(fs::read_to_string(&out_file).unwrap().trim(), "hello");
+
+        // 2. Global off also disables profile post_process_command.
+        fs::write(runtime.join("profile_override"), "slack").unwrap();
+        daemon.prepare_for_recording(None);
+        let mut state = State::Transcribing { audio: Vec::new() };
+        daemon
+            .handle_transcription_result(&mut state, Ok(Ok("hello".to_string())))
+            .await;
+        assert_eq!(fs::read_to_string(&out_file).unwrap().trim(), "hello");
+
+        // 3. Per-recording --post-process re-enables default post-processing for one recording.
+        fs::write(runtime.join("post_process_override"), "true").unwrap();
+        daemon.prepare_for_recording(None);
+        let mut state = State::Transcribing { audio: Vec::new() };
+        daemon
+            .handle_transcription_result(&mut state, Ok(Ok("hello".to_string())))
+            .await;
+        assert_eq!(fs::read_to_string(&out_file).unwrap().trim(), "CLEAN:hello");
+
+        // 4. Subsequent recording returns to global off (override does not leak).
+        daemon.prepare_for_recording(None);
+        let mut state = State::Transcribing { audio: Vec::new() };
+        daemon
+            .handle_transcription_result(&mut state, Ok(Ok("hello".to_string())))
+            .await;
+        assert_eq!(fs::read_to_string(&out_file).unwrap().trim(), "hello");
+
+        // 5. Per-recording --post-process + --profile runs profile command.
+        fs::write(runtime.join("profile_override"), "slack").unwrap();
+        fs::write(runtime.join("post_process_override"), "true").unwrap();
+        daemon.prepare_for_recording(None);
+        let mut state = State::Transcribing { audio: Vec::new() };
+        daemon
+            .handle_transcription_result(&mut state, Ok(Ok("hello".to_string())))
+            .await;
+        assert_eq!(fs::read_to_string(&out_file).unwrap().trim(), "SLACK:hello");
+
+        // 6. When globally enabled, per-recording --no-post-process skips post-processing.
+        daemon.config.output.post_process_enabled = true;
+        fs::write(runtime.join("post_process_override"), "false").unwrap();
+        daemon.prepare_for_recording(None);
+        let mut state = State::Transcribing { audio: Vec::new() };
+        daemon
+            .handle_transcription_result(&mut state, Ok(Ok("hello".to_string())))
+            .await;
+        assert_eq!(fs::read_to_string(&out_file).unwrap().trim(), "hello");
+    }
+
+    #[tokio::test]
+    async fn live_cancel_and_skip_during_batch_post_processing_resolve_wait_sidecar() {
+        if !own_scratch_process(
+            "daemon::tests::live_cancel_and_skip_during_batch_post_processing_resolve_wait_sidecar",
+        ) {
+            return;
+        }
+        let dir = TempDir::new().unwrap();
+        let out_file = dir.path().join("dictation.txt");
+        let sidecar = result_sidecar_path(&out_file);
+        let started_marker = dir.path().join("pp_started");
+        let runtime = Config::runtime_dir();
+        fs::create_dir_all(&runtime).unwrap();
+
+        let make_daemon = |marker: &Path| {
+            let mut cfg = Config::default();
+            cfg.vad.enabled = false;
+            cfg.state_file = Some(dir.path().join("state").display().to_string());
+            cfg.output.mode = OutputMode::File;
+            cfg.output.file_path = Some(out_file.clone());
+            cfg.output.file_mode = FileMode::Overwrite;
+            cfg.output.post_process = Some(crate::config::PostProcessConfig {
+                command: format!("touch '{}'; sleep 15; sed 's/^/CLEAN:/'", marker.display()),
+                timeout_ms: 15_000,
+                ..Default::default()
+            });
+            Daemon::new(cfg, None)
+        };
+
+        // 1. Live cancel during post-processing discards transcript, resets to idle,
+        // and writes an "empty" sidecar so `--wait` finishes immediately.
+        let mut daemon = make_daemon(&started_marker);
+        let marker = started_marker.clone();
+        let cancel_path = runtime.join("cancel");
+        let cancel_task = tokio::spawn(async move {
+            while !marker.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            fs::write(&cancel_path, trigger_stamp()).unwrap();
+        });
+
+        let mut state = State::Transcribing { audio: Vec::new() };
+        let t0 = Instant::now();
+        daemon
+            .handle_transcription_result(&mut state, Ok(Ok("secret draft".to_string())))
+            .await;
+        cancel_task.await.unwrap();
+
+        assert!(t0.elapsed() < Duration::from_secs(3));
+        assert!(state.is_idle());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("state")).unwrap().trim(),
+            "idle"
+        );
+        assert!(
+            !out_file.exists(),
+            "cancelled post-processing must not write transcript"
+        );
+        let sidecar_body: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&sidecar).unwrap()).unwrap();
+        assert_eq!(sidecar_body["status"], "empty");
+        assert!(daemon.last_dictation.is_none());
+
+        // 2. Live skip (`record stop --no-post-process`) delivers raw transcript
+        // immediately and emits "ok" sidecar to `--wait` callers.
+        let _ = fs::remove_file(&started_marker);
+        let _ = fs::remove_file(&sidecar);
+        let mut daemon = make_daemon(&started_marker);
+        let marker = started_marker.clone();
+        let skip_path = runtime.join(SKIP_POST_PROCESS_FILE);
+        let skip_task = tokio::spawn(async move {
+            while !marker.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            fs::write(&skip_path, trigger_stamp()).unwrap();
+        });
+
+        let mut state = State::Transcribing { audio: Vec::new() };
+        let t0 = Instant::now();
+        daemon
+            .handle_transcription_result(&mut state, Ok(Ok("raw words".to_string())))
+            .await;
+        skip_task.await.unwrap();
+
+        assert!(t0.elapsed() < Duration::from_secs(3));
+        assert!(state.is_idle());
+        assert_eq!(fs::read_to_string(&out_file).unwrap().trim(), "raw words");
+        let sidecar_body: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&sidecar).unwrap()).unwrap();
+        assert_eq!(sidecar_body["status"], "ok");
     }
 
     /// #1004: a start sent while the last dictation was being delivered is
@@ -15717,6 +17287,108 @@ mod tests {
         ));
     }
 
+    /// `[eager] enabled = true` with `on_demand_loading = true` picks up the
+    /// background-loaded model for both non-Whisper engines (Cohere, Parakeet,
+    /// GGUF) and Whisper (#1203).
+    #[tokio::test]
+    async fn select_eager_transcriber_picks_up_on_demand_model_for_cohere_and_whisper() {
+        for engine in [
+            crate::config::TranscriptionEngine::Cohere,
+            crate::config::TranscriptionEngine::Parakeet,
+            crate::config::TranscriptionEngine::Whisper,
+        ] {
+            let mut config = Config {
+                engine,
+                eager: Some(crate::config::EagerConfig {
+                    enabled: true,
+                    chunk_secs: 3.0,
+                }),
+                ..Config::default()
+            };
+            match engine {
+                crate::config::TranscriptionEngine::Cohere => {
+                    config.cohere = Some(crate::config::CohereConfig {
+                        on_demand_loading: true,
+                        ..Default::default()
+                    });
+                }
+                crate::config::TranscriptionEngine::Parakeet => {
+                    config.parakeet = Some(crate::config::ParakeetConfig {
+                        on_demand_loading: true,
+                        ..Default::default()
+                    });
+                }
+                crate::config::TranscriptionEngine::Whisper => {
+                    config.whisper.on_demand_loading = true;
+                }
+                _ => unreachable!(),
+            }
+            assert!(config.eager_enabled());
+            assert!(config.on_demand_loading());
+
+            let mut daemon = Daemon::new(config, None);
+            daemon.model_load_task = Some(tokio::task::spawn_blocking(|| {
+                Ok(Arc::new(FixedTranscriber("eager-ok")) as Arc<dyn Transcriber>)
+            }));
+            wait_until_model_load_finished(&daemon).await;
+
+            let selected = daemon
+                .select_eager_transcriber(None)
+                .await
+                .unwrap_or_else(|| panic!("{engine:?} should pick up on-demand eager model"));
+            assert_eq!(selected.transcribe(&[]).unwrap(), "eager-ok");
+            assert!(daemon.model_load_task.is_none());
+        }
+    }
+
+    /// Unified `stop_eager_recording` clears `active_transcriber`, aborts
+    /// stale chunk tasks, and resets state to Idle when loading fails (#1203).
+    #[tokio::test]
+    async fn stop_eager_recording_cleans_up_state_and_transcribers_on_error() {
+        let mut daemon = on_demand_parakeet_daemon();
+        daemon.config.eager = Some(crate::config::EagerConfig {
+            enabled: true,
+            chunk_secs: 5.0,
+        });
+        daemon.model_load_error = Some(crate::error::TranscribeError::InitFailed(
+            "simulated failure".into(),
+        ));
+        daemon.active_transcriber = Some(Arc::new(FixedTranscriber("stale")));
+        daemon.eager_chunk_tasks.push((
+            0,
+            tokio::task::spawn_blocking(|| {
+                std::thread::sleep(Duration::from_secs(10));
+                Ok(String::new())
+            }),
+        ));
+
+        let mut state = State::EagerRecording {
+            started_at: std::time::Instant::now(),
+            model_override: None,
+            accumulated_audio: Vec::new(),
+            chunks_sent: 0,
+            chunk_results: Vec::new(),
+            tasks_in_flight: 1,
+        };
+        let mut audio_capture: Option<Box<dyn AudioCapture>> = None;
+        let mut eager_transcriber: Option<Arc<dyn Transcriber>> = None;
+
+        daemon
+            .stop_eager_recording(&mut state, &mut audio_capture, &mut eager_transcriber, None)
+            .await;
+
+        assert!(state.is_idle(), "error stop must reset state to idle");
+        assert!(
+            daemon.active_transcriber.is_none(),
+            "error stop must release active_transcriber"
+        );
+        assert!(
+            daemon.eager_chunk_tasks.is_empty(),
+            "error stop must drain chunk tasks"
+        );
+        assert!(eager_transcriber.is_none());
+    }
+
     #[test]
     fn count_words_counts_whitespace_separated_words() {
         assert_eq!(count_words("hello world"), 2);
@@ -15874,6 +17546,371 @@ mod tests {
         );
     }
 
+    #[test]
+    fn streaming_vad_is_opt_in_and_gated_off_for_eager_and_disabled_vad() {
+        let mut cfg = Config::default();
+        cfg.vad.enabled = true;
+        cfg.vad.backend = crate::config::VadBackend::Energy;
+        cfg.vad.streaming_check = false;
+        let mut daemon = Daemon::new(cfg, None);
+        assert!(
+            !daemon.should_use_streaming_vad(),
+            "off by default when streaming_check = false"
+        );
+
+        daemon.config.vad.streaming_check = true;
+        assert!(daemon.should_use_streaming_vad());
+        assert!(
+            daemon
+                .vad
+                .as_ref()
+                .and_then(|v| v.start_streaming_session())
+                .is_none(),
+            "Energy VAD must not spawn an incremental Silero session"
+        );
+
+        daemon.config.whisper.eager_processing = true;
+        assert!(
+            !daemon.should_use_streaming_vad(),
+            "eager processing must not start incremental batch VAD"
+        );
+
+        daemon.config.whisper.eager_processing = false;
+        daemon.config.vad.enabled = false;
+        assert!(
+            !daemon.should_use_streaming_vad(),
+            "disabled VAD must not start incremental VAD"
+        );
+    }
+
+    /// #1203: a short sliding-window streaming utterance (< 2.5s) where no
+    /// 2-tick prefix stabilized before stop still drains `final_flush`'s Final
+    /// event cleanly when stopped via `request_streaming_stop`.
+    #[tokio::test]
+    async fn short_sliding_window_utterance_drains_final_flush_on_stop() {
+        struct ShortReplyTranscriber;
+        impl Transcriber for ShortReplyTranscriber {
+            fn transcribe(
+                &self,
+                _samples: &[f32],
+            ) -> std::result::Result<String, crate::error::TranscribeError> {
+                Ok("okay".to_string())
+            }
+        }
+
+        let dir = TempDir::new().unwrap();
+        let mut sw_cfg = crate::transcribe::SlidingWindowConfig {
+            interval_s: 5.0, // Never ticks before stop; simulates < 2.5s utterance with 0 stabilized partials.
+            min_audio_s: 1.0,
+            type_partials: true,
+            filter_whisper_hallucinations: false,
+            ..Default::default()
+        };
+        sw_cfg.min_speech_rms = 0.004;
+        let engine: Arc<dyn Transcriber> =
+            Arc::new(crate::transcribe::SlidingWindowStreamingTranscriber::new(
+                Arc::new(ShortReplyTranscriber),
+                sw_cfg,
+            ));
+        let mut daemon = recovery_test_daemon(engine.clone(), &dir.path().join("out.txt"));
+        let mut state = non_file_streaming_state();
+        let (samples_tx, samples_rx) = tokio::sync::mpsc::channel::<Vec<f32>>(8);
+        let mut handle = Some(
+            engine
+                .as_streaming()
+                .unwrap()
+                .start_stream(samples_rx)
+                .unwrap(),
+        );
+        let typed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut chain: Option<Vec<Box<dyn TextOutput>>> =
+            Some(vec![Box::new(AppendingOutput(typed.clone()))]);
+        let mut session = Some(StreamingSession::new(0));
+        // 1.5s of loud audio (below 2 ticks) — no partial emitted before stop.
+        let loud: Vec<f32> = (0..24_000)
+            .map(|i| if i % 2 == 0 { 0.05 } else { -0.05 })
+            .collect();
+        samples_tx.send(loud).await.unwrap();
+
+        // Stop (toggle style, chain kept): drop audio sender to trigger EOF.
+        daemon
+            .request_streaming_stop(&mut None, &mut chain, false)
+            .await;
+        drop(samples_tx);
+
+        while let Some(ev) = handle.as_mut().unwrap().events.recv().await {
+            let ended = matches!(ev, StreamingEvent::Ended);
+            daemon
+                .handle_streaming_event(
+                    Some(ev),
+                    &mut state,
+                    &mut None,
+                    &mut handle,
+                    &mut session,
+                    &mut chain,
+                )
+                .await;
+            if ended {
+                break;
+            }
+        }
+
+        assert!(state.is_idle());
+        assert_eq!(typed.lock().unwrap().join(""), "okay");
+    }
+
+    /// `unload_after_idle_secs = 0` (the default) never unloads resident models (#940).
+    #[test]
+    fn idle_unload_disabled_by_default_is_noop() {
+        let config = Config {
+            engine: crate::config::TranscriptionEngine::Parakeet,
+            ..Config::default()
+        };
+        assert_eq!(config.unload_after_idle_secs(), 0);
+        let mut daemon = Daemon::new(config, None);
+        let resident: Arc<dyn Transcriber> = Arc::new(FixedTranscriber("warm"));
+        daemon.transcriber_preloaded = Some(resident.clone());
+
+        let later = daemon.last_activity_at + Duration::from_secs(3600);
+        assert!(!daemon.maybe_unload_idle_models_at(&State::Idle, later));
+        assert!(daemon.transcriber_preloaded.is_some());
+    }
+
+    /// Idle unload must never fire while dictating, streaming, transcribing,
+    /// outputting, or while a meeting is active (#940).
+    #[tokio::test]
+    async fn idle_unload_skips_while_busy_or_in_meeting() {
+        let mut config = Config {
+            engine: crate::config::TranscriptionEngine::Parakeet,
+            ..Config::default()
+        };
+        config.inference.unload_after_idle_secs = 60;
+        let mut daemon = Daemon::new(config, None);
+        daemon.transcriber_preloaded = Some(Arc::new(FixedTranscriber("warm")));
+
+        let after_timeout = daemon.last_activity_at + Duration::from_secs(120);
+
+        let busy_states = [
+            State::Recording {
+                started_at: Instant::now(),
+                model_override: None,
+            },
+            State::EagerRecording {
+                started_at: Instant::now(),
+                model_override: None,
+                accumulated_audio: Vec::new(),
+                chunks_sent: 0,
+                chunk_results: Vec::new(),
+                tasks_in_flight: 0,
+            },
+            non_file_streaming_state(),
+            State::Transcribing { audio: Vec::new() },
+            State::Outputting {
+                text: "hi".to_string(),
+            },
+        ];
+        for busy in &busy_states {
+            assert!(
+                !daemon.maybe_unload_idle_models_at(busy, after_timeout),
+                "must not unload during {busy}"
+            );
+            assert!(daemon.transcriber_preloaded.is_some());
+        }
+
+        // In-flight transcription task while state is Idle must also block unload.
+        daemon.transcription_task = Some(tokio::spawn(async { Ok(String::new()) }));
+        assert!(!daemon.maybe_unload_idle_models_at(&State::Idle, after_timeout));
+        assert!(daemon.transcriber_preloaded.is_some());
+        daemon.transcription_task.take().unwrap().abort();
+
+        // Active meeting daemon must block unload even while dictation state is Idle.
+        let meeting_dir = TempDir::new().unwrap();
+        let (tx, _rx) = meeting::event_channel();
+        let mut running = MeetingDaemon::for_test(
+            crash_meeting_config(meeting_dir.path()),
+            Arc::new(FixedTranscriber("")),
+            None,
+            tx,
+        );
+        running.start(Some("Sync".to_string()), None).await.unwrap();
+        let worker = MeetingWorker::spawn(running).map_err(|f| f.0).unwrap();
+        daemon.meeting_daemon = Some(worker);
+        assert!(!daemon.maybe_unload_idle_models_at(&State::Idle, after_timeout));
+        assert!(daemon.transcriber_preloaded.is_some());
+        daemon.meeting_daemon = None;
+
+        // Before the idle threshold elapses, stay loaded.
+        let too_early = daemon.last_activity_at + Duration::from_secs(59);
+        assert!(!daemon.maybe_unload_idle_models_at(&State::Idle, too_early));
+        assert!(daemon.transcriber_preloaded.is_some());
+
+        // Once completely idle past the threshold, unload succeeds.
+        assert!(daemon.maybe_unload_idle_models_at(&State::Idle, after_timeout));
+        assert!(daemon.transcriber_preloaded.is_none());
+    }
+
+    /// Idle unload drops resident local models (both `transcriber_preloaded`
+    /// and `model_manager`) once elapsed, is a no-op once empty, and never
+    /// drops cloud clients (#940).
+    #[test]
+    fn idle_unload_drops_local_models_and_skips_cloud() {
+        // Local Whisper in ModelManager
+        let mut whisper_cfg = Config::default();
+        whisper_cfg.inference.unload_after_idle_secs = 30;
+        let mut whisper_daemon = Daemon::new(whisper_cfg.clone(), None);
+        let mut mm = ModelManager::for_config(&whisper_cfg, None);
+        let whisper_model: Arc<dyn Transcriber> = Arc::new(FixedTranscriber("w"));
+        let whisper_weak = Arc::downgrade(&whisper_model);
+        mm.insert_loaded_model_for_test("base.en", whisper_model, true);
+        whisper_daemon.model_manager = Some(mm);
+
+        let after = whisper_daemon.last_activity_at + Duration::from_secs(30);
+        assert!(whisper_daemon.maybe_unload_idle_models_at(&State::Idle, after));
+        assert!(!whisper_daemon
+            .model_manager
+            .as_ref()
+            .unwrap()
+            .has_loaded_models());
+        assert!(
+            whisper_weak.upgrade().is_none(),
+            "local Whisper model must be dropped"
+        );
+        assert!(
+            !whisper_daemon.maybe_unload_idle_models_at(&State::Idle, after),
+            "second tick after unload is a no-op"
+        );
+
+        // Cloud engine (Deepgram): never dropped by idle local model unload
+        let mut cloud_cfg = Config {
+            engine: crate::config::TranscriptionEngine::Deepgram,
+            ..Config::default()
+        };
+        cloud_cfg.inference.unload_after_idle_secs = 30;
+        let mut cloud_daemon = Daemon::new(cloud_cfg, None);
+        cloud_daemon.transcriber_preloaded = Some(Arc::new(FixedTranscriber("cloud")));
+        let after_cloud = cloud_daemon.last_activity_at + Duration::from_secs(120);
+        assert!(!cloud_daemon.maybe_unload_idle_models_at(&State::Idle, after_cloud));
+        assert!(cloud_daemon.transcriber_preloaded.is_some());
+    }
+
+    /// After an idle unload, the next recording lazily reloads both batch
+    /// Whisper (re-adopting into `ModelManager`) and streaming engines (keeping
+    /// streaming mode active in `try_start_streaming`) (#940).
+    #[tokio::test]
+    async fn idle_unload_reloads_cleanly_for_batch_and_streaming() {
+        // 1. Streaming Cohere: unload while idle, then reload on next recording
+        //    while preserving streaming mode.
+        let mut stream_cfg = Config {
+            engine: crate::config::TranscriptionEngine::Cohere,
+            cohere: Some(crate::config::CohereConfig {
+                streaming: true,
+                ..Default::default()
+            }),
+            ..Config::default()
+        };
+        stream_cfg.inference.unload_after_idle_secs = 60;
+        assert!(stream_cfg.streaming_enabled());
+
+        let mut daemon = Daemon::new(stream_cfg, None);
+        let initial: Arc<dyn Transcriber> =
+            Arc::new(crate::transcribe::SlidingWindowStreamingTranscriber::new(
+                Arc::new(FixedTranscriber("first")),
+                crate::transcribe::SlidingWindowConfig {
+                    filter_whisper_hallucinations: false,
+                    ..Default::default()
+                },
+            ));
+        let initial_weak = Arc::downgrade(&initial);
+        daemon.transcriber_preloaded = Some(initial);
+
+        let after_idle = daemon.last_activity_at + Duration::from_secs(61);
+        assert!(daemon.maybe_unload_idle_models_at(&State::Idle, after_idle));
+        assert!(daemon.transcriber_preloaded.is_none());
+        assert!(
+            initial_weak.upgrade().is_none(),
+            "resident streaming model must be freed on idle unload"
+        );
+
+        // Next recording: background reload finishes and try_start_streaming
+        // adopts it back into `transcriber_preloaded` and starts streaming.
+        let reloaded: Arc<dyn Transcriber> =
+            Arc::new(crate::transcribe::SlidingWindowStreamingTranscriber::new(
+                Arc::new(FixedTranscriber("reloaded")),
+                crate::transcribe::SlidingWindowConfig {
+                    filter_whisper_hallucinations: false,
+                    ..Default::default()
+                },
+            ));
+        let reloaded_for_task = reloaded.clone();
+        daemon.model_load_task = Some(tokio::task::spawn_blocking(move || Ok(reloaded_for_task)));
+        daemon.history_test_capture = Some(Box::new(FakeCapture(Some(vec![0.0; 1600]))));
+        let typed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        daemon.history_test_streaming_chain = Some(vec![Box::new(AppendingOutput(typed.clone()))]);
+
+        let mut state = State::Idle;
+        let mut capture: Option<Box<dyn AudioCapture>> = None;
+        let mut handle: Option<StreamHandle> = None;
+        let mut session: Option<StreamingSession> = None;
+        let mut chain: Option<Vec<Box<dyn TextOutput>>> = None;
+
+        assert!(
+            daemon
+                .try_start_streaming(
+                    &mut state,
+                    &mut capture,
+                    &mut handle,
+                    &mut session,
+                    &mut chain,
+                    None,
+                    false,
+                )
+                .await,
+            "streaming must be preserved after idle unload"
+        );
+        assert!(state.is_streaming());
+        assert!(
+            daemon
+                .transcriber_preloaded
+                .as_ref()
+                .is_some_and(|t| Arc::ptr_eq(t, &reloaded)),
+            "reloaded streaming transcriber must be cached back into transcriber_preloaded"
+        );
+        if let Some(h) = handle.take() {
+            let _ = h.cancel.send(());
+            h.task.abort();
+        }
+        if let Some(mut c) = capture.take() {
+            let _ = c.stop().await;
+        }
+
+        // 2. Batch local Whisper: unloaded from ModelManager, background reload
+        //    adopts back into ModelManager on get_transcriber_for_recording.
+        let mut whisper_cfg = Config::default();
+        whisper_cfg.inference.unload_after_idle_secs = 60;
+        let mut whisper_daemon = Daemon::new(whisper_cfg.clone(), None);
+        whisper_daemon.model_manager = Some(ModelManager::for_config(&whisper_cfg, None));
+        let reloaded_whisper: Arc<dyn Transcriber> = Arc::new(FixedTranscriber("whisper-reloaded"));
+        let reloaded_whisper_task = reloaded_whisper.clone();
+        whisper_daemon.model_load_target = Some(whisper_cfg.whisper.model.clone());
+        whisper_daemon.model_load_task = Some(tokio::task::spawn_blocking(move || {
+            Ok(reloaded_whisper_task)
+        }));
+
+        let got = whisper_daemon
+            .get_transcriber_for_recording(None)
+            .await
+            .expect("reloaded whisper transcriber should be returned");
+        assert!(Arc::ptr_eq(&got, &reloaded_whisper));
+        assert!(
+            whisper_daemon
+                .model_manager
+                .as_ref()
+                .unwrap()
+                .is_model_loaded(None),
+            "reloaded whisper model must be adopted back into ModelManager"
+        );
+    }
+
     impl Daemon {
         /// The event pump's `Final` arm for a session that types live.
         async fn commit_live_test_segment(
@@ -15890,6 +17927,687 @@ mod tests {
                     .unwrap(),
                 None => session.commit_segment_silent(text),
             }
+        }
+    }
+
+    #[test]
+    fn streaming_capture_retention_selects_channel_only_when_nothing_needs_pcm() {
+        // Default config has streaming_recovery enabled by default -> Retain.
+        let default_cfg = Config::default();
+        assert_eq!(
+            streaming_capture_retention(&default_cfg, false),
+            audio::CaptureRetention::Retain
+        );
+
+        // Explicit streaming_recovery enabled -> Retain.
+        let recovery_on = Config {
+            streaming_recovery: Some(crate::config::StreamingRecoveryConfig {
+                enabled: true,
+                stop_timeout_secs: 30,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            streaming_capture_retention(&recovery_on, false),
+            audio::CaptureRetention::Retain
+        );
+
+        // streaming_recovery disabled, streaming_final_pass enabled -> Retain
+        // (both OnStop and Live stay conservative).
+        let mut final_pass_on = Config {
+            streaming_recovery: Some(crate::config::StreamingRecoveryConfig {
+                enabled: false,
+                stop_timeout_secs: 30,
+            }),
+            ..Default::default()
+        };
+        final_pass_on.output.streaming_final_pass = true;
+        final_pass_on.output.streaming_commit = crate::config::StreamingCommit::OnStop;
+        assert_eq!(
+            streaming_capture_retention(&final_pass_on, false),
+            audio::CaptureRetention::Retain
+        );
+        final_pass_on.output.streaming_commit = crate::config::StreamingCommit::Live;
+        assert_eq!(
+            streaming_capture_retention(&final_pass_on, false),
+            audio::CaptureRetention::Retain
+        );
+
+        // Both off, but an explicit caller-level buffer consumer needs PCM -> Retain.
+        let mut both_off = Config {
+            streaming_recovery: Some(crate::config::StreamingRecoveryConfig {
+                enabled: false,
+                stop_timeout_secs: 30,
+            }),
+            ..Default::default()
+        };
+        both_off.output.streaming_final_pass = false;
+        assert_eq!(
+            streaming_capture_retention(&both_off, true),
+            audio::CaptureRetention::Retain
+        );
+
+        // Neither recovery, nor final pass, nor any caller consumer needs PCM -> ChannelOnly.
+        assert_eq!(
+            streaming_capture_retention(&both_off, false),
+            audio::CaptureRetention::ChannelOnly
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_streaming_capture_uses_captured_sample_count_when_channel_only() {
+        struct ChannelOnlyFakeCapture {
+            delivered_samples: u64,
+        }
+
+        #[async_trait::async_trait]
+        impl AudioCapture for ChannelOnlyFakeCapture {
+            async fn start(
+                &mut self,
+            ) -> std::result::Result<tokio::sync::mpsc::Receiver<Vec<f32>>, crate::error::AudioError>
+            {
+                let (_tx, rx) = tokio::sync::mpsc::channel(1);
+                Ok(rx)
+            }
+
+            async fn stop(&mut self) -> std::result::Result<Vec<f32>, crate::error::AudioError> {
+                Ok(Vec::new())
+            }
+
+            async fn get_samples(&mut self) -> Vec<f32> {
+                Vec::new()
+            }
+
+            fn captured_samples(&self) -> Option<u64> {
+                Some(self.delivered_samples)
+            }
+        }
+
+        let dir = TempDir::new().unwrap();
+        let mut daemon = history_daemon(dir.path());
+        daemon.history_begin(&State::Streaming {
+            started_at: Instant::now(),
+            model_override: None,
+            partial_buffer: String::new(),
+            finalized_text: String::new(),
+            typed_chars: 0,
+            file_output_path: None,
+        });
+
+        let mut capture: Option<Box<dyn AudioCapture>> = Some(Box::new(ChannelOnlyFakeCapture {
+            delivered_samples: 32_000, // 2.0 seconds at 16 kHz
+        }));
+        daemon.stop_streaming_capture(&mut capture).await;
+
+        assert!(capture.is_none());
+        assert!(daemon.streaming_recovery_audio.is_empty());
+        let pending = daemon.history_take().expect("history pending entry");
+        assert_eq!(pending.entry.audio_ms, 2_000);
+    }
+
+    struct WarmTestCapture {
+        next_samples: Vec<f32>,
+        pre_roll: Vec<f32>,
+        parked: Arc<std::sync::atomic::AtomicUsize>,
+        resumed: Arc<std::sync::atomic::AtomicUsize>,
+        stopped: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl AudioCapture for WarmTestCapture {
+        async fn start(
+            &mut self,
+        ) -> std::result::Result<tokio::sync::mpsc::Receiver<Vec<f32>>, crate::error::AudioError>
+        {
+            let (_tx, rx) = tokio::sync::mpsc::channel(4);
+            Ok(rx)
+        }
+
+        async fn stop(&mut self) -> std::result::Result<Vec<f32>, crate::error::AudioError> {
+            self.stopped
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(std::mem::take(&mut self.next_samples))
+        }
+
+        async fn get_samples(&mut self) -> Vec<f32> {
+            Vec::new()
+        }
+
+        async fn park_warm(
+            &mut self,
+            _pre_roll_ms: u32,
+        ) -> std::result::Result<(Vec<f32>, bool), crate::error::AudioError> {
+            self.parked
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok((std::mem::take(&mut self.next_samples), true))
+        }
+
+        async fn resume_warm(
+            &mut self,
+            _retention: audio::CaptureRetention,
+        ) -> std::result::Result<audio::WarmResume, crate::error::AudioError> {
+            self.resumed
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (tx, rx) = tokio::sync::mpsc::channel(8);
+            let _ = tx.try_send(vec![0.42; 160]);
+            Ok(audio::WarmResume {
+                chunk_rx: rx,
+                pre_roll: self.pre_roll.clone(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn warm_mic_reuses_stream_and_excludes_pre_roll_from_too_short_guard() {
+        let mut config = Config::default();
+        config.audio.warm_mic_secs = 30;
+        config.audio.pre_roll_ms = 250;
+        config.audio.feedback.enabled = false;
+        config.state_file = None;
+        let mut daemon = Daemon::new(config, None);
+
+        let parked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let resumed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stopped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        // 250 ms pre-roll (4000 samples) + only 100 ms live audio (1600 samples) = 5600 samples.
+        // Total is 0.35s (> 0.3s), but live duration is 0.10s (< 0.3s), so it MUST be rejected!
+        let pre_roll = vec![0.1_f32; 4_000];
+        let mut take2_samples = pre_roll.clone();
+        take2_samples.extend(vec![0.2_f32; 1_600]);
+
+        let capture: Box<dyn AudioCapture> = Box::new(WarmTestCapture {
+            next_samples: vec![0.3_f32; 8_000],
+            pre_roll: pre_roll.clone(),
+            parked: parked.clone(),
+            resumed: resumed.clone(),
+            stopped: stopped.clone(),
+        });
+
+        // Finishing take 1 parks the stream warm instead of stopping it.
+        let take1 = daemon.finish_capture(capture, true).await.unwrap();
+        assert_eq!(take1.len(), 8_000);
+        assert_eq!(parked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(stopped.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(daemon.warm_capture.is_some());
+
+        // Take 2 reuses the warm stream and records its pre-roll length.
+        let capture2 = daemon.start_recording_capture(false).await.unwrap();
+        assert_eq!(resumed.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(daemon.current_take_pre_roll_samples, 4_000);
+        assert!(daemon.warm_capture.is_none());
+        drop(capture2);
+
+        // Now simulate stopping take 2 with 4000 pre-roll + 1600 live samples.
+        let mut state = State::Recording {
+            started_at: Instant::now(),
+            model_override: None,
+        };
+        let mut take2_capture: Option<Box<dyn AudioCapture>> = Some(Box::new(WarmTestCapture {
+            next_samples: take2_samples,
+            pre_roll,
+            parked: parked.clone(),
+            resumed: resumed.clone(),
+            stopped: stopped.clone(),
+        }));
+        let started = daemon
+            .start_transcription_task(&mut state, &mut take2_capture, None)
+            .await;
+        assert!(
+            !started,
+            "pre-roll must not satisfy the 0.3s minimum recording duration guard"
+        );
+        assert!(state.is_idle());
+        assert_eq!(parked.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn failed_recording_audio_strips_warm_pre_roll_prefix() {
+        let mut daemon = Daemon::new(Config::default(), None);
+        let mut audio = vec![-0.5_f32; 4_000];
+        audio.extend(vec![0.25_f32; 16_000]);
+        let state = State::Transcribing { audio };
+
+        // Cold start (pre_roll = 0) keeps the whole buffer.
+        daemon.transcribing_pre_roll_samples = 0;
+        assert_eq!(daemon.failed_recording_audio(&state).unwrap().len(), 20_000);
+
+        // Warm start strips the leading 4000 pre-roll samples.
+        daemon.transcribing_pre_roll_samples = 4_000;
+        let stripped = daemon.failed_recording_audio(&state).unwrap();
+        assert_eq!(stripped.len(), 16_000);
+        assert!(stripped.iter().all(|&s| s == 0.25));
+
+        // Pure pre-roll yields None so no pre-roll-only WAV is saved.
+        daemon.transcribing_pre_roll_samples = 20_000;
+        assert!(daemon.failed_recording_audio(&state).is_none());
+    }
+
+    #[tokio::test]
+    async fn warm_mic_tears_down_on_device_change_expiry_and_explicit_teardown() {
+        let mut config = Config::default();
+        config.audio.warm_mic_secs = 30;
+        let mut daemon = Daemon::new(config, None);
+
+        let make_warm = |stopped: Arc<std::sync::atomic::AtomicUsize>,
+                         expires_at: tokio::time::Instant| {
+            audio::pre_roll::WarmCapture {
+                capture: Box::new(WarmTestCapture {
+                    next_samples: Vec::new(),
+                    pre_roll: Vec::new(),
+                    parked: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                    resumed: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                    stopped,
+                }),
+                device: "default".to_string(),
+                sample_rate: 16_000,
+                expires_at,
+            }
+        };
+
+        // 1. Device change invalidates and closes the warm stream.
+        let stopped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        daemon.warm_capture = Some(make_warm(
+            stopped.clone(),
+            tokio::time::Instant::now() + Duration::from_secs(30),
+        ));
+        daemon.config.audio.device = "hw:1".to_string();
+        assert!(daemon
+            .try_take_warm_capture(audio::CaptureRetention::Retain)
+            .await
+            .is_none());
+        assert_eq!(stopped.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // 2. Expired window invalidates and closes the warm stream.
+        daemon.config.audio.device = "default".to_string();
+        let stopped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        daemon.warm_capture = Some(make_warm(
+            stopped.clone(),
+            tokio::time::Instant::now() - Duration::from_secs(1),
+        ));
+        assert!(daemon
+            .try_take_warm_capture(audio::CaptureRetention::Retain)
+            .await
+            .is_none());
+        assert_eq!(stopped.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // 3. Explicit teardown (meeting start / shutdown / timer) closes it.
+        let stopped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        daemon.warm_capture = Some(make_warm(
+            stopped.clone(),
+            tokio::time::Instant::now() + Duration::from_secs(30),
+        ));
+        daemon.teardown_warm_capture("meeting started").await;
+        assert!(daemon.warm_capture.is_none());
+        assert_eq!(stopped.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn warm_mic_streaming_resume_delivers_pre_roll_ahead_of_live_audio() {
+        let mut config = Config::default();
+        config.audio.warm_mic_secs = 30;
+        config.audio.pre_roll_ms = 250;
+        config.audio.dead_input.enabled = false;
+        let mut daemon = Daemon::new(config, None);
+
+        let pre_roll = vec![0.11_f32; 2_000]; // splits into 1600 + 400 chunks
+        daemon.warm_capture = Some(audio::pre_roll::WarmCapture {
+            capture: Box::new(WarmTestCapture {
+                next_samples: Vec::new(),
+                pre_roll: pre_roll.clone(),
+                parked: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                resumed: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                stopped: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            }),
+            device: "default".to_string(),
+            sample_rate: 16_000,
+            expires_at: tokio::time::Instant::now() + Duration::from_secs(30),
+        });
+
+        let (_capture, mut streaming_rx) = daemon.start_streaming_capture(false).await.unwrap();
+        assert_eq!(daemon.current_take_pre_roll_samples, 2_000);
+
+        let first = streaming_rx.recv().await.unwrap();
+        let second = streaming_rx.recv().await.unwrap();
+        let third = streaming_rx.recv().await.unwrap();
+        assert_eq!(first, vec![0.11_f32; 1_600]);
+        assert_eq!(second, vec![0.11_f32; 400]);
+        assert_eq!(third, vec![0.42_f32; 160]);
+    }
+
+    mod cancel_recovery_tests {
+        use super::*;
+        use crate::config::Profile;
+
+        fn in_scratch_runtime(test: &str) -> bool {
+            own_scratch_process(&format!("daemon::tests::cancel_recovery_tests::{test}"))
+        }
+
+        struct FixedTranscriber(&'static str);
+
+        impl Transcriber for FixedTranscriber {
+            fn transcribe(
+                &self,
+                _samples: &[f32],
+            ) -> std::result::Result<String, crate::error::TranscribeError> {
+                Ok(self.0.to_string())
+            }
+        }
+
+        fn speech_tone(secs: f32) -> Vec<f32> {
+            let len = (secs * 16_000.0) as usize;
+            (0..len)
+                .map(|i| 0.25 * (i as f32 * std::f32::consts::TAU * 440.0 / 16_000.0).sin())
+                .collect()
+        }
+
+        fn base_daemon(default_out: &Path, text: &'static str) -> Daemon {
+            let mut config = Config {
+                engine: TranscriptionEngine::Parakeet,
+                state_file: None,
+                ..Default::default()
+            };
+            config.audio.feedback.enabled = false;
+            config.output.mode = OutputMode::File;
+            config.output.file_path = Some(default_out.to_path_buf());
+            config.output.fallback_to_clipboard = false;
+            config.profiles.insert(
+                "notes".to_string(),
+                Profile {
+                    post_process_command: Some("sed 's/^/NOTES:/'".to_string()),
+                    post_process_timeout_ms: Some(5000),
+                    ..Default::default()
+                },
+            );
+            let mut daemon = Daemon::new(config, None);
+            daemon.transcriber_preloaded = Some(Arc::new(FixedTranscriber(text)));
+            daemon
+        }
+
+        #[tokio::test]
+        async fn cancel_and_recover_restores_profile_file_override_and_clears_buffer() {
+            if !in_scratch_runtime(
+                "cancel_and_recover_restores_profile_file_override_and_clears_buffer",
+            ) {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            fs::create_dir_all(Config::runtime_dir()).unwrap();
+            let default_out = dir.path().join("default.txt");
+            let override_out = dir.path().join("override.txt");
+            let mut daemon = base_daemon(&default_out, "hello recovered");
+
+            // Simulate a take started with --profile notes and --file=<override_out>.
+            daemon.recording_profile = Some("notes".to_string());
+            fs::write(
+                Config::runtime_dir().join("output_mode_override"),
+                format!("file:{}", override_out.display()),
+            )
+            .unwrap();
+            daemon.pinned_start_window = Some(output::focus::PinnedWindow::X11 {
+                window_id: 42,
+                name: None,
+            });
+
+            let mut state = State::Recording {
+                started_at: Instant::now(),
+                model_override: None,
+            };
+            let mut capture: Option<Box<dyn AudioCapture>> =
+                Some(Box::new(FakeCapture(Some(speech_tone(2.5)))));
+            let mut streaming_handle = None;
+            let mut streaming_session = None;
+            let mut streaming_chain = None;
+            let mut eager_transcriber = None;
+
+            daemon
+                .cancel_requested_session(
+                    &mut state,
+                    &mut capture,
+                    &mut streaming_handle,
+                    &mut streaming_session,
+                    &mut streaming_chain,
+                    &mut eager_transcriber,
+                )
+                .await;
+
+            assert!(state.is_idle());
+            assert!(daemon.cancelled_take.is_occupied());
+            // Runtime override file was cleaned up on cancel (nothing left on disk).
+            assert!(!Config::runtime_dir().join("output_mode_override").exists());
+
+            // Recover the cancelled take.
+            fs::write(Config::runtime_dir().join(RECOVER_TRIGGER_FILE), "1").unwrap();
+            daemon.recover_cancelled_take(&mut state).await;
+            assert!(!Config::runtime_dir().join(RECOVER_TRIGGER_FILE).exists());
+            assert!(matches!(state, State::Transcribing { .. }));
+            assert_eq!(daemon.recording_profile.as_deref(), Some("notes"));
+            assert!(daemon.pinned_start_window.is_some());
+
+            let task = daemon
+                .transcription_task
+                .take()
+                .expect("recovery started transcription task");
+            daemon
+                .handle_transcription_result(&mut state, task.await)
+                .await;
+            assert!(state.is_idle());
+            assert!(!default_out.exists(), "must honor original --file override");
+            assert_eq!(
+                fs::read_to_string(&override_out).unwrap(),
+                "NOTES:hello recovered\n"
+            );
+
+            let result_body =
+                fs::read_to_string(Config::runtime_dir().join(RECOVER_RESULT_FILE)).unwrap();
+            let result_json: serde_json::Value = serde_json::from_str(&result_body).unwrap();
+            assert_eq!(result_json["status"], "ok");
+
+            // Second recover has nothing left and writes an empty result immediately.
+            fs::write(Config::runtime_dir().join(RECOVER_TRIGGER_FILE), "2").unwrap();
+            daemon.recover_cancelled_take(&mut state).await;
+            assert!(state.is_idle());
+            assert!(!Config::runtime_dir().join(RECOVER_TRIGGER_FILE).exists());
+            let empty_body =
+                fs::read_to_string(Config::runtime_dir().join(RECOVER_RESULT_FILE)).unwrap();
+            let empty_json: serde_json::Value = serde_json::from_str(&empty_body).unwrap();
+            assert_eq!(empty_json["status"], "empty");
+        }
+
+        #[tokio::test]
+        async fn cancel_during_transcribing_preserves_pre_roll_count_and_recovers() {
+            if !in_scratch_runtime(
+                "cancel_during_transcribing_preserves_pre_roll_count_and_recovers",
+            ) {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let out = dir.path().join("out.txt");
+            let mut daemon = base_daemon(&out, "from transcribing");
+
+            // 4000 pre-roll + 2.5s live speech.
+            let mut samples = vec![-0.2_f32; 4_000];
+            samples.extend(speech_tone(2.5));
+            daemon.transcribing_pre_roll_samples = 4_000;
+            let mut state = State::Transcribing { audio: samples };
+            let mut capture = None;
+            let mut streaming_handle = None;
+            let mut streaming_session = None;
+            let mut streaming_chain = None;
+            let mut eager_transcriber = None;
+
+            daemon
+                .cancel_requested_session(
+                    &mut state,
+                    &mut capture,
+                    &mut streaming_handle,
+                    &mut streaming_session,
+                    &mut streaming_chain,
+                    &mut eager_transcriber,
+                )
+                .await;
+
+            assert!(state.is_idle());
+            assert!(daemon.cancelled_take.is_occupied());
+
+            daemon.recover_cancelled_take(&mut state).await;
+            assert_eq!(daemon.transcribing_pre_roll_samples, 4_000);
+            // Failed-audio helper still excludes the pre-roll prefix.
+            let stripped = daemon.failed_recording_audio(&state).unwrap();
+            assert_eq!(stripped.len(), 40_000);
+
+            let task = daemon.transcription_task.take().unwrap();
+            daemon
+                .handle_transcription_result(&mut state, task.await)
+                .await;
+            assert_eq!(fs::read_to_string(&out).unwrap(), "from transcribing\n");
+        }
+
+        #[tokio::test]
+        async fn privacy_guard_skips_paused_history_and_excluded_apps() {
+            if !in_scratch_runtime("privacy_guard_skips_paused_history_and_excluded_apps") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let out = dir.path().join("out.txt");
+
+            // 1. Paused history prevents buffering.
+            let mut daemon = base_daemon(&out, "secret");
+            daemon.config.history.paused = true;
+            daemon.history = Arc::new(std::sync::Mutex::new(
+                crate::history::recorder::Recorder::with_paths(
+                    daemon.config.history.clone(),
+                    dir.path().join("h"),
+                    dir.path().join("h.db"),
+                ),
+            ));
+            let mut state = State::Recording {
+                started_at: Instant::now(),
+                model_override: None,
+            };
+            let mut capture: Option<Box<dyn AudioCapture>> =
+                Some(Box::new(FakeCapture(Some(speech_tone(3.0)))));
+            daemon
+                .cancel_requested_session(
+                    &mut state,
+                    &mut capture,
+                    &mut None,
+                    &mut None,
+                    &mut None,
+                    &mut None,
+                )
+                .await;
+            assert!(!daemon.cancelled_take.is_occupied());
+
+            // 2. Excluded password-manager app prevents buffering.
+            let mut daemon = base_daemon(&out, "secret");
+            daemon.test_focused_app = Some("org.keepassxc.KeePassXC".to_string());
+            let mut state = State::Recording {
+                started_at: Instant::now(),
+                model_override: None,
+            };
+            let mut capture: Option<Box<dyn AudioCapture>> =
+                Some(Box::new(FakeCapture(Some(speech_tone(3.0)))));
+            daemon
+                .cancel_requested_session(
+                    &mut state,
+                    &mut capture,
+                    &mut None,
+                    &mut None,
+                    &mut None,
+                    &mut None,
+                )
+                .await;
+            assert!(!daemon.cancelled_take.is_occupied());
+        }
+
+        #[tokio::test]
+        async fn too_short_tap_and_busy_recover_do_not_buffer_or_hang() {
+            if !in_scratch_runtime("too_short_tap_and_busy_recover_do_not_buffer_or_hang") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let out = dir.path().join("out.txt");
+            let mut daemon = base_daemon(&out, "hello");
+
+            // TooShort hotkey event passes allow_recovery = false -> never buffered.
+            let mut state = State::Recording {
+                started_at: Instant::now(),
+                model_override: None,
+            };
+            let mut capture: Option<Box<dyn AudioCapture>> =
+                Some(Box::new(FakeCapture(Some(speech_tone(3.0)))));
+            daemon
+                .cancel_requested_session_with_recovery(
+                    &mut state,
+                    &mut capture,
+                    &mut None,
+                    &mut None,
+                    &mut None,
+                    &mut None,
+                    false,
+                )
+                .await;
+            assert!(!daemon.cancelled_take.is_occupied());
+
+            // Recover while busy writes an error result and removes the trigger.
+            fs::create_dir_all(Config::runtime_dir()).unwrap();
+            let mut busy = State::Recording {
+                started_at: Instant::now(),
+                model_override: None,
+            };
+            fs::write(Config::runtime_dir().join(RECOVER_TRIGGER_FILE), "1").unwrap();
+            daemon.recover_cancelled_take(&mut busy).await;
+            assert!(!Config::runtime_dir().join(RECOVER_TRIGGER_FILE).exists());
+            let body = fs::read_to_string(Config::runtime_dir().join(RECOVER_RESULT_FILE)).unwrap();
+            let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(parsed["status"], "error");
+        }
+
+        #[tokio::test]
+        async fn cancel_streaming_with_retained_pcm_recovers_to_original_file() {
+            if !in_scratch_runtime("cancel_streaming_with_retained_pcm_recovers_to_original_file") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            fs::create_dir_all(Config::runtime_dir()).unwrap();
+            let default_out = dir.path().join("default.txt");
+            let stream_out = dir.path().join("stream-target.txt");
+            let mut daemon = base_daemon(&default_out, "streamed then cancelled");
+
+            let mut state = State::Streaming {
+                started_at: Instant::now(),
+                model_override: None,
+                partial_buffer: String::new(),
+                finalized_text: String::new(),
+                typed_chars: 0,
+                file_output_path: Some(stream_out.clone()),
+            };
+            let mut capture: Option<Box<dyn AudioCapture>> =
+                Some(Box::new(FakeCapture(Some(speech_tone(2.5)))));
+            daemon
+                .cancel_requested_session(
+                    &mut state,
+                    &mut capture,
+                    &mut None,
+                    &mut Some(StreamingSession::new(0)),
+                    &mut None,
+                    &mut None,
+                )
+                .await;
+            assert!(state.is_idle());
+            assert!(daemon.cancelled_take.is_occupied());
+
+            daemon.recover_cancelled_take(&mut state).await;
+            let task = daemon.transcription_task.take().unwrap();
+            daemon
+                .handle_transcription_result(&mut state, task.await)
+                .await;
+            assert_eq!(
+                fs::read_to_string(&stream_out).unwrap(),
+                "streamed then cancelled\n"
+            );
+            assert!(!default_out.exists());
         }
     }
 }

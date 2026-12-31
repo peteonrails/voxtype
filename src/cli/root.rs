@@ -21,6 +21,45 @@ fn parse_positive_f32(value: &str) -> Result<f32, String> {
     }
 }
 
+fn parse_eager_chunk_secs(value: &str) -> Result<f32, String> {
+    let parsed = value
+        .parse::<f32>()
+        .map_err(|_| format!("'{value}' is not a number"))?;
+    if parsed.is_finite() && (1.0..=60.0).contains(&parsed) {
+        Ok(parsed)
+    } else {
+        Err("value must be between 1.0 and 60.0 seconds".to_string())
+    }
+}
+
+fn parse_language_weights_arg(value: &str) -> Result<String, String> {
+    for raw_entry in value.split(',') {
+        let entry = raw_entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let Some((raw_lang, raw_weight)) = entry.split_once('=') else {
+            return Err(format!(
+                "invalid language weight entry '{entry}': expected 'LANG=WEIGHT' (e.g. en=1.0,pl=0.5)"
+            ));
+        };
+        let lang = raw_lang.trim().to_ascii_lowercase();
+        if lang.is_empty() {
+            return Err("language weight key cannot be empty".to_string());
+        }
+        let weight_str = raw_weight.trim();
+        let weight = weight_str.parse::<f32>().map_err(|_| {
+            format!("invalid language weight for '{lang}': '{weight_str}' is not a number")
+        })?;
+        if !weight.is_finite() || weight < 0.0 {
+            return Err(format!(
+                "invalid language weight for '{lang}': {weight} (must be a finite non-negative number)"
+            ));
+        }
+    }
+    Ok(value.to_string())
+}
+
 #[derive(Parser)]
 #[command(name = "voxtype")]
 #[command(author, version = super::VERSION, about = "Push-to-talk voice-to-text for Linux")]
@@ -117,6 +156,7 @@ pub struct Cli {
         Whisper: tiny, base, small, medium, large-v3, large-v3-turbo (and .en variants).\n\
         Parakeet: parakeet-ultra-Q8_0.gguf, parakeet-tdt-0.6b-v3-Q8_0.gguf.\n\
         Cohere: cohere-transcribe-03-2026-Q4_K_M.gguf (set cohere.transcript_mode = clean|verbatim).\n\
+        TinyASR: en-ru-uk.tzf, en-es-it-pt.tzf, fr-de.tzf, ... (37 compact .tzf packs).\n\
         Other engines take the .gguf filenames from `voxtype info models`.\n\
         With `record start`, applies to that one recording on any engine."
     )]
@@ -151,7 +191,7 @@ pub struct Cli {
         value_name = "ENGINE",
         help_heading = "Transcription",
         long_help = "Engine of the local setup, overriding [dictation] local_engine. Active\n\
-        2.0 local engines: whisper, parakeet, cohere, gguf. Retired 1.x ONNX engines\n\
+        2.0 local engines: whisper, parakeet, cohere, gguf, tinyasr. Retired 1.x ONNX engines\n\
         (moonshine, sensevoice, paraformer, dolphin, omnilingual) are kept for config\n\
         migration via `voxtype setup migrate`. Its settings stay in its own table."
     )]
@@ -262,6 +302,31 @@ pub struct Cli {
     )]
     pub streaming_final_pass: Option<bool>,
 
+    /// Enable Cohere sliding-window streaming via shared [streaming] tuning
+    /// (or use VOXTYPE_COHERE_STREAMING env var). Use --cohere-streaming=false to disable.
+    #[arg(
+        long,
+        value_name = "BOOL",
+        help_heading = "Streaming",
+        hide_short_help = true,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true
+    )]
+    pub cohere_streaming: Option<bool>,
+
+    /// Parakeet streaming mode: false, true (auto: native for streaming-trained
+    /// checkpoints, sliding-window for TDT/Ultra), native, or window
+    /// (or use VOXTYPE_PARAKEET_STREAMING env var)
+    #[arg(
+        long,
+        value_name = "MODE",
+        value_parser = ["false", "true", "native", "window"],
+        help_heading = "Streaming",
+        hide_short_help = true
+    )]
+    pub parakeet_streaming: Option<String>,
+
     /// GGUF checkpoint path for the shared native engine
     #[arg(
         long,
@@ -298,7 +363,7 @@ pub struct Cli {
     )]
     pub gguf_backend: Option<String>,
 
-    /// Request native GGUF streaming (currently rejected explicitly)
+    /// Enable live streaming for streaming-capable GGUF checkpoints (e.g. moonshine_streaming)
     #[arg(long, help_heading = "GGUF", hide_short_help = true)]
     pub gguf_streaming: bool,
 
@@ -312,6 +377,7 @@ pub struct Cli {
         \n  whisper     whisper.language: a code, auto, or a set such as en,fr,de\n  \
         cohere      cohere.language: auto (2.0 models) or ar de el en es fr it ja ko nl pl pt vi zh\n  \
         gguf        gguf.language (--gguf-language is more specific and wins)\n  \
+        tinyasr     tinyasr.language: auto, a pack language code (e.g. en, sr-Latn), or a list (en,ru)\n  \
         sensevoice  sensevoice.language: auto, zh, en, ja, ko or yue\n  \
         openvino    openvino.language: a code or auto\n  \
         soniox      soniox.language_hints: a code or a set; auto clears the hints\n\
@@ -354,6 +420,18 @@ pub struct Cli {
     #[arg(long, help_heading = "Transcription", hide_short_help = true)]
     pub on_demand_loading: bool,
 
+    /// Unload resident local models after this many idle seconds (0 = never;
+    /// reloads lazily on the next recording while preserving streaming; or use
+    /// VOXTYPE_UNLOAD_AFTER_IDLE_SECS env var)
+    #[arg(
+        long,
+        value_name = "SECS",
+        value_parser = clap::value_parser!(u64).range(0..=86400),
+        help_heading = "Transcription",
+        hide_short_help = true
+    )]
+    pub unload_after_idle_secs: Option<u64>,
+
     /// Secondary model for difficult audio (used with --model-modifier)
     #[arg(
         long,
@@ -363,14 +441,37 @@ pub struct Cli {
     )]
     pub secondary_model: Option<String>,
 
-    /// Enable eager input processing (transcribe chunks while recording continues)
+    /// Enable eager input processing (transcribe chunks while recording continues;
+    /// applies to any batch engine; or use VOXTYPE_EAGER_ENABLED env var)
     #[arg(long, help_heading = "Transcription", hide_short_help = true)]
     pub eager_processing: bool,
+
+    /// Nominal chunk length in seconds (1.0-60.0) for eager input processing
+    /// (or use VOXTYPE_EAGER_CHUNK_SECS env var)
+    #[arg(
+        long,
+        value_name = "SECS",
+        value_parser = parse_eager_chunk_secs,
+        help_heading = "Transcription",
+        hide_short_help = true
+    )]
+    pub eager_chunk_secs: Option<f32>,
 
     // -- Whisper-specific --
     /// Disable context window optimization for short recordings
     #[arg(long, help_heading = "Whisper", hide_short_help = true)]
     pub no_whisper_context_optimization: bool,
+
+    /// Per-language score multipliers for constrained Whisper language detection
+    /// (e.g. en=1.0,pl=0.5; repeatable; or use VOXTYPE_LANGUAGE_WEIGHTS)
+    #[arg(
+        long,
+        value_name = "LANG=WEIGHT[,...]",
+        value_parser = parse_language_weights_arg,
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub language_weights: Option<Vec<String>>,
 
     /// Initial prompt to provide context for transcription
     #[arg(
@@ -434,6 +535,16 @@ pub struct Cli {
         hide_short_help = true
     )]
     pub remote_model: Option<String>,
+
+    /// Keyword hints for OpenAI gpt-transcribe models (comma-separated or repeatable;
+    /// or use VOXTYPE_REMOTE_KEYWORDS)
+    #[arg(
+        long,
+        value_name = "KEYWORDS",
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub remote_keywords: Option<Vec<String>>,
 
     /// API key for remote server (or use VOXTYPE_WHISPER_API_KEY env var)
     #[arg(
@@ -772,6 +883,15 @@ pub struct Cli {
     #[arg(long, value_name = "KEY", help_heading = "Hotkey")]
     pub hotkey: Option<String>,
 
+    /// Additional hotkey(s) bound to the same action (repeatable or comma-separated, e.g., RIGHTALT,F13)
+    #[arg(
+        long,
+        value_name = "KEY",
+        value_delimiter = ',',
+        help_heading = "Hotkey"
+    )]
+    pub additional_hotkey: Option<Vec<String>>,
+
     /// Use toggle mode (press to start/stop) instead of push-to-talk (hold to record)
     #[arg(long, help_heading = "Hotkey")]
     pub toggle: bool,
@@ -916,6 +1036,33 @@ pub struct Cli {
     )]
     pub no_wait_for_device: bool,
 
+    /// Keep the microphone stream open for up to SECS seconds (0-120) after a dictation ends
+    #[arg(
+        long,
+        value_name = "SECS",
+        help_heading = "Audio",
+        hide_short_help = true,
+        value_parser = clap::value_parser!(u64).range(0..=120),
+        long_help = "Keep the microphone capture stream open for up to SECS seconds (0-120)\n\
+        after a dictation stops or cancels cleanly so back-to-back takes reuse the\n\
+        warm stream without a PipeWire wake-up gap (0 disables). Note: the desktop\n\
+        microphone privacy indicator stays active while the stream is warm."
+    )]
+    pub warm_mic_secs: Option<u64>,
+
+    /// Rolling in-memory pre-roll audio (0-2000 ms) prepended on warm microphone starts
+    #[arg(
+        long,
+        value_name = "MS",
+        help_heading = "Audio",
+        hide_short_help = true,
+        value_parser = clap::value_parser!(u32).range(0..=2000),
+        long_help = "Milliseconds (0-2000, default 250) of rolling in-memory audio kept\n\
+        while the microphone stream is warm and prepended to the next take.\n\
+        Cold starts never include pre-roll."
+    )]
+    pub pre_roll_ms: Option<u32>,
+
     // -- Output (delivery, timing, file output, hooks) --
     /// Force clipboard mode (don't try to type)
     #[arg(long, help_heading = "Output")]
@@ -943,13 +1090,27 @@ pub struct Cli {
     )]
     pub restore_clipboard_delay_ms: Option<u32>,
 
+    /// Require the original Hyprland window to still be active before pasting
+    #[arg(
+        long,
+        help_heading = "Output",
+        hide_short_help = true,
+        long_help = "Only send the Hyprland paste shortcut if the window that was active when\n\
+        recording started is still active and physical modifiers are released.\n\
+        If focus moved, the window cannot be verified, or the Hyprland guard is\n\
+        unavailable, leaves the transcript on the clipboard without changing focus\n\
+        or falling back to alternate keystroke injection.\n\
+        Env: VOXTYPE_HYPRLAND_REQUIRE_ORIGINAL_WINDOW"
+    )]
+    pub hyprland_require_original_window: bool,
+
     /// Output driver order (comma-separated)
     #[arg(
         long,
         value_name = "DRIVERS",
         help_heading = "Output",
         long_help = "Output driver order (comma-separated).\n\
-        Available: uinput, wtype, eitype, portal, dotool, xdotool, kwtype, kwin-type, ydotool, clipboard, xclip, hyprland, fcitx5.\n\
+        Available: uinput, wtype, eitype, portal, dotool, xdotool, kwtype, kwin-type, ydotool, clipboard, xclip, hyprland, fcitx5, wl-ime-type.\n\
         Paste mode uses the keystroke drivers in this order (wtype, eitype,\n\
         ydotool, hyprland). hyprland sends the paste keystroke through\n\
         Hyprland's own dispatcher; it is paste-only and opt-in.\n\
@@ -1184,6 +1345,15 @@ pub struct Cli {
     )]
     pub modifier_release_timeout_ms: Option<u64>,
 
+    /// Maximum milliseconds to wait for wl-ime-type to commit each chunk (default: 2000)
+    #[arg(
+        long,
+        value_name = "MS",
+        help_heading = "Output",
+        hide_short_help = true
+    )]
+    pub wl_ime_type_timeout_ms: Option<u64>,
+
     // -- Text Processing --
     /// Enable English-only trained disfluency cleanup (local model required)
     #[arg(long, help_heading = "Text Processing")]
@@ -1375,7 +1545,45 @@ pub struct Cli {
     #[arg(long, value_name = "MS", help_heading = "VAD", hide_short_help = true)]
     pub vad_min_speech_ms: Option<u32>,
 
+    /// Score Silero VAD incrementally during batch recording to reduce stop latency
+    #[arg(
+        long,
+        help_heading = "VAD",
+        hide_short_help = true,
+        long_help = "Score Silero VAD incrementally on live capture chunks during normal batch\n\
+        recording so stop-time VAD only needs to finish the trailing tail.\n\
+        Applies only when the Whisper/Silero VAD backend is active; falls back\n\
+        transparently to a full VAD pass if chunks are dropped or the audio\n\
+        prefix does not match.\n\
+        Env: VOXTYPE_VAD_STREAMING_CHECK"
+    )]
+    pub vad_streaming_check: bool,
+
     // -- Local LLM --
+    /// Enable configured post-processing (overrides [output] post_process_enabled = false)
+    #[arg(
+        long,
+        help_heading = "Output",
+        hide_short_help = true,
+        long_help = "Enable configured post-processing commands or model cleanup\n\
+        ([output] post_process_enabled = true).\n\
+        Env: VOXTYPE_POST_PROCESS"
+    )]
+    pub post_process: bool,
+
+    /// Disable all post-processing without removing config entries
+    #[arg(
+        long,
+        conflicts_with = "post_process",
+        help_heading = "Output",
+        hide_short_help = true,
+        long_help = "Disable [output.post_process], profile post_process_command, and\n\
+        meeting post-processing without removing their config entries\n\
+        ([output] post_process_enabled = false).\n\
+        Env: VOXTYPE_POST_PROCESS=false"
+    )]
+    pub no_post_process: bool,
+
     /// Dictation cleanup backend: command, omarchy or openai (models add ~2-6 s per dictation)
     #[arg(
         long,
@@ -1722,6 +1930,63 @@ mod tests {
     }
 
     #[test]
+    fn remote_keywords_flag_accepts_csv_and_repeatable_values() {
+        let absent = Cli::parse_from(["voxtype"]);
+        assert!(absent.remote_keywords.is_none());
+
+        let csv = Cli::parse_from(["voxtype", "--remote-keywords", "Voxtype, PipeWire"]);
+        assert_eq!(
+            csv.remote_keywords,
+            Some(vec!["Voxtype, PipeWire".to_string()])
+        );
+
+        let repeated = Cli::parse_from([
+            "voxtype",
+            "--remote-keywords",
+            "Voxtype",
+            "--remote-keywords",
+            "PipeWire",
+        ]);
+        assert_eq!(
+            repeated.remote_keywords,
+            Some(vec!["Voxtype".to_string(), "PipeWire".to_string()])
+        );
+    }
+
+    #[test]
+    fn language_weights_flag_parses_and_rejects_invalid_weights() {
+        let absent = Cli::parse_from(["voxtype"]);
+        assert!(absent.language_weights.is_none());
+
+        let csv = Cli::parse_from(["voxtype", "--language-weights", "en=1.0,pl=0.5"]);
+        assert_eq!(
+            csv.language_weights,
+            Some(vec!["en=1.0,pl=0.5".to_string()])
+        );
+
+        let repeated = Cli::parse_from([
+            "voxtype",
+            "--language-weights",
+            "en=1.0",
+            "--language-weights",
+            "pl=0.5",
+        ]);
+        assert_eq!(
+            repeated.language_weights,
+            Some(vec!["en=1.0".to_string(), "pl=0.5".to_string()])
+        );
+
+        for bad in [
+            "pl=-0.5", "pl=NaN", "pl=inf", "pl=-inf", "pl", "=1.0", "pl=x",
+        ] {
+            assert!(
+                Cli::try_parse_from(["voxtype", "--language-weights", bad]).is_err(),
+                "expected CLI rejection for '{bad}'"
+            );
+        }
+    }
+
+    #[test]
     fn keep_failed_recordings_flags_parse_and_conflict() {
         let cli = Cli::parse_from(["voxtype"]);
         assert!(!cli.keep_failed_recordings && !cli.no_keep_failed_recordings);
@@ -1735,6 +2000,20 @@ mod tests {
             "--no-keep-failed-recordings"
         ])
         .is_err());
+    }
+
+    #[test]
+    fn warm_mic_and_pre_roll_flags_parse_and_validate_bounds() {
+        let cli = Cli::parse_from(["voxtype"]);
+        assert_eq!(cli.warm_mic_secs, None);
+        assert_eq!(cli.pre_roll_ms, None);
+
+        let cli = Cli::parse_from(["voxtype", "--warm-mic-secs", "30", "--pre-roll-ms", "400"]);
+        assert_eq!(cli.warm_mic_secs, Some(30));
+        assert_eq!(cli.pre_roll_ms, Some(400));
+
+        assert!(Cli::try_parse_from(["voxtype", "--warm-mic-secs", "121"]).is_err());
+        assert!(Cli::try_parse_from(["voxtype", "--pre-roll-ms", "2001"]).is_err());
     }
 
     #[test]
@@ -1999,6 +2278,20 @@ mod tests {
     }
 
     #[test]
+    fn cohere_and_parakeet_streaming_flags_parse() {
+        let cli = Cli::parse_from(["voxtype", "--cohere-streaming"]);
+        assert_eq!(cli.cohere_streaming, Some(true));
+        let cli = Cli::parse_from(["voxtype", "--cohere-streaming=false"]);
+        assert_eq!(cli.cohere_streaming, Some(false));
+
+        for mode in ["false", "true", "native", "window"] {
+            let cli = Cli::parse_from(["voxtype", "--parakeet-streaming", mode]);
+            assert_eq!(cli.parakeet_streaming.as_deref(), Some(mode));
+        }
+        assert!(Cli::try_parse_from(["voxtype", "--parakeet-streaming", "bogus"]).is_err());
+    }
+
+    #[test]
     fn streaming_commit_flag_offers_the_config_choices() {
         use clap::CommandFactory;
         let cmd = Cli::command();
@@ -2050,6 +2343,30 @@ mod tests {
             }
             _ => panic!("Expected Learn command"),
         }
+    }
+
+    #[test]
+    fn eager_flags_parse_and_validate_range() {
+        let cli = Cli::parse_from(["voxtype", "--eager-processing", "--eager-chunk-secs", "3.5"]);
+        assert!(cli.eager_processing);
+        assert_eq!(cli.eager_chunk_secs, Some(3.5));
+
+        for bad in ["0", "0.5", "61", "abc"] {
+            assert!(
+                Cli::try_parse_from(["voxtype", "--eager-chunk-secs", bad]).is_err(),
+                "--eager-chunk-secs {bad} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn unload_after_idle_secs_flag_parses() {
+        let cli = Cli::parse_from(["voxtype", "--unload-after-idle-secs", "900"]);
+        assert_eq!(cli.unload_after_idle_secs, Some(900));
+        let cli_zero = Cli::parse_from(["voxtype", "--unload-after-idle-secs", "0"]);
+        assert_eq!(cli_zero.unload_after_idle_secs, Some(0));
+        assert_eq!(Cli::parse_from(["voxtype"]).unload_after_idle_secs, None);
+        assert!(Cli::try_parse_from(["voxtype", "--unload-after-idle-secs", "86401"]).is_err());
     }
 
     #[test]

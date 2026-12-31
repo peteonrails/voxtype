@@ -23,7 +23,7 @@ voxtype setup calibrate
 | **Whisper** | `whisper` | Local batch / stream | 99+ | Minimal (use cleanup/LLM) | Widest coverage (`tiny`, `base`, `small`, `medium`, `large-v3`, `large-v3-turbo`) |
 | **Parakeet** | `parakeet` | Local batch / stream | 25 European | Yes | `parakeet-ultra-Q8_0.gguf`, `parakeet-tdt-0.6b-v3-Q8_0.gguf`, Nemotron streaming |
 | **Cohere Transcribe** | `cohere` | Local batch | 14 | Yes (with ITN) | `cohere-transcribe-03-2026-Q4_K_M.gguf`, `cohere-transcribe-2.0-Q8_0.gguf`, `transcript_mode = "clean" \| "verbatim"` |
-| **Curated GGUF** | `gguf` | Local batch | Varies | Model-dependent | Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai STT, GigaAM v3/v4, Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual |
+| **Curated GGUF** | `gguf` | Local batch / stream (`moonshine_streaming`) | Varies | Model-dependent | Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai STT, GigaAM v3/v4, Moonshine (incl. Streaming Small), SenseVoice, Paraformer, Dolphin, Omnilingual |
 | **Voxtype Cloud** | `voxtype-cloud` | Hosted batch | ~100 (`whisper-large-v3-turbo`) or en/ru (`gigaam-v4`) | Yes | Free tier (`voxtype cloud trial`), no account or key |
 | **Deepgram** | `deepgram` | Cloud realtime + batch | Multilingual | Yes | Own API key (`voxtype keys set deepgram`) |
 | **ElevenLabs** | `elevenlabs` | Cloud realtime + batch | Multilingual | Yes | Own API key (`voxtype keys set elevenlabs`) |
@@ -70,7 +70,7 @@ What language(s) do you speak?
 OR (independently of language):
 
 ├─ Want sub-second live partials at the cursor?
-│   ├─ Local English streaming?                  → Parakeet Nemotron streaming (`nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf`)
+│   ├─ Local English streaming?                  → Moonshine Streaming Small (`moonshine-streaming-small-Q8_0.gguf` via `gguf` + `streaming = true`) or Parakeet Nemotron streaming (`nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf`)
 │   └─ Cloud streaming with own key?             → Deepgram, ElevenLabs, or Soniox
 │
 ├─ Want built-in cloud filler-word cleanup without a local LLM?
