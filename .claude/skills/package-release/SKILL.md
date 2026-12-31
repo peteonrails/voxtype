@@ -18,7 +18,7 @@ Every Voxtype release must keep **all supported distribution artifacts AND their
 | Channel | Build / Packaging Source | External Repo / Output | Docs & Metadata to Update Together |
 |---------|--------------------------|------------------------|------------------------------------|
 | **GitHub Binaries & Companions** | `.github/workflows/build-linux.yml`, `Dockerfile.{x86_64,aarch64,companions}` | GitHub Release (`linux-{x86_64,aarch64}` + 5 companions/arch + `.asc` + `SHA256SUMS.txt`) | `docs/INSTALL.md` (Standalone section), `website/download/index.html`, GitHub Release notes |
-| **Debian & RPM (`.deb` / `.rpm`)** | `nfpm.yaml`, `scripts/package.sh`, `packaging/debian/`, `packaging/rpm/voxtype.spec` | `releases/${VERSION}/voxtype_${VERSION}-1_{amd64,arm64}.deb`, `voxtype-${VERSION}-1.{x86_64,aarch64}.rpm` | `packaging/debian/changelog`, `packaging/rpm/voxtype.spec`, `docs/INSTALL.md`, `website/index.html`, `website/download/index.html` |
+| **Debian & RPM (`.deb` / `.rpm`)** | `scripts/package.sh`, `packaging/debian/`, `packaging/rpm/voxtype.spec` | `releases/${VERSION}/voxtype_${VERSION}-1_{amd64,arm64}.deb`, `voxtype-${VERSION}-1.{x86_64,aarch64}.rpm` | `packaging/debian/changelog`, `packaging/rpm/voxtype.spec`, `docs/INSTALL.md`, `website/index.html`, `website/download/index.html` |
 | **AppImage** | `scripts/build-appimage.sh`, `packaging/appimage/` | GitHub Release `.AppImage` + `.asc` + `SHA256SUMS.txt` (when enabled) | `docs/INSTALL.md` (`### AppImage` + Quick Install), `website/download/index.html`, `README.md`, `scripts/check-website-versions.sh`, `scripts/test-install-appimage-guidance.py` |
 | **Homebrew Formula (Linux + macOS CLI)** | `packaging/homebrew/voxtype.rb` (stable), `packaging/homebrew/voxtype-rc.rb` (RC) | `peteonrails/homebrew-voxtype` (`Formula/voxtype.rb` for GA releases ONLY; `Formula/voxtype-rc.rb` for `-rc` pre-releases) | Formula `caveats`, `service` block, tap `README.md`, `docs/INSTALL.md`, `README.md`, `website/download/index.html` |
 | **Homebrew Cask (macOS `.app`/`.dmg`)** | `packaging/homebrew/Casks/voxtype.rb` | `peteonrails/homebrew-voxtype` (`Casks/voxtype.rb`) | Cask `caveats`, `docs/INSTALL_MACOS.md`, `docs/INSTALL.md` (`### macOS`), `website/download/index.html` |
@@ -29,7 +29,7 @@ Every Voxtype release must keep **all supported distribution artifacts AND their
 
 ## 1. Debian and RPM Packages
 
-Prerequisites: `nfpm`, `rpm` and `zstd` (package validation), `cargo` (for `cargo xtask man`), and pre-built binaries in `releases/${VERSION}/`.
+Prerequisites: `fpm` (`gem install fpm`), `rpmbuild` (`rpm-tools` / `rpm-build`), `cargo` (for `cargo xtask man`), and pre-built binaries in `releases/${VERSION}/`.
 
 ```bash
 # Package from existing binaries
@@ -39,7 +39,6 @@ Prerequisites: `nfpm`, `rpm` and `zstd` (package validation), `cargo` (for `carg
 ./scripts/package.sh --deb-only --skip-build ${VERSION}
 ./scripts/package.sh --rpm-only --skip-build ${VERSION}
 ./scripts/package.sh --arch aarch64 --skip-build ${VERSION}
-./scripts/package.sh --formats "deb rpm archlinux" --skip-build ${VERSION}
 ```
 
 Verify:

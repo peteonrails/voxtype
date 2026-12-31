@@ -17,100 +17,19 @@ Item {
   property bool loading: false
   property string error: ""
   property bool hasMore: false
-  // The action running now, from MeetingCli.busy.
-  property string busy: ""
-  // Meeting currently being summarized by the daemon; cannot be deleted yet.
-  property string summarizingMeetingId: ""
-  // Armed two-click delete confirmation: the meeting ID awaiting a second click.
-  property string armedDeleteId: ""
-  property int deleteArmMs: 4000
-  // Row currently showing an inline rename text field.
-  property string renamingId: ""
 
   signal openRequested(string meetingId)
   signal moreRequested()
-  signal deleteRequested(string meetingId)
-  signal renameRequested(string meetingId, string title)
-  signal contextMenuRequested(string meetingId, string title, bool canDelete, var anchor, real clickX, real clickY)
   // MeetingSearch, from the controller; null hides the search box.
   property var search: null
   readonly property bool searchOn: root.search !== null && root.search.query !== ""
   // A search result: the meeting, and for a transcript line where it is.
   signal resultRequested(string meetingId, int segmentId, real startMs)
 
-  function isUnfinished(m) {
-    var st = String(m && m.status ? m.status : "")
-    return st === "active" || st === "paused" || st === "interrupted"
-  }
-
-  function armDelete(meetingId) {
-    var id = String(meetingId || "")
-    if (id === "") return
-    root.renamingId = ""
-    root.armedDeleteId = id
-    deleteArmTimer.restart()
-  }
-
-  function disarmDelete() {
-    deleteArmTimer.stop()
-    root.armedDeleteId = ""
-  }
-
-  function handleDeleteClick(meetingId) {
-    if (root.busy === "delete") return
-    var id = String(meetingId || "")
-    if (id === "") return
-    if (root.armedDeleteId === id) {
-      root.disarmDelete()
-      root.deleteRequested(id)
-    } else {
-      root.armDelete(id)
-    }
-  }
-
-  function beginRename(meetingId) {
-    var id = String(meetingId || "")
-    if (id === "") return
-    root.disarmDelete()
-    root.renamingId = id
-  }
-
-  function cancelRename() {
-    if (root.renamingId === "") return
-    root.renamingId = ""
-    root.forceActiveFocus()
-  }
-
-  Timer {
-    id: deleteArmTimer
-    interval: root.deleteArmMs
-    onTriggered: root.armedDeleteId = ""
-  }
-
-  onSearchOnChanged: {
-    if (root.searchOn) {
-      root.disarmDelete()
-      root.renamingId = ""
-    }
-  }
-  onVisibleChanged: {
-    if (!root.visible) {
-      root.disarmDelete()
-      root.renamingId = ""
-    }
-  }
-
   // Where the list was when older meetings were asked for: a longer list
   // replaces the model, which would otherwise jump back to the top.
   property real keepY: -1
   onMeetingsChanged: {
-    if (root.armedDeleteId !== "") {
-      var found = false
-      for (var i = 0; i < root.meetings.length; i++) {
-        if (String(root.meetings[i].id) === root.armedDeleteId) { found = true; break }
-      }
-      if (!found) root.disarmDelete()
-    }
     if (root.keepY < 0) return
     var y = root.keepY
     root.keepY = -1
@@ -338,13 +257,7 @@ Item {
         required property int index
         objectName: "meetingRow_" + index
         readonly property string meetingId: String(modelData.id)
-        readonly property string rawTitle: modelData.title ? String(modelData.title) : ""
-        readonly property string title: row.rawTitle !== "" ? row.rawTitle : "Untitled meeting"
-        readonly property bool unfinished: root.isUnfinished(modelData)
-        readonly property bool canDelete: !row.unfinished
-          && (root.summarizingMeetingId === "" || root.summarizingMeetingId !== row.meetingId)
-        readonly property bool deleteArmed: root.armedDeleteId === row.meetingId
-        readonly property bool renaming: root.renamingId === row.meetingId
+        readonly property string title: modelData.title ? String(modelData.title) : "Untitled meeting"
         // From the list when it says; -1 / null until the folder is read.
         readonly property bool listed: modelData.speaker_count !== undefined && modelData.has_summary !== undefined
         property int speakers: modelData.speaker_count !== undefined ? Number(modelData.speaker_count) : -1
@@ -360,47 +273,10 @@ Item {
           return parts.join(" · ")
         }
 
-        function commitRename() {
-          if (!row.renaming) return
-          var next = String(renameField.text).trim()
-          root.renamingId = ""
-          root.forceActiveFocus()
-          if (next === "" || next === row.rawTitle) return
-          root.renameRequested(row.meetingId, next)
-        }
-
-        function cancelRename(restoreFocus) {
-          if (!row.renaming) return
-          root.renamingId = ""
-          if (restoreFocus) root.forceActiveFocus()
-        }
-
         width: ListView.view.width
         implicitHeight: rowColumn.implicitHeight + root.theme.md * 2
         radius: Math.min(root.theme.radius, 6)
-        color: rowHover.hovered || row.renaming ? root.theme.alpha(root.theme.fg, 0.08) : "transparent"
-
-        HoverHandler { id: rowHover }
-
-        MouseArea {
-          id: rowMouse
-          anchors.fill: parent
-          acceptedButtons: Qt.LeftButton | Qt.RightButton
-          cursorShape: row.renaming ? Qt.ArrowCursor : Qt.PointingHandCursor
-          onClicked: function(mouse) {
-            if (mouse.button === Qt.RightButton) {
-              if (row.unfinished || row.renaming) return
-              if (root.renamingId !== "") root.cancelRename()
-              root.contextMenuRequested(row.meetingId, row.title, row.canDelete, row, mouse.x, mouse.y)
-              return
-            }
-            if (root.renamingId !== "") {
-              root.cancelRename()
-              return
-            }
-            root.openRequested(row.meetingId)
-          }
-        }
+        color: rowMouse.containsMouse ? root.theme.alpha(root.theme.fg, 0.08) : "transparent"
 
         FileView {
           path: row.folder !== "" ? row.folder + "/transcript.json" : ""
@@ -438,40 +314,15 @@ Item {
             Text {
               objectName: "meetingRowTitle"
               Layout.fillWidth: true
-              visible: !row.renaming
               text: row.title
               color: root.theme.fg
               font.family: root.theme.fontFamily
               font.pixelSize: root.theme.body
               elide: Text.ElideRight
             }
-            MeetingTextField {
-              id: renameField
-              objectName: "meetingRowRenameField"
-              Layout.fillWidth: true
-              visible: row.renaming
-              theme: root.theme
-              placeholderText: "Meeting title"
-              onVisibleChanged: {
-                if (visible) {
-                  text = row.rawTitle
-                  forceActiveFocus()
-                  selectAll()
-                }
-              }
-              onAccepted: row.commitRename()
-              Keys.onEscapePressed: function(event) {
-                row.cancelRename(true)
-                event.accepted = true
-              }
-              onActiveFocusChanged: {
-                if (!activeFocus && row.renaming) row.cancelRename(false)
-              }
-            }
             Rectangle {
               objectName: "meetingRowSummary"
-              visible: row.summary && !row.renaming
-              Layout.alignment: Qt.AlignVCenter
+              visible: row.summary
               implicitWidth: badge.implicitWidth + root.theme.md * 2
               implicitHeight: badge.implicitHeight + root.theme.xxs * 2
               radius: height / 2
@@ -487,43 +338,6 @@ Item {
                 font.pixelSize: root.theme.caption
               }
             }
-            Rectangle {
-              id: deletePill
-              objectName: "meetingRowDelete"
-              visible: row.canDelete && !row.renaming
-              Layout.alignment: Qt.AlignVCenter
-              property alias text: deleteLabel.text
-              implicitWidth: deleteLabel.implicitWidth + root.theme.md * 2
-              implicitHeight: deleteLabel.implicitHeight + root.theme.xxs * 2
-              radius: height / 2
-              color: row.deleteArmed
-                ? (deleteMouse.containsMouse ? root.theme.alpha(root.theme.urgent, 0.35) : root.theme.alpha(root.theme.urgent, 0.25))
-                : (deleteMouse.containsMouse ? root.theme.alpha(root.theme.urgent, 0.16) : root.theme.alpha(root.theme.fg, 0.06))
-              border.width: 1
-              border.color: row.deleteArmed
-                ? root.theme.urgent
-                : (deleteMouse.containsMouse ? root.theme.alpha(root.theme.urgent, 0.6) : root.theme.alpha(root.theme.fg, 0.25))
-              opacity: root.busy === "delete" ? 0.5 : 1.0
-              Text {
-                id: deleteLabel
-                objectName: "meetingRowDeleteLabel"
-                anchors.centerIn: parent
-                text: row.deleteArmed ? "Confirm delete" : "Delete"
-                color: row.deleteArmed ? root.theme.fg : (deleteMouse.containsMouse ? root.theme.urgent : root.theme.dim)
-                font.family: root.theme.fontFamily
-                font.pixelSize: root.theme.caption
-                font.bold: row.deleteArmed
-              }
-              MouseArea {
-                id: deleteMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                enabled: root.busy !== "delete"
-                acceptedButtons: Qt.LeftButton
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.handleDeleteClick(row.meetingId)
-              }
-            }
           }
 
           Text {
@@ -535,6 +349,14 @@ Item {
             font.pixelSize: root.theme.caption
             elide: Text.ElideRight
           }
+        }
+
+        MouseArea {
+          id: rowMouse
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onClicked: root.openRequested(row.meetingId)
         }
       }
 

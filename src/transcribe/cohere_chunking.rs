@@ -24,13 +24,6 @@ pub struct CohereChunking {
 }
 
 impl CohereChunking {
-    pub fn with_limits(max_chunk_secs: u32, boundary_search_secs: f32) -> Self {
-        Self {
-            max_samples: max_chunk_secs as usize * SAMPLE_RATE,
-            search_samples: (boundary_search_secs.max(0.0) * SAMPLE_RATE as f32) as usize,
-        }
-    }
-
     pub fn new(config: &CohereConfig) -> Result<Self, TranscribeError> {
         if !(5..=35).contains(&config.max_chunk_secs) {
             return Err(TranscribeError::ConfigError(
@@ -44,30 +37,10 @@ impl CohereChunking {
                 "cohere.boundary_search_secs must be between 0 and 5".into(),
             ));
         }
-        Ok(Self::with_limits(
-            config.max_chunk_secs,
-            config.boundary_search_secs,
-        ))
-    }
-
-    /// Quiet-boundary chunk ranges that contain sustained audio energy.
-    ///
-    /// Clips that already fit within `max_samples` are returned untouched as a
-    /// single `0..samples.len()` range so short recordings keep their exact
-    /// single-pass behavior. Multi-chunk recordings drop pure-silence /
-    /// room-tone-only chunks while preserving every kept chunk's original
-    /// sample offset in `samples`.
-    pub fn active_ranges(self, samples: &[f32]) -> Vec<Range<usize>> {
-        let ranges = self.ranges(samples);
-        if ranges.len() <= 1 {
-            return ranges;
-        }
-        let active = active_chunks(samples, &ranges);
-        ranges
-            .into_iter()
-            .zip(active)
-            .filter_map(|(range, is_active)| is_active.then_some(range))
-            .collect()
+        Ok(Self {
+            max_samples: config.max_chunk_secs as usize * SAMPLE_RATE,
+            search_samples: (config.boundary_search_secs * SAMPLE_RATE as f32) as usize,
+        })
     }
 
     pub fn ranges(self, samples: &[f32]) -> Vec<Range<usize>> {
@@ -101,15 +74,19 @@ impl CohereChunking {
     where
         F: FnMut(&[f32]) -> Result<String, TranscribeError>,
     {
-        let ranges = self.active_ranges(samples);
+        let ranges = self.ranges(samples);
         if ranges.len() <= 1 {
             let Some(range) = ranges.into_iter().next() else {
                 return Ok(String::new());
             };
             return Ok(infer(&samples[range])?.trim().to_owned());
         }
+        let active = active_chunks(samples, &ranges);
         let mut parts = Vec::new();
-        for range in ranges {
+        for (range, is_active) in ranges.into_iter().zip(active) {
+            if !is_active {
+                continue;
+            }
             let text = infer(&samples[range])?;
             if !text.trim().is_empty() {
                 parts.push(text.trim().to_owned());
@@ -124,10 +101,9 @@ fn active_chunks(samples: &[f32], ranges: &[Range<usize>]) -> Vec<bool> {
         .iter()
         .map(|range| frame_dbs(&samples[range.clone()]))
         .collect();
-    // When unmuted frames lack dynamic range (e.g. steady speech separated by
-    // pure digital silence, whose <= MUTE_DB frames were excluded from the
-    // noise-floor estimate), still drop chunks that sit below MIN_SPEECH_DB.
-    let threshold = speech_threshold_db(&chunk_dbs).unwrap_or(MIN_SPEECH_DB);
+    let Some(threshold) = speech_threshold_db(&chunk_dbs) else {
+        return vec![true; ranges.len()];
+    };
     chunk_dbs
         .iter()
         .map(|dbs| sustained_windows(dbs).fold(MIN_DB, f32::max) >= threshold)
@@ -208,7 +184,7 @@ fn speech_threshold_db(chunk_dbs: &[Vec<f32>]) -> Option<f32> {
     )
 }
 
-pub(crate) fn quietest_cut(samples: &[f32], low: usize, high: usize, target: usize) -> usize {
+fn quietest_cut(samples: &[f32], low: usize, high: usize, target: usize) -> usize {
     let mut left = low.saturating_sub(HALF_WINDOW);
     let mut right = (low + HALF_WINDOW).min(samples.len());
     let mut sum: f64 = samples[left..right]

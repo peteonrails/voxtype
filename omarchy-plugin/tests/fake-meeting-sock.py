@@ -289,11 +289,6 @@ class Server:
                     self.broadcast({"event": "segment_deleted", "meeting_id": mid, "segment_id": cmd["segment_id"]})
             elif self.stored and mid == self.stored["meeting_id"]:
                 self.stored["segments"] = [s for s in self.stored["segments"] if s["id"] != cmd["segment_id"]]
-        elif kind == "delete_meeting":
-            mid = cmd.get("meeting_id")
-            if self.stored and mid == self.stored.get("meeting_id"):
-                self.stored = None
-                self.summary = None
         elif kind == "playback":
             self.broadcast({"event": "playback", "meeting_id": cmd["meeting_id"], "track": cmd["track"],
                             "state": cmd["state"], "from_ms": cmd["from_ms"]})

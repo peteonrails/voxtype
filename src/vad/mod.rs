@@ -8,7 +8,6 @@
 //! - **Whisper VAD**: Silero model via whisper-rs, more accurate, requires model download
 
 mod energy;
-mod streaming;
 mod whisper_vad;
 
 use crate::config::{Config, TranscriptionEngine, VadBackend};
@@ -17,9 +16,6 @@ use std::path::{Path, PathBuf};
 
 pub(crate) use energy::last_speech_end_with_tail_guard;
 pub use energy::EnergyVad;
-pub use streaming::{
-    IncrementalVadOutcome, StreamingSileroSession, StreamingVadSession, StreamingVadTap,
-};
 pub use whisper_vad::WhisperVad;
 
 #[derive(Debug, Clone)]
@@ -65,14 +61,6 @@ pub trait VoiceActivityDetector: Send + Sync {
     /// * `Ok(VadResult)` - Detection result with speech metrics
     /// * `Err(VadError)` - If detection fails
     fn detect(&self, samples: &[f32]) -> Result<VadResult, VadError>;
-
-    /// Start an optional incremental VAD session for live batch capture chunks.
-    ///
-    /// Only stateful frame-by-frame backends (Silero VAD) implement this;
-    /// other backends return `None` and run whole-recording `detect()` on stop.
-    fn start_streaming_session(&self) -> Option<StreamingVadSession> {
-        None
-    }
 }
 
 /// A ready voice activity detector and the backend actually running it.
@@ -96,7 +84,6 @@ pub fn preferred_backend(config: &Config) -> VadBackend {
             | TranscriptionEngine::Omnilingual
             | TranscriptionEngine::Cohere
             | TranscriptionEngine::Gguf
-            | TranscriptionEngine::TinyAsr
             | TranscriptionEngine::Soniox
             | TranscriptionEngine::Deepgram
             | TranscriptionEngine::Xai

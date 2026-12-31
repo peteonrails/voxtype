@@ -1,89 +1,81 @@
-# Package metadata for the release .deb, .rpm and .pkg.tar.zst.
-#
-# scripts/package.sh stages the files, exports the variables used here and runs
-# nfpm once per format. It is not meant to be run on its own.
 name: voxtype
-arch: ${NFPM_ARCH}
+version: 0.2.2
+arch: amd64
 platform: linux
-version: ${VERSION}
-release: ${RELEASE}
 maintainer: Peter Jackson <pete@peteonrails.com>
-description: Push-to-talk voice-to-text for Linux. Optimized for Wayland, works on X11 too.
+description: Push-to-talk voice-to-text for Wayland Linux systems
 vendor: voxtype.io
 homepage: https://voxtype.io
 license: MIT
 section: utils
-priority: optional
 
 contents:
-  - src: ${STAGING}/usr
-    dst: /usr
-    type: tree
-    expand: true
-  - src: ${STAGING}/etc/voxtype/config.toml
+  - src: target/release/voxtype
+    dst: /usr/bin/voxtype
+    file_info:
+      mode: 0755
+
+  - src: target/release/voxtype-gguf-worker
+    dst: /usr/bin/voxtype-gguf-worker
+    file_info:
+      mode: 0755
+
+  - src: config/default.toml
     dst: /etc/voxtype/config.toml
     type: config|noreplace
-    expand: true
+    file_info:
+      mode: 0644
+
+  - src: packaging/systemd/voxtype.service
+    dst: /usr/lib/systemd/user/voxtype.service
+    file_info:
+      mode: 0644
+
+  - src: README.md
+    dst: /usr/share/doc/voxtype/README.md
+    file_info:
+      mode: 0644
+
+  - src: docs/INSTALL.md
+    dst: /usr/share/doc/voxtype/INSTALL.md
+    file_info:
+      mode: 0644
+
+  - src: LICENSE
+    dst: /usr/share/licenses/voxtype/LICENSE
+    file_info:
+      mode: 0644
+
+  - src: packaging/completions/voxtype.bash
+    dst: /usr/share/bash-completion/completions/voxtype
+    file_info:
+      mode: 0644
+
+  - src: packaging/completions/voxtype.zsh
+    dst: /usr/share/zsh/site-functions/_voxtype
+    file_info:
+      mode: 0644
+
+  - src: packaging/completions/voxtype.fish
+    dst: /usr/share/fish/vendor_completions.d/voxtype.fish
+    file_info:
+      mode: 0644
+
+recommends:
+  - ydotool
+  - wl-clipboard
+
+suggests:
+  - libnotify
+  - pipewire
+
+rpm:
+  summary: Push-to-talk voice-to-text for Wayland Linux
+  group: Applications/Multimedia
+
+deb:
+  fields:
+    Priority: optional
 
 scripts:
   postinstall: packaging/scripts/postinstall.sh
-
-# voxtype-osd-gtk4 links libgtk-4 and libgtk4-layer-shell; without them the
-# loader exits 127 and the OSD never starts (#857). They are weak dependencies
-# so that headless installs stay lean and the packages install where
-# gtk4-layer-shell is not packaged. Vulkan is dlopened at runtime.
-overrides:
-  deb:
-    depends:
-      - libasound2 | libasound2t64
-      - libc6
-      - curl
-    # Ubuntu 24.04 has no libgtk4-layer-shell0 (25.04+ and Debian trixie+ do),
-    # so apt skips that entry there.
-    recommends:
-      - pipewire-alsa
-      - wtype
-      - wl-clipboard
-      - libvulkan1
-      - libgtk-4-1
-      - libgtk4-layer-shell0
-    suggests:
-      - ydotool
-      - libnotify-bin
-
-  # Libraries are named by ELF soname, identical on x86_64 and aarch64, so dnf,
-  # zypper and ALT's apt-rpm each resolve their own package (#1301).
-  rpm:
-    depends:
-      - libasound.so.2()(64bit)
-      - glibc
-      - curl
-    recommends:
-      - pipewire-alsa
-      - libvulkan.so.1()(64bit)
-      - libgtk-4.so.1()(64bit)
-      - libgtk4-layer-shell.so.0()(64bit)
-
-  # The AUR packages install the same files under other names.
-  archlinux:
-    depends:
-      - alsa-lib
-      - curl
-      - glibc
-      - libgcc
-    conflicts:
-      - voxtype-bin
-      - voxtype-bin-rc
-      - voxtype-git
-    scripts:
-      postinstall: packaging/scripts/postinstall.sh
-      postremove: packaging/scripts/postremove-archlinux.sh
-
-archlinux:
-  packager: Peter Jackson <pete@peteonrails.com>
-  scripts:
-    postupgrade: packaging/scripts/postinstall.sh
-
-rpm:
-  summary: Push-to-talk voice-to-text for Linux. Optimized for Wayland, works on X11 too.
-  packager: Peter Jackson <pete@peteonrails.com>

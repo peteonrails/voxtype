@@ -427,21 +427,6 @@ Item {
         storedProc.load(feed.meetingId, true)
       root.refreshList()
     }
-    onDeleteMeetingFinished: function(extra, ok, message) {
-      if (!ok) return
-      var id = extra && extra.meeting ? String(extra.meeting) : ""
-      var wasOpen = id !== "" && id === feed.meetingId && !feed.active
-      if (wasOpen) {
-        if (playback.playing && playback.meetingId === id) playback.stop()
-        if (root.pendingDelete && root.pendingDelete.meeting === id) {
-          undoTimer.stop()
-          root.pendingDelete = null
-        }
-        if (root.lastChange && root.lastChange.meeting === id) root.dropChange()
-        feed.clearEnded()
-      }
-      if (!wasOpen || !root.shown) root.refreshList()
-    }
     // The line was moved on screen before the CLI ran: keep it if it took
     // (with the daemon's version of the segment when --json gave one), put it
     // back if not.
@@ -548,30 +533,6 @@ Item {
     var before = feed.title
     feed.title = next
     meetingCli.retitle(feed.meetingId, next, { meeting: feed.meetingId, before: before })
-  }
-
-  // Renamed from the recent meetings list (`meeting title <id> "<title>"`).
-  function retitleMeeting(meetingId, title) {
-    var id = String(meetingId || "")
-    var next = String(title || "").trim()
-    if (id === "" || next === "") return
-    if (id === feed.meetingId) {
-      root.retitle(next)
-      return
-    }
-    root.actionError = ""
-    meetingCli.retitle(id, next, { meeting: id, before: "" })
-  }
-
-  // Delete an ended meeting (`meeting delete <id> --force`). Refuses while
-  // the daemon is still recording, finalizing or summarizing it.
-  function deleteMeeting(meetingId) {
-    var id = String(meetingId || "")
-    if (id === "") return
-    if (feed.active && feed.meetingId === id) return
-    if (assistant.summaryState === "summarizing" && assistant.summaryMeeting === id) return
-    root.actionError = ""
-    meetingCli.deleteMeeting(id, { meeting: id })
   }
 
   // ------------------------------------------------------------ line edits
@@ -1257,8 +1218,6 @@ Item {
     function onStopRequested() { root.actionError = ""; meetingCli.stop() }
     function onStartRequested(title) { root.actionError = ""; meetingCli.start(title) }
     function onRetitleRequested(title) { root.retitle(title) }
-    function onRenameMeetingRequested(meetingId, title) { root.retitleMeeting(meetingId, title) }
-    function onDeleteMeetingRequested(meetingId) { root.deleteMeeting(meetingId) }
     function onRenameRequested(keys, name) {
       root.actionError = ""
       var list = []

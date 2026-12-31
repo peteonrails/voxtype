@@ -36,14 +36,13 @@ let
       "openvino-genai-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
       "openvino-genai-sys-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
       "openvino-sys-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
-      "voxasr-0.1.0" = "sha256-CbVHw+N6gLyJE407FS38HOe+MIxNBZxZfiJya9fFn44=";
-      "voxasr-arm-0.1.0" = "sha256-CbVHw+N6gLyJE407FS38HOe+MIxNBZxZfiJya9fFn44=";
-      "voxasr-core-0.1.0" = "sha256-CbVHw+N6gLyJE407FS38HOe+MIxNBZxZfiJya9fFn44=";
-      "voxasr-hexagon-0.1.0" = "sha256-CbVHw+N6gLyJE407FS38HOe+MIxNBZxZfiJya9fFn44=";
-      "voxasr-metal-0.1.0" = "sha256-CbVHw+N6gLyJE407FS38HOe+MIxNBZxZfiJya9fFn44=";
-      "voxasr-tinyasr-0.1.0" = "sha256-CbVHw+N6gLyJE407FS38HOe+MIxNBZxZfiJya9fFn44=";
-      "voxasr-vk-0.1.0" = "sha256-CbVHw+N6gLyJE407FS38HOe+MIxNBZxZfiJya9fFn44=";
-      "voxasr-x86-0.1.0" = "sha256-CbVHw+N6gLyJE407FS38HOe+MIxNBZxZfiJya9fFn44=";
+      "voxasr-0.1.0" = "sha256-ZMzX6xKZ6RZ4LwdxwELiLNqHvPkl1kLmDrkp2X1hAnc=";
+      "voxasr-arm-0.1.0" = "sha256-ZMzX6xKZ6RZ4LwdxwELiLNqHvPkl1kLmDrkp2X1hAnc=";
+      "voxasr-core-0.1.0" = "sha256-ZMzX6xKZ6RZ4LwdxwELiLNqHvPkl1kLmDrkp2X1hAnc=";
+      "voxasr-hexagon-0.1.0" = "sha256-ZMzX6xKZ6RZ4LwdxwELiLNqHvPkl1kLmDrkp2X1hAnc=";
+      "voxasr-metal-0.1.0" = "sha256-ZMzX6xKZ6RZ4LwdxwELiLNqHvPkl1kLmDrkp2X1hAnc=";
+      "voxasr-vk-0.1.0" = "sha256-ZMzX6xKZ6RZ4LwdxwELiLNqHvPkl1kLmDrkp2X1hAnc=";
+      "voxasr-x86-0.1.0" = "sha256-ZMzX6xKZ6RZ4LwdxwELiLNqHvPkl1kLmDrkp2X1hAnc=";
     };
   };
 
@@ -244,7 +243,7 @@ let
     cargoLock = commonCargoLock;
 
     nativeBuildInputs = commonNativeBuildInputs ++ [ pkgs.makeWrapper ];
-    buildInputs = commonBuildInputs;
+    buildInputs = commonBuildInputs ++ [ pkgs.libxkbcommon ];
 
     LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
 
@@ -254,15 +253,17 @@ let
     # Skip running the full lib test suite, this package only ships the OSD bin.
     doCheck = false;
 
-    # Pure Rust Wayland client: no libraries to dlopen. It runs
-    # `fc-match` to find its font.
+    # wgpu dlopens libvulkan / libwayland-client at runtime.
     postFixup = ''
       wrapProgram $out/bin/voxtype-osd-native \
-        --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.fontconfig ]}"
+        --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath (with pkgs; [
+          vulkan-loader
+          wayland
+        ])}"
     '';
 
     meta = with pkgs.lib; {
-      description = "Lightweight software-rendered Wayland on-screen display frontend for voxtype";
+      description = "Native (Wayland + wgpu + egui) on-screen display frontend for voxtype";
       homepage = "https://voxtype.io";
       license = licenses.mit;
       maintainers = [];

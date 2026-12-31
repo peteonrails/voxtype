@@ -464,7 +464,6 @@ pub fn gather_input(
         &chain.ydotool,
         &chain.xdotool,
         &chain.fcitx5,
-        &chain.wl_ime_type,
         &chain.wl_copy,
         &chain.xclip,
     ];

@@ -688,16 +688,14 @@ fn guidance_for_field(state: &OsdState) -> Vec<Line<'_>> {
             text(
                 "The program that draws it. Automatic uses Quickshell when it is \
                  installed and you're on Wayland, else GTK 4, else Native. \
-                 Quickshell supports style packages and the Omarchy palette; \
-                 Native software-renders the Quickshell card with style colors \
-                 and Omarchy themes (no GPU or GTK needed).",
+                 Quickshell supports style packages and the Omarchy palette.",
             ),
             dim("If the chosen one isn't installed, voxtype uses another it finds."),
         ],
         Field::Style => {
             let mut lines = vec![text(
-                "Quickshell and Native. ←→ goes through the installed styles; Enter \
-                 types a package name or folder.",
+                "Quickshell only. ←→ goes through the installed styles; Enter types \
+                 a package name or folder.",
             )];
             if let Some(desc) = state
                 .styles
@@ -715,15 +713,15 @@ fn guidance_for_field(state: &OsdState) -> Vec<Line<'_>> {
         }
         Field::PluginPath => vec![
             text(
-                "Quickshell and Native. A style package folder you are working on; \
-                 it wins over Style so edits show without reinstalling.",
+                "Quickshell only. A style package folder you are working on; it wins \
+                 over Style so edits show without reinstalling.",
             ),
             dim("Leave empty to use Style."),
         ],
         Field::Palette => vec![
             text(
-                "Quickshell and Native. Where colors come from: the style, the \
-                 Omarchy theme, voxtype's own dark palette, or the recipe.",
+                "Quickshell only. Where colors come from: the style, the Omarchy \
+                 theme, voxtype's own dark palette, or the recipe.",
             ),
             dim("Automatic lets the style choose, else Omarchy."),
         ],
@@ -755,7 +753,7 @@ fn guidance_for_field(state: &OsdState) -> Vec<Line<'_>> {
             dim("85% is the default."),
         ],
         Field::Opacity => vec![text(
-            "GTK 4 only. The background's opacity. The waveform is always solid.",
+            "The background's opacity. The waveform is always solid.",
         )],
         Field::WaveformWindowSecs => {
             vec![text("How many seconds of recent audio the waveform shows.")]

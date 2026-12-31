@@ -1,9 +1,7 @@
 //! Hotkey detection configuration.
 
-use std::collections::{HashMap, HashSet};
-use std::fmt;
+use std::collections::HashMap;
 
-use serde::de::{self, Deserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use super::default_true;
@@ -20,27 +18,20 @@ pub enum ActivationMode {
 }
 
 /// Hotkey detection configuration
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct HotkeyConfig {
-    /// Primary key name (evdev KEY_* constant name, without the KEY_ prefix)
+    /// Key name (evdev KEY_* constant name, without the KEY_ prefix)
     /// Examples: "SCROLLLOCK", "RIGHTALT", "PAUSE", "F24"
-    ///
-    /// In TOML, `key` also accepts a non-empty array of key names (e.g.
-    /// `key = ["INSERT", "RIGHTALT"]`): the first entry becomes `key` and
-    /// the remaining entries are prepended to `additional_keys`.
+    #[serde(default = "default_hotkey_key")]
     pub key: String,
-
-    /// Additional key names that trigger the same push-to-talk / toggle action
-    /// as `key` (e.g. one key per keyboard when switching between a split
-    /// keyboard and a laptop keyboard).
-    /// Examples: ["RIGHTALT"], ["RIGHTALT", "F13"]
-    pub additional_keys: Vec<String>,
 
     /// Optional modifier keys that must also be held
     /// Examples: ["LEFTCTRL"], ["LEFTALT", "LEFTSHIFT"]
+    #[serde(default)]
     pub modifiers: Vec<String>,
 
     /// Activation mode: push_to_talk (hold to record) or toggle (press to start/stop)
+    #[serde(default)]
     pub mode: ActivationMode,
 
     /// Minimum hold time in milliseconds for a push-to-talk press to count as
@@ -49,16 +40,19 @@ pub struct HotkeyConfig {
     /// transcribed: short accidental taps of the hotkey produce no text. Only
     /// applies in push_to_talk mode. 0 (default) keeps the previous behavior
     /// where every release transcribes.
+    #[serde(default)]
     pub min_hold_ms: u64,
 
     /// Enable built-in hotkey detection (default: true)
     /// Set to false when using compositor keybindings (Hyprland, Sway) instead
     /// When disabled, use `voxtype record start/stop/toggle` to control recording
+    #[serde(default = "default_true")]
     pub enabled: bool,
 
     /// Optional cancel key (evdev KEY_* constant name, without KEY_ prefix)
     /// When pressed, cancels the current recording or transcription
     /// Examples: "ESC", "BACKSPACE", "F12"
+    #[serde(default)]
     pub cancel_key: Option<String>,
 
     /// Optional key that pastes the last dictation again (built-in hotkey
@@ -66,179 +60,54 @@ pub struct HotkeyConfig {
     /// CTRL, ALT, SHIFT and SUPER match either side; LEFTCTRL and friends
     /// match one. Needs history on, since that is where the text is kept.
     /// Examples: "CTRL+ALT+V", "F9"
+    #[serde(default)]
     pub paste_last_key: Option<String>,
 
     /// Optional modifier key for secondary model selection (evdev KEY_* name, without KEY_ prefix)
     /// When held while pressing the hotkey, uses secondary_model instead of the default model
     /// Examples: "LEFTSHIFT", "RIGHTALT", "LEFTCTRL"
+    #[serde(default)]
     pub model_modifier: Option<String>,
 
     /// Optional modifier keys that activate named profiles (evdev KEY_* names, without KEY_ prefix)
     /// When held while pressing the hotkey, activates the named profile for post-processing
     /// Example: { "LEFTSHIFT" = "translate" } activates [profiles.translate] when Shift is held
+    #[serde(default)]
     pub profile_modifiers: HashMap<String, String>,
 
     /// Modifier keys that pick the Whisper language for one recording,
     /// skipping language detection. Held when the hotkey goes down, or
     /// pressed any time before the recording stops.
     /// Example: { "RIGHTSHIFT" = "pt" }
+    #[serde(default)]
     pub language_modifiers: HashMap<String, String>,
 
     /// Double-tap the hotkey to keep recording without holding it
     /// (push_to_talk only). The recording then runs until the next press.
     /// A single short tap is discarded instead of transcribed.
+    #[serde(default)]
     pub double_tap_latch: bool,
 
     /// Longest press, in milliseconds, that counts as a tap for the
     /// double-tap latch
+    #[serde(default = "default_double_tap_max_tap_ms")]
     pub double_tap_max_tap_ms: u32,
 
     /// How long after a tap, in milliseconds, a second press latches the
     /// recording on
+    #[serde(default = "default_double_tap_window_ms")]
     pub double_tap_window_ms: u32,
     /// Cancel the recording when another key is pressed while the hotkey is
     /// held, so a shortcut that shares the hotkey (Right Ctrl+C with
     /// key = "RIGHTCTRL") doesn't start a dictation. Modifier keys don't count.
+    #[serde(default)]
     pub cancel_on_other_key: bool,
-}
-
-enum HotkeyKeyField {
-    Single(String),
-    Multiple(Vec<String>),
-}
-
-fn default_hotkey_key_field() -> HotkeyKeyField {
-    HotkeyKeyField::Single(default_hotkey_key())
-}
-
-impl<'de> Deserialize<'de> for HotkeyKeyField {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct HotkeyKeyVisitor;
-
-        impl<'de> Visitor<'de> for HotkeyKeyVisitor {
-            type Value = HotkeyKeyField;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("a key name string or a non-empty array of key names")
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(HotkeyKeyField::Single(value.to_string()))
-            }
-
-            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(HotkeyKeyField::Single(value))
-            }
-
-            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-            where
-                A: SeqAccess<'de>,
-            {
-                let mut keys = Vec::new();
-                while let Some(key) = seq.next_element::<String>()? {
-                    if key.trim().is_empty() {
-                        return Err(de::Error::custom(
-                            "hotkey.key array entries cannot be empty",
-                        ));
-                    }
-                    keys.push(key);
-                }
-                if keys.is_empty() {
-                    return Err(de::Error::custom(
-                        "hotkey.key array must contain at least one key",
-                    ));
-                }
-                Ok(HotkeyKeyField::Multiple(keys))
-            }
-        }
-
-        deserializer.deserialize_any(HotkeyKeyVisitor)
-    }
-}
-
-#[derive(Deserialize)]
-struct HotkeyConfigRaw {
-    #[serde(default = "default_hotkey_key_field")]
-    key: HotkeyKeyField,
-    #[serde(default)]
-    additional_keys: Vec<String>,
-    #[serde(default)]
-    modifiers: Vec<String>,
-    #[serde(default)]
-    mode: ActivationMode,
-    #[serde(default)]
-    min_hold_ms: u64,
-    #[serde(default = "default_true")]
-    enabled: bool,
-    #[serde(default)]
-    cancel_key: Option<String>,
-    #[serde(default)]
-    paste_last_key: Option<String>,
-    #[serde(default)]
-    model_modifier: Option<String>,
-    #[serde(default)]
-    profile_modifiers: HashMap<String, String>,
-    #[serde(default)]
-    language_modifiers: HashMap<String, String>,
-    #[serde(default)]
-    double_tap_latch: bool,
-    #[serde(default = "default_double_tap_max_tap_ms")]
-    double_tap_max_tap_ms: u32,
-    #[serde(default = "default_double_tap_window_ms")]
-    double_tap_window_ms: u32,
-    #[serde(default)]
-    cancel_on_other_key: bool,
-}
-
-impl<'de> Deserialize<'de> for HotkeyConfig {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = HotkeyConfigRaw::deserialize(deserializer)?;
-        let (key, additional_keys) = match raw.key {
-            HotkeyKeyField::Single(key) => (key, raw.additional_keys),
-            HotkeyKeyField::Multiple(mut keys) => {
-                let primary = keys.remove(0);
-                keys.extend(raw.additional_keys);
-                (primary, keys)
-            }
-        };
-
-        Ok(Self {
-            key,
-            additional_keys,
-            modifiers: raw.modifiers,
-            mode: raw.mode,
-            min_hold_ms: raw.min_hold_ms,
-            enabled: raw.enabled,
-            cancel_key: raw.cancel_key,
-            paste_last_key: raw.paste_last_key,
-            model_modifier: raw.model_modifier,
-            profile_modifiers: raw.profile_modifiers,
-            language_modifiers: raw.language_modifiers,
-            double_tap_latch: raw.double_tap_latch,
-            double_tap_max_tap_ms: raw.double_tap_max_tap_ms,
-            double_tap_window_ms: raw.double_tap_window_ms,
-            cancel_on_other_key: raw.cancel_on_other_key,
-        })
-    }
 }
 
 impl Default for HotkeyConfig {
     fn default() -> Self {
         Self {
             key: default_hotkey_key(),
-            additional_keys: Vec::new(),
             modifiers: Vec::new(),
             mode: ActivationMode::default(),
             min_hold_ms: 0,
@@ -324,46 +193,10 @@ pub fn macos_hotkey_issue(key: &str) -> Option<String> {
 }
 
 impl HotkeyConfig {
-    /// Parse a comma-separated list of key names (as used by
-    /// `VOXTYPE_HOTKEY_ADDITIONAL_KEYS` and `voxtype config set hotkey.additional_keys`).
-    pub fn parse_key_list(raw: &str) -> Vec<String> {
-        raw.split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect()
-    }
-
-    /// All configured hotkey names, deduplicated (case-insensitive) with the
-    /// primary `key` always first. Blank entries in `additional_keys` are
-    /// ignored.
-    pub fn all_keys(&self) -> Vec<String> {
-        let primary = self.key.trim().to_string();
-        let mut seen = HashSet::new();
-        let mut keys = Vec::with_capacity(1 + self.additional_keys.len());
-        seen.insert(primary.to_ascii_uppercase());
-        keys.push(primary);
-
-        for extra in &self.additional_keys {
-            let trimmed = extra.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if seen.insert(trimmed.to_ascii_uppercase()) {
-                keys.push(trimmed.to_string());
-            }
-        }
-
-        keys
-    }
-
     /// Apply `VOXTYPE_*` environment overrides to this section.
     pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
         if let Some(key) = env.var("VOXTYPE_HOTKEY") {
             self.key = key;
-        }
-        if let Some(keys) = env.var("VOXTYPE_HOTKEY_ADDITIONAL_KEYS") {
-            self.additional_keys = Self::parse_key_list(&keys);
         }
         if let Some(val) = env.var("VOXTYPE_HOTKEY_ENABLED") {
             self.enabled = crate::config::load::parse_bool_env(&val);
@@ -642,123 +475,5 @@ mod tests {
                 "{good} should be accepted on macOS"
             );
         }
-    }
-
-    #[test]
-    fn test_parse_additional_keys() {
-        let toml_str = r#"
-            [hotkey]
-            key = "INSERT"
-            additional_keys = ["RIGHTALT", "F13"]
-        "#;
-
-        let config: Config = crate::config::parse::parse_config_with_defaults(toml_str).unwrap();
-        assert_eq!(config.hotkey.key, "INSERT");
-        assert_eq!(config.hotkey.additional_keys, vec!["RIGHTALT", "F13"]);
-        assert_eq!(config.hotkey.all_keys(), vec!["INSERT", "RIGHTALT", "F13"]);
-    }
-
-    #[test]
-    fn test_parse_key_array_shorthand() {
-        let toml_str = r#"
-            [hotkey]
-            key = ["INSERT", "RIGHTALT", "F13"]
-        "#;
-
-        let config: Config = crate::config::parse::parse_config_with_defaults(toml_str).unwrap();
-        assert_eq!(config.hotkey.key, "INSERT");
-        assert_eq!(config.hotkey.additional_keys, vec!["RIGHTALT", "F13"]);
-        assert_eq!(config.hotkey.all_keys(), vec!["INSERT", "RIGHTALT", "F13"]);
-
-        // Serializes cleanly back to TOML and round-trips identically
-        let serialized = toml::to_string(&config.hotkey).unwrap();
-        let round_tripped: HotkeyConfig = toml::from_str(&serialized).unwrap();
-        assert_eq!(round_tripped.key, "INSERT");
-        assert_eq!(round_tripped.additional_keys, vec!["RIGHTALT", "F13"]);
-    }
-
-    #[test]
-    fn test_parse_key_single_element_array_and_combined_with_additional_keys() {
-        let single: Config =
-            crate::config::parse::parse_config_with_defaults("[hotkey]\nkey = [\"INSERT\"]\n")
-                .unwrap();
-        assert_eq!(single.hotkey.key, "INSERT");
-        assert!(single.hotkey.additional_keys.is_empty());
-
-        let combined: Config = crate::config::parse::parse_config_with_defaults(
-            "[hotkey]\nkey = [\"INSERT\", \"RIGHTALT\"]\nadditional_keys = [\"F13\"]\n",
-        )
-        .unwrap();
-        assert_eq!(combined.hotkey.key, "INSERT");
-        assert_eq!(combined.hotkey.additional_keys, vec!["RIGHTALT", "F13"]);
-    }
-
-    #[test]
-    fn test_parse_key_empty_array_and_blank_entries_rejected() {
-        let empty = toml::from_str::<HotkeyConfig>("key = []");
-        assert!(empty.is_err(), "empty key array must be rejected");
-        assert!(empty.unwrap_err().to_string().contains("at least one key"));
-
-        let blank_first = toml::from_str::<HotkeyConfig>("key = [\"  \"]");
-        assert!(blank_first.is_err(), "blank key entry must be rejected");
-
-        let blank_second = toml::from_str::<HotkeyConfig>("key = [\"INSERT\", \"\"]");
-        assert!(blank_second.is_err(), "blank key entry must be rejected");
-
-        // Section-salvaging rejects only [hotkey] and keeps other sections
-        let (salvaged, rejected) = crate::config::parse_config_salvaging(
-            "[hotkey]\nkey = []\n[audio]\nmax_duration_secs = 45\n",
-        )
-        .unwrap();
-        assert_eq!(rejected, vec!["hotkey".to_string()]);
-        assert_eq!(salvaged.hotkey.key, default_hotkey_key());
-        assert_eq!(salvaged.audio.max_duration_secs, 45);
-    }
-
-    #[test]
-    fn test_all_keys_deduplicates_preserving_primary_first() {
-        let cfg = HotkeyConfig {
-            key: " INSERT ".to_string(),
-            additional_keys: vec![
-                "rightalt".to_string(),
-                "insert".to_string(),
-                "  RIGHTALT ".to_string(),
-                "".to_string(),
-                "   ".to_string(),
-                "F13".to_string(),
-            ],
-            ..Default::default()
-        };
-
-        assert_eq!(cfg.all_keys(), vec!["INSERT", "rightalt", "F13"]);
-    }
-
-    #[test]
-    fn test_env_overrides_primary_and_additional_keys_independently() {
-        let mut cfg = HotkeyConfig {
-            key: "INSERT".to_string(),
-            additional_keys: vec!["RIGHTALT".to_string()],
-            ..Default::default()
-        };
-
-        let only_primary =
-            |name: &str| (name == "VOXTYPE_HOTKEY").then(|| std::ffi::OsString::from("PAUSE"));
-        cfg.apply_env(&crate::config::load::Env::new(&only_primary));
-        assert_eq!(cfg.key, "PAUSE");
-        assert_eq!(cfg.additional_keys, vec!["RIGHTALT"]);
-
-        let additional = |name: &str| {
-            (name == "VOXTYPE_HOTKEY_ADDITIONAL_KEYS")
-                .then(|| std::ffi::OsString::from(" F13 , , F14 "))
-        };
-        cfg.apply_env(&crate::config::load::Env::new(&additional));
-        assert_eq!(cfg.key, "PAUSE");
-        assert_eq!(cfg.additional_keys, vec!["F13", "F14"]);
-
-        let clear = |name: &str| {
-            (name == "VOXTYPE_HOTKEY_ADDITIONAL_KEYS").then(|| std::ffi::OsString::from(""))
-        };
-        cfg.apply_env(&crate::config::load::Env::new(&clear));
-        assert!(cfg.additional_keys.is_empty());
     }
 }

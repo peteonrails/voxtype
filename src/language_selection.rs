@@ -95,29 +95,6 @@ impl LanguageMenu {
                 menu.explanation =
                     "Checkpoint determines language; no selectable language hint".into();
             }
-            TranscriptionEngine::TinyAsr => {
-                if let Some(pack) = crate::setup::model::find_tinyasr_model(basename) {
-                    if pack.languages.len() == 1 {
-                        menu.current = pack.languages[0].to_string();
-                        menu.explanation = "Single-language TinyASR pack".into();
-                    } else {
-                        menu.choices.push(("auto", "Auto"));
-                        for &code in pack.languages {
-                            let label = voxasr::whisper_model::LANGUAGES
-                                .iter()
-                                .find(|&&(c, _, _)| c == code)
-                                .map(|&(_, _, full)| full)
-                                .unwrap_or(code);
-                            menu.choices.push((code, label));
-                        }
-                        if let Some(ta) = config.tinyasr.as_ref() {
-                            menu.current = ta.language.as_vec().join(",");
-                        }
-                        menu.explanation =
-                            "TinyASR multi-language pack; Auto detects via tinylid.bin or pick an explicit language".into();
-                    }
-                }
-            }
             _ => {}
         }
         // The menu is about the engine. When text cleanup goes by a language
@@ -164,10 +141,6 @@ pub fn persist(active: &Config, path: &Path, language: &str) -> Result<Config, S
         }
         TranscriptionEngine::Cohere => {
             next.cohere.get_or_insert_with(Default::default).language = language.into()
-        }
-        TranscriptionEngine::TinyAsr => {
-            next.tinyasr.get_or_insert_with(Default::default).language =
-                LanguageConfig::from_comma_separated(language)
         }
         _ => return Err("This engine has no supported language selector".into()),
     }
@@ -373,21 +346,5 @@ disfluency_removal = false
             );
             assert_eq!(config.cohere.as_ref().unwrap().language, "auto", "{model}");
         }
-    }
-
-    #[test]
-    fn tinyasr_language_menu_lists_pack_languages_and_skips_single_lang_packs() {
-        let mut config = Config::default();
-        config.set_model_for(TranscriptionEngine::TinyAsr, "en-ru-uk.tzf");
-        let menu = LanguageMenu::for_config(&config);
-        assert_eq!(menu.choices[0], ("auto", "Auto"));
-        assert!(menu.choices.iter().any(|c| c.0 == "en"));
-        assert!(menu.choices.iter().any(|c| c.0 == "ru"));
-        assert!(menu.choices.iter().any(|c| c.0 == "uk"));
-
-        config.set_model_for(TranscriptionEngine::TinyAsr, "el.tzf");
-        let single = LanguageMenu::for_config(&config);
-        assert!(single.choices.is_empty());
-        assert_eq!(single.current, "el");
     }
 }

@@ -3,10 +3,8 @@
 //! Sends audio to a remote whisper.cpp server or OpenAI-compatible endpoint
 //! for transcription, enabling use of GPU servers for faster inference.
 //!
-//! Note: OpenAI's `gpt-transcribe` family supports repeated `languages[]` and
-//! `keywords[]` hint fields. Other OpenAI-compatible remote APIs accept only a
-//! single `language` field, so when a language array is configured, the
-//! first/primary language is used.
+//! Note: Remote APIs don't support language arrays. When a language array is
+//! configured, the first/primary language is used.
 //!
 //! Meeting chunks go through [`Transcriber::transcribe_timed`], which asks
 //! for `response_format=verbose_json` to get the server's segment
@@ -37,8 +35,6 @@ pub struct RemoteTranscriber {
     provider: Option<&'static RemoteProvider>,
     /// Model name to send to server
     model: String,
-    /// Keyword hints for OpenAI `gpt-transcribe` models (`keywords[]`)
-    remote_keywords: Vec<String>,
     /// Language configuration
     language: LanguageConfig,
     /// Whether to translate to English
@@ -67,12 +63,10 @@ pub struct RemoteTranscriber {
     last_detected_language: Mutex<Option<String>>,
 }
 
-/// OpenAI's gpt-transcribe family takes `languages[]` (instead of
-/// `language`) and `keywords[]` hints. Matched on the model name so both
-/// the `openai` preset and custom endpoints serving `gpt-transcribe` get
-/// the right fields, without changing requests for `whisper-1`,
-/// `gpt-4o-transcribe`, or third-party OpenAI-compatible servers.
-fn is_gpt_transcribe_model(model: &str) -> bool {
+/// OpenAI's gpt-transcribe family takes `languages[]` instead of
+/// `language`. Matched on the model, so a custom endpoint serving it gets
+/// the right field too.
+fn uses_language_list(model: &str) -> bool {
     let model = model.trim();
     model.starts_with("gpt-transcribe") || model.starts_with("gpt-live-transcribe")
 }
@@ -515,7 +509,6 @@ impl std::fmt::Debug for RemoteTranscriber {
             endpoint,
             provider,
             model,
-            remote_keywords,
             language,
             translate,
             api_key: _,
@@ -533,7 +526,6 @@ impl std::fmt::Debug for RemoteTranscriber {
             .field("endpoint", endpoint)
             .field("provider", provider)
             .field("model", model)
-            .field("remote_keywords", remote_keywords)
             .field("language", language)
             .field("translate", translate)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
@@ -583,6 +575,16 @@ impl RemoteTranscriber {
                 )
             })?;
 
+        if let Some(p) = preset {
+            if config.translate && p.translation_model.is_none() {
+                return Err(TranscribeError::ConfigError(format!(
+                    "{} has no translation endpoint. Set translate = false, or pick a \
+                     provider that translates.",
+                    p.name
+                )));
+            }
+        }
+
         // Validate endpoint URL format
         if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
             return Err(TranscribeError::ConfigError(format!(
@@ -604,64 +606,23 @@ impl RemoteTranscriber {
 
         let api_key = resolve_api_key(config, preset, Some(&endpoint), &env)?;
 
-        let base_model = match (set(&config.remote_model), preset) {
-            (Some(model), _) => model,
-            (None, Some(p)) => p.model,
-            (None, None) => "whisper-1",
-        };
-        let effective_translate = config
-            .override_for_model(base_model)
-            .and_then(|ov| ov.translate)
-            .unwrap_or(config.translate);
-
-        if let Some(p) = preset {
-            if effective_translate && p.translation_model.is_none() {
-                return Err(TranscribeError::ConfigError(format!(
-                    "{} has no translation endpoint. Set translate = false, or pick a \
-                     provider that translates.",
-                    p.name
-                )));
-            }
-        }
-
         let model = match (set(&config.remote_model), preset) {
             (Some(model), _) => model.to_string(),
-            (None, Some(p)) if effective_translate => {
+            (None, Some(p)) if config.translate => {
                 p.translation_model.unwrap_or(p.model).to_string()
             }
             (None, Some(p)) => p.model.to_string(),
             (None, None) => "whisper-1".to_string(),
         };
 
-        let effective = if config.override_for_model(&model).is_some() {
-            config.effective_for_model(&model)
-        } else {
-            config.effective_for_model(base_model)
-        };
-
         let timeout = Duration::from_secs(config.remote_timeout_secs.unwrap_or(30));
 
-        let remote_keywords: Vec<String> = config
-            .remote_keywords
-            .iter()
-            .map(|kw| kw.trim())
-            .filter(|kw| !kw.is_empty())
-            .map(str::to_string)
-            .collect();
-
-        // Warn if language array is configured on models that only accept a single language
-        if effective.language.is_multiple() && !is_gpt_transcribe_model(&model) {
+        // Warn if language array is configured (remote APIs don't support arrays)
+        if config.language.is_multiple() {
             tracing::warn!(
                 "Remote backend doesn't support language arrays. Using primary language '{}' from {:?}",
-                effective.language.primary(),
-                effective.language.as_vec()
-            );
-        }
-
-        if !remote_keywords.is_empty() && !is_gpt_transcribe_model(&model) {
-            tracing::warn!(
-                "remote_keywords is only sent for OpenAI gpt-transcribe models; ignoring for model '{}'",
-                model
+                config.language.primary(),
+                config.language.as_vec()
             );
         }
 
@@ -677,7 +638,7 @@ impl RemoteTranscriber {
             }
         );
 
-        let initial_prompt = effective
+        let initial_prompt = config
             .initial_prompt
             .as_ref()
             .filter(|s| !s.is_empty())
@@ -685,17 +646,15 @@ impl RemoteTranscriber {
 
         // Known up front for providers without segment timestamps, so the
         // first meeting chunk doesn't spend a request finding out.
-        let verbose_known = (preset.is_some_and(|p| !p.segments)
-            || is_gpt_transcribe_model(&model))
-        .then_some(false);
+        let verbose_known =
+            (preset.is_some_and(|p| !p.segments) || uses_language_list(&model)).then_some(false);
 
         Ok(Self {
             endpoint,
             provider: preset,
             model,
-            remote_keywords,
-            language: effective.language,
-            translate: effective.translate,
+            language: config.language.clone(),
+            translate: config.translate,
             api_key,
             initial_prompt,
             active_vocabulary: Mutex::new(Vec::new()),
@@ -779,7 +738,7 @@ impl RemoteTranscriber {
         if self.translate && self.provider.is_some() {
             return Vec::new();
         }
-        if is_gpt_transcribe_model(&self.model) {
+        if uses_language_list(&self.model) {
             if self.language.is_auto() {
                 return Vec::new();
             }
@@ -787,8 +746,6 @@ impl RemoteTranscriber {
                 .language
                 .as_vec()
                 .into_iter()
-                .map(|lang| lang.trim().to_string())
-                .filter(|lang| !lang.is_empty() && !lang.eq_ignore_ascii_case("auto"))
                 .map(|lang| ("languages[]", lang))
                 .collect();
         }
@@ -805,24 +762,6 @@ impl RemoteTranscriber {
         } else {
             Vec::new()
         }
-    }
-
-    /// The `keywords[]` hint fields to send.
-    ///
-    /// Only OpenAI's `gpt-transcribe` family accepts repeated `keywords[]`
-    /// multipart fields; other models and OpenAI-compatible servers never
-    /// receive them.
-    fn keyword_fields(&self) -> Vec<(&'static str, &str)> {
-        if self.translate || !is_gpt_transcribe_model(&self.model) {
-            return Vec::new();
-        }
-        self.remote_keywords
-            .iter()
-            .map(String::as_str)
-            .map(str::trim)
-            .filter(|kw| !kw.is_empty())
-            .map(|kw| ("keywords[]", kw))
-            .collect()
     }
 
     /// Encode f32 samples to an Ogg Opus file for servers that decode it.
@@ -915,10 +854,6 @@ impl RemoteTranscriber {
         field("model", self.model.as_bytes());
 
         for (name, value) in self.language_fields() {
-            field(name, value.as_bytes());
-        }
-
-        for (name, value) in self.keyword_fields() {
             field(name, value.as_bytes());
         }
 
@@ -1267,12 +1202,11 @@ fn opus_encode_error(error: opus_pure::Error) -> TranscribeError {
 /// The text of a whole chunk as one segment spanning it, the way engines
 /// without timestamps report.
 fn one_segment(text: String, duration_secs: f32) -> Vec<TimedSegment> {
-    let text = text.trim();
     if text.is_empty() {
         Vec::new()
     } else {
         vec![TimedSegment {
-            text: text.to_string(),
+            text,
             start_secs: 0.0,
             end_secs: duration_secs,
         }]
@@ -1280,19 +1214,10 @@ fn one_segment(text: String, duration_secs: f32) -> Vec<TimedSegment> {
 }
 
 /// The `segments` of a `verbose_json` reply, or `None` when there are none
-/// to read (the server ignored the format or returned an empty `segments`
-/// array alongside non-empty `text`). Text is trimmed, times clamped to the
-/// audio, and segments without words dropped.
+/// to read (the server ignored the format). Text is trimmed, times clamped
+/// to the audio, and segments without words dropped.
 fn verbose_segments(json: &serde_json::Value, duration_secs: f32) -> Option<Vec<TimedSegment>> {
     let raw = json.get("segments")?.as_array()?;
-    if raw.is_empty()
-        && json
-            .get("text")
-            .and_then(|v| v.as_str())
-            .is_some_and(|t| !t.trim().is_empty())
-    {
-        return None;
-    }
     let mut out = Vec::new();
     for seg in raw {
         let text = seg.get("text")?.as_str()?.trim();
@@ -1720,19 +1645,6 @@ mod tests {
             vec![("We ship. Agreed.", 0.0, 10.0)]
         );
         assert_eq!(server.join().unwrap(), vec!["verbose_json", "json"]);
-    }
-
-    #[test]
-    fn empty_segments_with_non_empty_text_degrades_to_single_clip_segment() {
-        let reply = r#"{"text":" Hello from remote. ","segments":[]}"#;
-        let (config, server) = scripted(vec![(200, reply)]);
-        let t = RemoteTranscriber::new(&config).unwrap();
-        let audio = vec![0.0f32; 16000 * 4];
-        assert_eq!(
-            spans(&t.transcribe_timed(&audio).unwrap()),
-            vec![("Hello from remote.", 0.0, 4.0)]
-        );
-        assert_eq!(server.join().unwrap(), vec!["verbose_json"]);
     }
 
     #[test]
@@ -2688,176 +2600,11 @@ mod tests {
         let config = WhisperConfig {
             remote_model: Some("whisper-1".into()),
             language: LanguageConfig::Single("en".into()),
-            remote_keywords: vec!["Voxtype".into(), "PipeWire".into()],
             ..preset_config("openai")
         };
         let body = body_for(&config);
         assert!(body.contains("name=\"language\"\r\n\r\nen\r\n"), "{body}");
         assert!(!body.contains("languages[]"), "{body}");
-        assert!(!body.contains("keywords[]"), "{body}");
-    }
-
-    #[test]
-    fn gpt_transcribe_sends_repeated_keywords_and_language_hints() {
-        for model in [
-            None,
-            Some("gpt-transcribe".to_string()),
-            Some("gpt-transcribe-mini".to_string()),
-            Some("gpt-live-transcribe".to_string()),
-        ] {
-            let config = WhisperConfig {
-                remote_model: model.clone(),
-                language: LanguageConfig::Multiple(vec!["en".into(), "pl".into()]),
-                remote_keywords: vec![
-                    " Voxtype ".into(),
-                    "".into(),
-                    "   ".into(),
-                    "PipeWire".into(),
-                    "Hyprland".into(),
-                ],
-                ..preset_config("openai")
-            };
-            let body = body_for(&config);
-            assert!(
-                body.contains("name=\"languages[]\"\r\n\r\nen\r\n"),
-                "{model:?}: {body}"
-            );
-            assert!(
-                body.contains("name=\"languages[]\"\r\n\r\npl\r\n"),
-                "{model:?}: {body}"
-            );
-            assert!(!body.contains("name=\"language\""), "{model:?}: {body}");
-            assert!(
-                body.contains("name=\"keywords[]\"\r\n\r\nVoxtype\r\n"),
-                "{model:?}: {body}"
-            );
-            assert!(
-                body.contains("name=\"keywords[]\"\r\n\r\nPipeWire\r\n"),
-                "{model:?}: {body}"
-            );
-            assert!(
-                body.contains("name=\"keywords[]\"\r\n\r\nHyprland\r\n"),
-                "{model:?}: {body}"
-            );
-            assert_eq!(
-                body.matches("name=\"keywords[]\"").count(),
-                3,
-                "blank keywords must be dropped ({model:?}): {body}"
-            );
-        }
-
-        // Single language on gpt-transcribe still uses languages[] and sends keywords[].
-        let single_lang = WhisperConfig {
-            remote_endpoint: Some("http://localhost:8080".into()),
-            remote_model: Some("gpt-transcribe".into()),
-            language: LanguageConfig::Single("de".into()),
-            remote_keywords: vec!["Voxtype".into()],
-            ..Default::default()
-        };
-        let body = body_for(&single_lang);
-        assert!(
-            body.contains("name=\"languages[]\"\r\n\r\nde\r\n"),
-            "{body}"
-        );
-        assert!(!body.contains("name=\"language\""), "{body}");
-        assert!(
-            body.contains("name=\"keywords[]\"\r\n\r\nVoxtype\r\n"),
-            "{body}"
-        );
-
-        // Empty keywords omits keywords[] completely.
-        let no_keywords = WhisperConfig {
-            language: LanguageConfig::Single("en".into()),
-            ..preset_config("openai")
-        };
-        let body = body_for(&no_keywords);
-        assert!(!body.contains("keywords[]"), "{body}");
-    }
-
-    #[test]
-    fn non_gpt_transcribe_models_and_third_party_endpoints_never_send_keywords_or_languages_list() {
-        let cases = [
-            // Legacy OpenAI models must stay on singular `language` without `keywords[]`.
-            WhisperConfig {
-                remote_model: Some("whisper-1".into()),
-                language: LanguageConfig::Multiple(vec!["en".into(), "fr".into()]),
-                remote_keywords: vec!["Voxtype".into()],
-                ..preset_config("openai")
-            },
-            WhisperConfig {
-                remote_model: Some("gpt-4o-transcribe".into()),
-                language: LanguageConfig::Multiple(vec!["en".into(), "fr".into()]),
-                remote_keywords: vec!["Voxtype".into()],
-                ..preset_config("openai")
-            },
-            // Third-party presets and custom whisper.cpp endpoints stay unchanged.
-            WhisperConfig {
-                language: LanguageConfig::Multiple(vec!["en".into(), "fr".into()]),
-                remote_keywords: vec!["Voxtype".into()],
-                ..preset_config("groq")
-            },
-            WhisperConfig {
-                language: LanguageConfig::Multiple(vec!["en".into(), "fr".into()]),
-                remote_keywords: vec!["Voxtype".into()],
-                ..preset_config("together")
-            },
-            WhisperConfig {
-                language: LanguageConfig::Multiple(vec!["en".into(), "fr".into()]),
-                remote_keywords: vec!["Voxtype".into()],
-                ..preset_config("mistral")
-            },
-            WhisperConfig {
-                remote_endpoint: Some("http://localhost:8080".into()),
-                remote_model: Some("whisper-1".into()),
-                language: LanguageConfig::Multiple(vec!["en".into(), "fr".into()]),
-                remote_keywords: vec!["Voxtype".into()],
-                ..Default::default()
-            },
-        ];
-
-        for config in cases {
-            let body = body_for(&config);
-            assert!(
-                body.contains("name=\"language\"\r\n\r\nen\r\n"),
-                "expected singular primary language for {:?}: {body}",
-                config.remote_model
-            );
-            assert!(
-                !body.contains("languages[]"),
-                "unexpected languages[] for {:?}: {body}",
-                config.remote_model
-            );
-            assert!(
-                !body.contains("keywords[]"),
-                "unexpected keywords[] for {:?}: {body}",
-                config.remote_model
-            );
-        }
-    }
-
-    #[test]
-    fn gpt_transcribe_wire_request_carries_keywords_and_languages_arrays() {
-        let (address, server) = serve_once("200 OK", r#"{"text":"Voxtype on PipeWire"}"#);
-        let config = WhisperConfig {
-            remote_endpoint: Some(format!("http://{address}")),
-            remote_model: Some("gpt-transcribe".into()),
-            remote_timeout_secs: Some(FIXTURE_TIMEOUT.as_secs()),
-            language: LanguageConfig::Multiple(vec!["en".into(), "de".into()]),
-            remote_keywords: vec!["Voxtype".into(), "PipeWire".into()],
-            ..Default::default()
-        };
-        let transcriber = RemoteTranscriber::with_env(&config, no_env).unwrap();
-        assert_eq!(
-            transcriber.transcribe(&[0.0; 160]).unwrap(),
-            "Voxtype on PipeWire"
-        );
-        let request = server.join().unwrap();
-        assert!(request.contains("name=\"model\"\r\n\r\ngpt-transcribe\r\n"));
-        assert!(request.contains("name=\"languages[]\"\r\n\r\nen\r\n"));
-        assert!(request.contains("name=\"languages[]\"\r\n\r\nde\r\n"));
-        assert!(!request.contains("name=\"language\""));
-        assert!(request.contains("name=\"keywords[]\"\r\n\r\nVoxtype\r\n"));
-        assert!(request.contains("name=\"keywords[]\"\r\n\r\nPipeWire\r\n"));
     }
 
     #[test]

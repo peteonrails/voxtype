@@ -52,8 +52,6 @@ pub enum TranscriptionEngine {
     Cohere,
     /// Shared offline transcribe.cpp runtime for curated GGUF families.
     Gguf,
-    /// Use Telegram TinyASR (INT4 Zipformer, 75+ languages, pure Rust via voxasr).
-    TinyAsr,
     /// Use OpenVINO Whisper (Intel NPU/CPU/GPU via OpenVINO Runtime).
     /// Requires: cargo build --features openvino-whisper
     OpenVino,

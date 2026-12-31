@@ -265,7 +265,6 @@ SCENARIOS = ("live", "live-labels", "autoopen", "autoopen-off", "autoopen-oldcli
              "external-update", "ended-edit", "notes", "annotate", "ask", "ask-chips", "ask-notify", "consent",
              "consent-choose", "local-only", "summary", "regenerate", "scroll-tabs", "view-request",
              "list", "past-view", "past-summary", "past-summarize", "past-reassign", "start-while-browsing",
-             "list-delete", "list-rename", "open-delete", "open-delete-fail",
              "ask-error", "summary-error", "summary-local-error", "summary-error-cli", "summary-stale", "list-old", "cli-missing", "daemon-old", "agent-missing",
              "old-voxtype", "copy", "line-edit", "line-delete", "line-delete-flag", "export", "export-past",
              "minimize", "pill-states", "pill-idle", "minimize-autoopen", "resize", "move", "placement-screens", "opacity", "view-state", "play", "play-no-audio",
@@ -548,7 +547,6 @@ INITIAL = {
     "title": lambda: [running_meeting()],
     "title-external": lambda: [running_meeting()],
     "title-fail": lambda: [running_meeting()],
-    "open-delete": lambda: [running_meeting()],
     "summary-error": lambda: [running_meeting()],
     "levels": lambda: [running_meeting()],
     "share": lambda: [running_meeting()],
@@ -609,7 +607,6 @@ STATE = {
     "play-no-audio": {"audio_retained": False},
     "title-fail": {"title_fail": "Meeting titles are limited to 200 characters."},
     "title-labelled": {"title_labels": {"You": "Pete", "Remote": "Sam"}},
-    "open-delete-fail": {"fail": {"delete": "Error: Permission denied"}},
     "play-errors": {"play_error": "This meeting was recorded without keeping audio. "
                                   "Turn on meeting.retain_audio for future meetings."},
     "scroll-tabs": {"summary_json": LONG_SUMMARY},
@@ -732,11 +729,11 @@ def past_meetings(data, scenario):
         seg(1, 9, "Busy, but good.", "loopback", "Remote"),
         seg(2, 30, "Any blockers?", "microphone", "You"),
     ])
-    if scenario.startswith("recovery") or scenario == "list-delete":
+    if scenario.startswith("recovery"):
         # Left active by a crash: no end, no duration.
         for mid, title, started in ((STALE[0], "Planning", "2026-11-11T09:00:00Z"),
                                     (STALE[1], "Vendor call", "2026-11-11T08:00:00Z")):
-            if scenario in ("recovery-old", "list-delete") and mid == STALE[1]:
+            if scenario == "recovery-old" and mid == STALE[1]:
                 continue
             add(mid, title, started, 20, [seg(0, 1, "Let's plan the week.", "microphone", "You")])
             # The startup pass marks them interrupted; an older daemon left
@@ -754,8 +751,7 @@ def past_meetings(data, scenario):
 
 
 PAST_SCENARIOS = {"list", "past-view", "past-summary", "past-summarize", "past-reassign", "start-while-browsing",
-                  "list-old", "list-delete", "list-rename", "open-delete", "open-delete-fail",
-                  "export-past", "search", "search-old", "recovery", "recovery-socket", "recovery-old",
+                  "list-old", "export-past", "search", "search-old", "recovery", "recovery-socket", "recovery-old",
                   "title-past", "title-labelled"}
 
 
@@ -1306,18 +1302,6 @@ def check_calls(scenario, calls, runtime_notes=""):
             problems.append("list calls: " + json.dumps(lists))
         if scenario == "list" and ["meeting", "list", "--json", "--limit", "100"] not in lists:
             problems.append("no second page asked for: " + json.dumps(lists))
-    elif scenario == "list-delete":
-        expect(meeting, [["meeting", "delete", PAST["one2one"], "--force"],
-                         ["meeting", "delete", PAST["design"], "--force"]], "meeting commands")
-    elif scenario == "list-rename":
-        expect(meeting, [["meeting", "title", PAST["one2one"], '1:1 $(echo nope) "Sam" & `Dana`', "--json"]],
-               "meeting commands")
-    elif scenario == "open-delete":
-        expect(meeting, [["meeting", "stop"],
-                         ["meeting", "delete", MEETING_ID, "--force"],
-                         ["meeting", "delete", PAST["design"], "--force"]], "meeting commands")
-    elif scenario == "open-delete-fail":
-        expect(meeting, [["meeting", "delete", PAST["design"], "--force"]], "meeting commands")
     elif scenario == "past-summarize":
         expect(meeting, [summarize_call(PAST["one2one"])], "meeting commands")
     elif scenario == "past-reassign":

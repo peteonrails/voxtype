@@ -1,5 +1,4 @@
-#!/bin/sh
-# Voxtype post-installation script
+#!/bin/bash
 
 # Remove obsolete 1.x multi-binary/worker/ONNX artifacts left from earlier
 # packages while preserving all 2.0 companion binaries (voxtype-osd*,
@@ -25,39 +24,43 @@ for dir in /usr/lib/voxtype /usr/lib64/voxtype; do
 done
 rm -f /run/voxtype-backend-upgrade
 
-# The pacman package leaves /usr/bin/voxtype to this script: 1.x created an
-# untracked file there, and pacman refuses to install over one.
-if [ -x /usr/lib/voxtype/voxtype ]; then
-    ln -sf /usr/lib/voxtype/voxtype /usr/bin/voxtype
-fi
-
-# Restore SELinux context if available (for Fedora/RHEL)
-if command -v restorecon >/dev/null 2>&1; then
-    restorecon /usr/bin/voxtype 2>/dev/null || true
-fi
-
 echo ""
 echo "=== Voxtype Post-Installation ==="
 echo ""
 echo "To complete setup:"
 echo ""
-echo "  1. Bind push-to-talk in your compositor (no special permissions):"
-echo "       voxtype setup compositor hyprland   (or sway, river)"
-echo "     or bind 'voxtype record toggle' in your desktop's keyboard shortcuts,"
-echo "     then set enabled = false under [hotkey] in ~/.config/voxtype/config.toml"
-echo ""
-echo "     If you can't bind keys in your desktop, the built-in hotkey can"
-echo "     read the keyboard instead if you join the 'input' group, but that"
-echo "     lets every program read every keystroke:"
-echo "       sudo usermod -aG input \$USER   (then log out and back in)"
-echo ""
-echo "  2. Start voxtype:"
+echo "  1. Start voxtype:"
 echo "     systemctl --user enable --now voxtype"
 echo ""
 echo "     With no model yet, voxtype offers to download one for this machine or to use the cloud."
 echo "     To download the recommended model now: voxtype setup first-run --download"
 echo ""
-echo "Using a coding agent (Claude Code, Codex, Gemini CLI, ...)? Run"
-echo "  voxtype setup skill"
-echo "to teach it to configure voxtype for this machine."
+echo "=== Hotkey Configuration ==="
+echo ""
+echo "RECOMMENDED: Use compositor keybindings (no special permissions)"
+echo ""
+echo "  Add to your compositor config:"
+echo ""
+echo "  Hyprland:  bind = SUPER, V, exec, voxtype record start"
+echo "             bindr = SUPER, V, exec, voxtype record stop"
+echo ""
+echo "  Sway:      bindsym \$mod+v exec voxtype record start"
+echo "             bindsym --release \$mod+v exec voxtype record stop"
+echo ""
+echo "  Then disable built-in hotkey in ~/.config/voxtype/config.toml:"
+echo "    [hotkey]"
+echo "    enabled = false"
+echo ""
+echo "ALTERNATIVE: Built-in hotkey (GNOME, KDE, X11)"
+echo ""
+echo "  If your desktop doesn't support key release events, you can use"
+echo "  voxtype's built-in hotkey. This requires the 'input' group:"
+echo ""
+echo "     sudo usermod -aG input \$USER"
+echo "     # Log out and back in for changes to take effect"
+echo ""
+echo "  WARNING: The input group grants access to ALL keyboard input."
+echo "  Only use this if compositor keybindings aren't available."
+echo ""
+echo "See: https://github.com/peteonrails/voxtype/blob/main/docs/USER_MANUAL.md"
 echo ""

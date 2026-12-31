@@ -806,55 +806,6 @@ pub fn macos_hotkey_check(hotkey_enabled: bool, key: &str) -> Option<Check> {
     }
 }
 
-/// Validate every configured built-in hotkey name (`key` + `additional_keys`).
-///
-/// Only runs when `[hotkey] enabled = true`; when disabled the daemon uses
-/// compositor keybindings and ignores these key names.
-pub fn hotkey_keys_check_with(
-    hotkey: &crate::config::HotkeyConfig,
-    is_valid: impl Fn(&str) -> bool,
-) -> Option<Check> {
-    const ID: &str = "input.hotkey_keys";
-    if !hotkey.enabled {
-        return None;
-    }
-    let keys = hotkey.all_keys();
-    let invalid: Vec<String> = keys.iter().filter(|k| !is_valid(k)).cloned().collect();
-    if invalid.is_empty() {
-        let message = if keys.len() == 1 {
-            format!("Hotkey: {}", keys[0])
-        } else {
-            format!("Hotkeys: {}", keys.join(", "))
-        };
-        Some(Check::ok(ID, message))
-    } else {
-        Some(Check::error(
-            ID,
-            format!("Unknown hotkey(s): {}", invalid.join(", ")),
-            "Fix [hotkey] key / additional_keys in config.toml (run `evtest` on Linux to find key names)",
-        ))
-    }
-}
-
-/// Platform-aware wrapper around [`hotkey_keys_check_with`].
-pub fn hotkey_keys_check(hotkey: &crate::config::HotkeyConfig) -> Option<Check> {
-    #[cfg(target_os = "linux")]
-    {
-        hotkey_keys_check_with(hotkey, |k| {
-            crate::hotkey::evdev_listener::parse_key_name(k).is_ok()
-        })
-    }
-    #[cfg(target_os = "macos")]
-    {
-        hotkey_keys_check_with(hotkey, |k| crate::hotkey_macos::parse_key_name(k).is_some())
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = hotkey;
-        None
-    }
-}
-
 /// evdev hotkey: the daemon needs to read at least one /dev/input/event*.
 ///
 /// With the built-in hotkey off, the same access only powers the
@@ -1134,7 +1085,7 @@ fn observe_omarchy(config: &Config) -> OmarchyObservation {
     {
         used_by.push("[meeting.summary] backend");
     }
-    let cleanup = config.output.active_post_process().and_then(|p| p.llm());
+    let cleanup = config.output.post_process.as_ref().and_then(|p| p.llm());
     if cleanup
         .as_ref()
         .is_some_and(|c| c.provider == Provider::Omarchy)
@@ -1633,44 +1584,6 @@ pub fn kwin_type_check(
     })
 }
 
-/// Check `wl-ime-type` readiness when configured or installed on Wayland.
-pub fn wl_ime_type_check(
-    config: &Config,
-    is_wayland: bool,
-    wl_ime_type_installed: bool,
-) -> Option<Check> {
-    const ID: &str = "output.wl_ime_type";
-    if config.output.mode == OutputMode::File {
-        return None;
-    }
-    let configured = config
-        .output
-        .driver_order
-        .as_ref()
-        .is_some_and(|list| list.contains(&crate::config::OutputDriver::WlImeType));
-    match (configured, is_wayland, wl_ime_type_installed) {
-        (true, false, _) => Some(Check::error(
-            ID,
-            "driver_order configures wl-ime-type, which requires a Wayland session",
-            "Use wl-ime-type on Wayland, or choose another driver: voxtype config set output.driver_order \"dotool, ydotool, xclip\"",
-        )),
-        (true, true, true) => Some(Check::ok(
-            ID,
-            "Wayland: wl-ime-type is configured and installed (input-method-v2)",
-        )),
-        (true, true, false) => Some(Check::error(
-            ID,
-            "driver_order configures wl-ime-type, but `wl-ime-type` was not found on PATH",
-            "Install wl-ime-type (https://gitlab.freedesktop.org/emersion/wl-ime-type; Arch AUR: wl-ime-type-git), or choose another driver: voxtype config set output.driver_order \"wtype, clipboard\"",
-        )),
-        (false, true, true) => Some(Check::ok(
-            ID,
-            "Wayland: `wl-ime-type` is installed (opt in via `voxtype config set output.driver_order \"wl-ime-type, clipboard\"`)",
-        )),
-        (false, _, _) => None,
-    }
-}
-
 /// Check configured engines, profiles, and `models_dir` for retired 1.x ONNX
 /// models, deprecated Whisper quantizations, and utility ONNX artifacts.
 pub fn model_upgrade_checks(config: &Config, models_dir: &Path) -> Vec<Check> {
@@ -2030,13 +1943,6 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
             ) {
                 checks.push(kwin_check);
             }
-            if let Some(wl_ime_check) = wl_ime_type_check(
-                config,
-                status.display_server == DisplayServer::Wayland,
-                status.wl_ime_type.installed,
-            ) {
-                checks.push(wl_ime_check);
-            }
         }
     }
 
@@ -2058,12 +1964,7 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
     }
 
     // At startup the evdev listener reports its own failure (and exits), so
-    // only the full report covers input access, hotkey names, and notifications.
-    if scope == Scope::Full {
-        if let Some(check) = hotkey_keys_check(&config.hotkey) {
-            checks.push(check);
-        }
-    }
+    // only the full report covers input access and notifications.
     if scope == Scope::Full && linux {
         let (total, readable) = input_device_access();
         checks.push(input_access_check(config.hotkey.enabled, total, readable));
@@ -3217,37 +3118,6 @@ mod tests {
     }
 
     #[test]
-    fn hotkey_keys_check_validates_primary_and_additional_keys() {
-        let mut hotkey = crate::config::HotkeyConfig {
-            key: "INSERT".to_string(),
-            additional_keys: Vec::new(),
-            enabled: true,
-            ..Default::default()
-        };
-
-        let single = hotkey_keys_check_with(&hotkey, |k| matches!(k, "INSERT" | "RIGHTALT"))
-            .expect("enabled hotkey runs check");
-        assert_eq!(single.id, "input.hotkey_keys");
-        assert_eq!(single.severity, Severity::Ok);
-        assert_eq!(single.message, "Hotkey: INSERT");
-
-        hotkey.additional_keys = vec!["RIGHTALT".to_string()];
-        let multi = hotkey_keys_check_with(&hotkey, |k| matches!(k, "INSERT" | "RIGHTALT"))
-            .expect("enabled multi-hotkey runs check");
-        assert_eq!(multi.severity, Severity::Ok);
-        assert_eq!(multi.message, "Hotkeys: INSERT, RIGHTALT");
-
-        hotkey.additional_keys = vec!["RIGHTALT".to_string(), "NOT_A_KEY".to_string()];
-        let invalid = hotkey_keys_check_with(&hotkey, |k| matches!(k, "INSERT" | "RIGHTALT"))
-            .expect("invalid additional key errors");
-        assert_eq!(invalid.severity, Severity::Error);
-        assert!(invalid.message.contains("NOT_A_KEY"));
-
-        hotkey.enabled = false;
-        assert!(hotkey_keys_check_with(&hotkey, |_| false).is_none());
-    }
-
-    #[test]
     fn display_env_check_errors_without_display_vars() {
         assert_eq!(display_env_check(true, false, true).severity, Severity::Ok);
         let check = display_env_check(false, false, true);
@@ -3659,34 +3529,6 @@ mod tests {
         cfg.output.driver_order = Some(vec![crate::config::OutputDriver::KwinType]);
         let err = kwin_type_check(&cfg, true, false).unwrap();
         assert_eq!(err.severity, Severity::Error);
-    }
-
-    #[test]
-    fn wl_ime_type_check_reports_installed_and_configured_states() {
-        let mut cfg = Config::default();
-        assert!(wl_ime_type_check(&cfg, true, false).is_none());
-        assert!(wl_ime_type_check(&cfg, false, true).is_none());
-
-        let installed = wl_ime_type_check(&cfg, true, true).unwrap();
-        assert_eq!(installed.severity, Severity::Ok);
-        assert!(installed.message.contains("opt in"));
-
-        cfg.output.driver_order = Some(vec![
-            crate::config::OutputDriver::WlImeType,
-            crate::config::OutputDriver::Clipboard,
-        ]);
-        assert_eq!(
-            wl_ime_type_check(&cfg, true, true).unwrap().severity,
-            Severity::Ok
-        );
-        assert_eq!(
-            wl_ime_type_check(&cfg, true, false).unwrap().severity,
-            Severity::Error
-        );
-        assert_eq!(
-            wl_ime_type_check(&cfg, false, true).unwrap().severity,
-            Severity::Error
-        );
     }
 
     #[test]

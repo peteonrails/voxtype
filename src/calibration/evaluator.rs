@@ -354,11 +354,6 @@ impl VoxtypeTranscriberEvaluator {
                 }
                 cfg.gguf = Some(g);
             }
-            TranscriptionEngine::TinyAsr => {
-                let mut t = cfg.tinyasr.unwrap_or_default();
-                t.model = candidate.model.clone();
-                cfg.tinyasr = Some(t);
-            }
             TranscriptionEngine::Moonshine => {
                 let mut m = cfg.moonshine.unwrap_or_default();
                 m.model = candidate.model.clone();

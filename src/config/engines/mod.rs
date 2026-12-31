@@ -15,7 +15,6 @@ mod parakeet;
 mod section;
 mod sensevoice;
 mod soniox;
-mod tinyasr;
 mod variants;
 mod voxtype_cloud;
 mod xai;
@@ -40,14 +39,11 @@ pub use moonshine::MoonshineConfig;
 pub use omnilingual::OmnilingualConfig;
 pub use openvino::{driver_packages as openvino_driver_packages, OpenVinoConfig};
 pub use paraformer::ParaformerConfig;
-pub use parakeet::{
-    ParakeetConfig, ParakeetModelType, ParakeetStreamingMode, PARAKEET_STREAMING_MODES,
-};
+pub use parakeet::{ParakeetConfig, ParakeetModelType};
 pub(crate) use section::EngineLanguage;
 pub use section::{EngineInfo, EngineLocation, EngineSection};
 pub use sensevoice::SenseVoiceConfig;
 pub use soniox::{SonioxConfig, SONIOX_KEY, SONIOX_REGIONS};
-pub use tinyasr::{TinyAsrConfig, DEFAULT_TINYASR_BEAM_SIZE, DEFAULT_TINYASR_MODEL};
 pub use variants::TranscriptionEngine;
 pub use voxtype_cloud::{
     CloudUploadFormat, VoxtypeCloudConfig, VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT_ENV,

@@ -352,10 +352,7 @@ impl Config {
         local.whisper.remote_fallback = false;
         local.whisper.streaming = false;
         if let Some(ref mut parakeet) = local.parakeet {
-            parakeet.streaming = super::ParakeetStreamingMode::Off;
-        }
-        if let Some(ref mut cohere) = local.cohere {
-            cohere.streaming = false;
+            parakeet.streaming = false;
         }
         if let Some(ref mut gguf) = local.gguf {
             gguf.streaming = false;
@@ -578,7 +575,7 @@ mod tests {
             "engine = \"parakeet\"\n[parakeet]\nmodel = \"parakeet-tdt-0.6b-v3\"\nstreaming = true\n",
         );
         assert_eq!(parakeet.engine, TranscriptionEngine::Parakeet);
-        assert!(parakeet.parakeet.as_ref().unwrap().streaming.is_enabled());
+        assert!(parakeet.parakeet.as_ref().unwrap().streaming);
 
         let remote = load(
             "[whisper]\nmode = \"remote\"\nremote_endpoint = \"http://gpu:8080\"\nmodel = \"small\"\n",
@@ -768,7 +765,7 @@ engine = "nope"
 
         let en = config.for_profile("en").unwrap().unwrap();
         assert_eq!(en.engine, TranscriptionEngine::Parakeet);
-        assert!(en.parakeet.as_ref().unwrap().streaming.is_enabled());
+        assert!(en.parakeet.as_ref().unwrap().streaming);
     }
 
     #[test]

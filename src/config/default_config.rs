@@ -26,10 +26,6 @@ state_file = "auto"
 # Use `evtest` to find key names for your keyboard
 key = "SCROLLLOCK"
 
-# Additional keys that trigger the same action (e.g., one per keyboard)
-# You can also set `key = ["INSERT", "RIGHTALT"]` directly
-# additional_keys = ["RIGHTALT"]
-
 # Optional modifier keys that must also be held
 # Example: modifiers = ["LEFTCTRL", "LEFTALT"]
 modifiers = []
@@ -74,17 +70,6 @@ max_duration_secs = 60
 # window loses the first word. Disable if your source emits exact digital
 # silence when quiet (e.g. some noise suppressors) and the cue feels late.
 # wait_for_device = true
-
-# Keep the microphone capture stream open for up to this many seconds after
-# a dictation stops (or cancels cleanly) so back-to-back dictations start with
-# zero PipeWire wake-up delay (0..=120, 0 = off). Note: the desktop microphone
-# privacy indicator remains active during this window.
-# warm_mic_secs = 0
-
-# Milliseconds of in-memory rolling pre-roll audio prepended when a take starts
-# on a warm microphone stream (0..=2000). Unused on cold starts or when
-# warm_mic_secs = 0. Excluded from the too-short guard and saved failed audio.
-# pre_roll_ms = 250
 
 # Keep recording after the hotkey is released until the microphone goes quiet,
 # for at most this many milliseconds, so a word still being spoken isn't cut
@@ -161,18 +146,6 @@ max_duration_secs = 60
 # Options: parakeet-ultra-Q4_K_M.gguf (486 MB, default), parakeet-ultra-Q8_0.gguf (740 MB),
 #          parakeet-ultra-F16.gguf (1.26 GB), parakeet-tdt-0.6b-v3-Q8_0.gguf
 model = "parakeet-ultra-Q4_K_M.gguf"
-# Live streaming: false (batch), true (auto), "native", or "window" (uses [streaming])
-# streaming = false
-
-# [tinyasr]
-# Telegram TinyASR (~35-48 MB INT4 Zipformer, 75+ languages, pure Rust CPU)
-# Only used when engine = "tinyasr". Download packs with: voxtype setup --download --model en-ru-uk.tzf
-# model = "en-ru-uk.tzf"
-# language = "auto"             # "auto" (uses tinylid.bin), "en", "sr-Latn", or ["en", "ru"]
-# initial_prompt = ""           # Optional context biasing terms
-# beam_size = 4                 # Beam width (>= 1; 1 = greedy)
-# streaming = false             # Native live streaming
-# on_demand_loading = false
 
 [whisper]
 # Transcription backend: "local" or "remote"
@@ -196,12 +169,6 @@ model = "base.en"
 # the language, especially for short sentences.
 # See: https://github.com/openai/whisper#available-models-and-languages
 language = "en"
-
-# Per-language score multipliers for constrained language detection
-# (when `language` is an array such as ["en", "pl"]).
-# Values below 1.0 make a language harder to pick; values above 1.0 make it
-# easier; missing languages default to 1.0. Applied after close-relative pooling.
-# language_weights = { en = 1.0, pl = 0.5 }
 
 # Translate non-English speech to English
 translate = false
@@ -245,19 +212,16 @@ translate = false
 # Seconds before unloading idle secondary models (0 = never auto-unload)
 # Default: 300 (5 minutes). Only applies when gpu_isolation = false.
 # cold_model_timeout_secs = 300
-#
-# Per-model overrides for language, initial_prompt, and translate.
-# Keys match the configured model string, filename/basename, or canonical ggml filename.
-# Unset fields inherit from [whisper]; CLI --language / record start --language still win.
-# [whisper.overrides."ggml-breeze-asr-25-q8_0.bin"]
-# language = "zh"
-# initial_prompt = "以下是繁體中文的句子。"
-# translate = false
 
-# --- Eager processing settings (deprecated; use [eager] below) ---
+# --- Eager processing settings ---
 #
-# Legacy [whisper] fallback keys for [eager] enabled / chunk_secs:
+# Enable eager input processing (transcribe chunks while recording continues)
+# Reduces perceived latency on slower machines by processing audio in parallel.
 # eager_processing = false
+#
+# Nominal duration of each audio chunk in seconds (default: 5.0). Each chunk
+# ends at the quietest point in the last 1.5s before this length, so cuts fall
+# between words and chunks never overlap.
 # eager_chunk_secs = 5.0
 
 # --- Remote backend settings (used when backend = "remote") ---
@@ -283,10 +247,6 @@ translate = false
 #
 # Model name to send to remote server (default: "whisper-1")
 # remote_model = "whisper-1"
-#
-# Keyword hints sent as repeated keywords[] fields for OpenAI gpt-transcribe
-# models (ignored for other models and endpoints)
-# remote_keywords = ["Voxtype", "PipeWire"]
 #
 # API key for remote server (optional, or use VOXTYPE_WHISPER_API_KEY env var)
 # remote_api_key = ""
@@ -323,24 +283,6 @@ translate = false
 # [streaming_recovery]
 # enabled = true
 # stop_timeout_secs = 30
-
-# --- Eager processing (shared across all batch engines) ---
-#
-# Splits audio at quiet boundaries and transcribes chunks while recording
-# continues, reducing perceived latency on slower machines for Whisper,
-# Cohere, Parakeet, GGUF, and other batch engines.
-# [eager]
-# enabled = false
-# chunk_secs = 5.0
-
-# --- Shared inference and idle model unloading ---
-#
-# Unload resident local models after N seconds of inactivity (0 = never).
-# Keeps models warm across back-to-back dictations and preserves streaming
-# mode; lazily reloads on the next recording. Also accepted at top level as
-# `unload_after_idle_secs = 900`.
-# [inference]
-# unload_after_idle_secs = 0
 
 # --- Deepgram cloud transcription ---
 # Select with the root setting: engine = "deepgram"
@@ -434,15 +376,11 @@ fallback_to_clipboard = true
 # Custom driver order for type mode (optional)
 # Default order: wtype -> dotool -> ydotool -> clipboard
 # Customize to prefer a specific driver or change the fallback order.
-# Available drivers: wtype, eitype, portal, dotool, xdotool, kwtype, kwin-type, ydotool, clipboard, xclip, fcitx5, wl-ime-type
+# Available drivers: wtype, eitype, portal, dotool, xdotool, kwtype, kwin-type, ydotool, clipboard, xclip, fcitx5
 # fcitx5 (opt-in) commits text through the fcitx5 input method and the
 # separate fcitx5-dictation add-on, without key presses; with no text field
 # focused, the next driver (clipboard) takes the text:
 #   driver_order = ["fcitx5", "clipboard"]
-# wl-ime-type (opt-in) commits text on Wayland via zwp_input_method_v2 without
-# a running IME daemon or clipboard; with no text-input-v3 field focused, it
-# times out (wl_ime_type_timeout_ms) and falls through to the next driver:
-#   driver_order = ["wl-ime-type", "clipboard"]
 # Example: prefer ydotool over dotool:
 #   driver_order = ["wtype", "ydotool", "dotool", "clipboard"]
 # Example: use only ydotool, no fallback:
@@ -511,12 +449,6 @@ type_delay_ms = 0
 # Allows time for the paste operation to complete (default: 200)
 # restore_clipboard_delay_ms = 200
 
-# Hyprland paste guard (default: false): only send the Hyprland paste shortcut
-# if the window active when recording started is still focused and physical
-# modifiers are released. Otherwise keep the transcript on the clipboard with a
-# copied outcome, without changing focus or falling back to other keystroke tools.
-# hyprland_require_original_window = false
-
 # Wait for modifier keys to be released before typing (default: true)
 # Prevents transcribed letters from combining with held modifiers (Ctrl/Alt/
 # Shift/Super) and triggering compositor or application keybindings. Needs to
@@ -530,10 +462,6 @@ type_delay_ms = 0
 # transcription delivery. (default: 750)
 # modifier_release_timeout_ms = 750
 
-# Maximum milliseconds to wait for wl-ime-type to commit each chunk before
-# treating focus as missing and falling back to the next driver (default: 2000)
-# wl_ime_type_timeout_ms = 2000
-
 # Pre/post output hooks (optional)
 # Commands to run before and after typing output. Useful for compositor integration.
 # Example: Block modifier keys during typing with Hyprland submap:
@@ -543,11 +471,6 @@ type_delay_ms = 0
 # See troubleshooting docs for the required Hyprland submap configuration.
 # Note: usually unnecessary now that wait_for_modifier_release is enabled by
 # default; the submap workaround is only needed if /dev/input is unreadable.
-
-# Global switch for post-processing (default: true).
-# Set to false to disable [output.post_process], profile post_process_command,
-# and meeting post-processing without removing their configuration.
-# post_process_enabled = true
 
 # Post-processing command (optional)
 # Pipe transcribed text through an external command for cleanup before output.
@@ -670,12 +593,11 @@ repair_sentence_breaks = true
 # - auto: Quickshell when qs and a Wayland session are available, else gtk4,
 #   else native (default)
 # - gtk4: GTK4 + layer-shell frontend
-# - native: lightweight software-rendered frontend with the Quickshell look
+# - native: SCTK + wgpu + egui frontend
 # - quickshell: QML frontend with recipe/style customization
 frontend = "auto"
 
-# Quickshell style customization. These fields are ignored by gtk4; native
-# draws the default card with the style's colours, frame and first layers.
+# Quickshell style customization. These fields are ignored by gtk4/native.
 # style can be "default", an installed package name, or a package path.
 style = "default"
 
@@ -720,9 +642,6 @@ enabled = true
 backend = "energy"
 threshold = 0.5      # 0.0 = sensitive, 1.0 = aggressive
 min_speech_duration_ms = 100  # Minimum speech required
-# Score Silero VAD incrementally during batch recording to reduce stop latency
-# (applies only to the whisper/Silero backend; default: false).
-# streaming_check = false
 
 [meeting]
 # Meeting mode: record and transcribe calls and long sessions with

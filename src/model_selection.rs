@@ -41,13 +41,9 @@ pub fn is_gguf(model: &str) -> bool {
 }
 
 /// Do not silently turn an explicit streaming request into batch inference.
-pub fn validate_mode(engine: &str, model: &str, streaming: bool) -> Result<(), String> {
-    if engine == "gguf" && streaming && !crate::setup::model::is_streaming_compatible_gguf(model) {
-        return Err(format!(
-            "GGUF checkpoint '{model}' runs offline only; [gguf] streaming = true is only \
-             supported for Moonshine Streaming checkpoints (moonshine_streaming). \
-             Set gguf.streaming = false or keep the existing engine. Config unchanged."
-        ));
+pub fn validate_mode(engine: &str, _model: &str, streaming: bool) -> Result<(), String> {
+    if engine == "gguf" && streaming {
+        return Err("Generic GGUF checkpoints run offline only; streaming = true is not implemented. Set gguf.streaming = false or keep the existing engine. Config unchanged.".into());
     }
     Ok(())
 }
@@ -58,6 +54,7 @@ pub fn validate_gguf_choice(
     language: &str,
     streaming: bool,
 ) -> Result<(), String> {
+    validate_mode("gguf", model, streaming)?;
     let Some(checkpoint) = Path::new(model)
         .file_name()
         .and_then(|name| name.to_str())
@@ -69,27 +66,12 @@ pub fn validate_gguf_choice(
                     .into(),
             );
         }
-        if streaming && !crate::setup::model::gguf_architecture_supports_streaming(architecture) {
-            return Err(format!(
-                "GGUF architecture '{architecture}' runs offline only; [gguf] streaming = true \
-                 is only supported for 'moonshine_streaming' checkpoints. Set gguf.streaming = false \
-                 or keep the existing engine. Config unchanged."
-            ));
-        }
         return Ok(());
     };
     if checkpoint.arch != architecture {
         return Err(format!(
             "Model '{}' uses the '{}' architecture, not '{}'. Config unchanged.",
             checkpoint.name, checkpoint.arch, architecture
-        ));
-    }
-    if streaming && !crate::setup::model::gguf_architecture_supports_streaming(checkpoint.arch) {
-        return Err(format!(
-            "Model '{}' ({}) runs offline only; [gguf] streaming = true is only supported for \
-             Moonshine Streaming checkpoints (moonshine_streaming). Set gguf.streaming = false \
-             or keep the existing engine. Config unchanged.",
-            checkpoint.name, checkpoint.arch
         ));
     }
     if !checkpoint.languages.contains(&"*") && !checkpoint.languages.contains(&language) {
@@ -347,7 +329,7 @@ pub fn validate_config_backend(config: &Config) -> Result<(), String> {
         .as_ref()
         .filter(|_| config.engine == TranscriptionEngine::Parakeet)
     {
-        validate_mode("parakeet", &parakeet.model, parakeet.streaming.is_enabled())?;
+        validate_mode("parakeet", &parakeet.model, parakeet.streaming)?;
     }
     if matches!(
         config.engine,
@@ -468,42 +450,8 @@ mod tests {
             "en",
             true
         )
-        .is_ok());
-        assert!(validate_gguf_choice(
-            "moonshine-streaming-small-Q8_0.gguf",
-            "moonshine_streaming",
-            "en",
-            false
-        )
-        .is_ok());
-        assert!(validate_gguf_choice(
-            "/custom/moonshine-streaming.gguf",
-            "moonshine_streaming",
-            "en",
-            true
-        )
-        .is_ok());
-        for (model, arch, lang) in [
-            ("moonshine-base-Q8_0.gguf", "moonshine", "en"),
-            ("moonshine-tiny-Q8_0.gguf", "moonshine", "en"),
-            ("SenseVoiceSmall-Q8_0.gguf", "sensevoice", "en"),
-            ("Qwen3-ASR-0.6B-Q8_0.gguf", "qwen3_asr", "en"),
-            ("paraformer-en-Q8_0.gguf", "paraformer", "en"),
-            ("voxtral-mini-3b-Q4_K_M.gguf", "voxtral", "en"),
-            ("gigaam-v3-e2e-rnnt-Q8_0.gguf", "gigaam", "ru"),
-            (
-                "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
-                "parakeet",
-                "en-US",
-            ),
-            ("/custom/offline.gguf", "sensevoice", "en"),
-        ] {
-            let err = validate_gguf_choice(model, arch, lang, true).unwrap_err();
-            assert!(
-                err.contains("offline only"),
-                "{model} ({arch}) should reject streaming: {err}"
-            );
-        }
+        .unwrap_err()
+        .contains("offline only"));
         assert!(validate_gguf_choice(
             "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
             "parakeet",

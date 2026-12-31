@@ -64,8 +64,9 @@ class SingleBinaryPackagingTests(unittest.TestCase):
         return result.returncode, result.stderr
 
     def run_package_postinstall_cleanup(self):
-        source = (ROOT / "packaging/scripts/postinstall.sh").read_text()
-        block_start = source.index("for dir in /usr/lib/voxtype /usr/lib64/voxtype; do")
+        source = (ROOT / "scripts/package.sh").read_text()
+        start = source.index("cat > \"$STAGING/postinstall.sh\" << 'POSTINST'")
+        block_start = source.index("for dir in /usr/lib/voxtype /usr/lib64/voxtype; do", start)
         block_end = source.index("rm -f /run/voxtype-backend-upgrade", block_start) + len(
             "rm -f /run/voxtype-backend-upgrade"
         )

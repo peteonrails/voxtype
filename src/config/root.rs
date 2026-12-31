@@ -1,10 +1,10 @@
 use super::{
-    AssemblyAiConfig, AudioConfig, CohereConfig, DeepgramConfig, DolphinConfig, EagerConfig,
-    ElevenLabsConfig, EngineLanguage, EngineSection, GgufConfig, HotkeyConfig, MeetingConfig,
-    MoonshineConfig, OmnilingualConfig, OpenVinoConfig, OutputConfig, ParaformerConfig,
-    ParakeetConfig, Profile, SenseVoiceConfig, SonioxConfig, StatusConfig, StreamingConfig,
-    StreamingRecoveryConfig, TextConfig, TinyAsrConfig, TranscriptionEngine, VadConfig,
-    VocabularyConfig, VoxtypeCloudConfig, WhisperConfig, XaiConfig,
+    AssemblyAiConfig, AudioConfig, CohereConfig, DeepgramConfig, DolphinConfig, ElevenLabsConfig,
+    EngineLanguage, EngineSection, GgufConfig, HotkeyConfig, MeetingConfig, MoonshineConfig,
+    OmnilingualConfig, OpenVinoConfig, OutputConfig, ParaformerConfig, ParakeetConfig, Profile,
+    SenseVoiceConfig, SonioxConfig, StatusConfig, StreamingConfig, StreamingRecoveryConfig,
+    TextConfig, TranscriptionEngine, VadConfig, VocabularyConfig, VoxtypeCloudConfig,
+    WhisperConfig, XaiConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -77,10 +77,6 @@ pub struct Config {
     #[serde(default)]
     pub gguf: Option<GgufConfig>,
 
-    /// Telegram TinyASR configuration (optional, only used when engine = "tinyasr").
-    #[serde(default)]
-    pub tinyasr: Option<TinyAsrConfig>,
-
     /// OpenVINO Whisper configuration (optional, only used when engine = "openvino")
     #[serde(default)]
     pub openvino: Option<OpenVinoConfig>,
@@ -121,14 +117,6 @@ pub struct Config {
     #[serde(default)]
     pub streaming_recovery: Option<StreamingRecoveryConfig>,
 
-    /// Shared eager chunked transcription settings, used across every batch
-    /// engine (Whisper, Cohere, Parakeet, GGUF, …). `None` when config.toml
-    /// has no `[eager]` section, in which case `[whisper]`'s deprecated
-    /// `eager_processing` and `eager_chunk_secs` fields apply as fallbacks —
-    /// see `EagerConfig::resolve`.
-    #[serde(default)]
-    pub eager: Option<EagerConfig>,
-
     /// Deepgram cloud STT configuration, streaming and batch
     /// (optional, only used when engine = "deepgram")
     #[serde(default)]
@@ -138,12 +126,6 @@ pub struct Config {
     /// per-engine settings.
     #[serde(default, skip_serializing_if = "super::InferenceConfig::is_default")]
     pub inference: super::InferenceConfig,
-
-    /// Top-level convenience alias for `[inference] unload_after_idle_secs`
-    /// (#940). Used only when `[inference]` did not explicitly set
-    /// `unload_after_idle_secs`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unload_after_idle_secs: Option<u64>,
 
     /// Text processing configuration (replacements, spoken punctuation)
     #[serde(default)]
@@ -273,7 +255,6 @@ impl Default for Config {
             omnilingual: None,
             cohere: None,
             gguf: None,
-            tinyasr: None,
             openvino: None,
             soniox: None,
             xai: None,
@@ -282,10 +263,8 @@ impl Default for Config {
             voxtype_cloud: None,
             streaming: None,
             streaming_recovery: None,
-            eager: None,
             deepgram: None,
             inference: super::InferenceConfig::default(),
-            unload_after_idle_secs: None,
             text: TextConfig::default(),
             vocabulary: VocabularyConfig::default(),
             vad: VadConfig::default(),
@@ -319,55 +298,29 @@ impl Config {
         self.output.streaming_commit == super::StreamingCommit::Live && self.streaming_enabled()
     }
 
-    /// Returns true when any configured hotkey involves a modifier key (either
-    /// as a chord modifier or as any trigger key itself), where holding the
+    /// Returns true when the configured hotkey involves a modifier key (either
+    /// as a chord modifier or as the trigger key itself), where holding the
     /// key while streaming types characters would trigger shortcuts.
     fn hotkey_uses_modifier(&self) -> bool {
         if !self.hotkey.modifiers.is_empty() {
             return true;
         }
-        self.hotkey.all_keys().iter().any(|key| {
-            let normalized = key.trim().to_ascii_uppercase();
-            let stripped = normalized.strip_prefix("KEY_").unwrap_or(&normalized);
-            matches!(
-                stripped,
-                "LEFTCTRL"
-                    | "LCTRL"
-                    | "RIGHTCTRL"
-                    | "RCTRL"
-                    | "LEFTALT"
-                    | "LALT"
-                    | "RIGHTALT"
-                    | "RALT"
-                    | "LEFTMETA"
-                    | "LMETA"
-                    | "RIGHTMETA"
-                    | "RMETA"
-                    | "LEFTSHIFT"
-                    | "LSHIFT"
-                    | "RIGHTSHIFT"
-                    | "RSHIFT"
-                    | "CTRL"
-                    | "CONTROL"
-                    | "LEFTCONTROL"
-                    | "RIGHTCONTROL"
-                    | "ALT"
-                    | "OPTION"
-                    | "LEFTOPT"
-                    | "RIGHTOPT"
-                    | "LEFTOPTION"
-                    | "RIGHTOPTION"
-                    | "META"
-                    | "SUPER"
-                    | "CMD"
-                    | "COMMAND"
-                    | "LEFTCMD"
-                    | "RIGHTCMD"
-                    | "LEFTCOMMAND"
-                    | "RIGHTCOMMAND"
-                    | "SHIFT"
-            )
-        })
+        matches!(
+            self.hotkey.key.trim().to_ascii_uppercase().as_str(),
+            "LEFTCTRL"
+                | "RIGHTCTRL"
+                | "LEFTALT"
+                | "RIGHTALT"
+                | "LEFTMETA"
+                | "RIGHTMETA"
+                | "LEFTSHIFT"
+                | "RIGHTSHIFT"
+                | "CTRL"
+                | "ALT"
+                | "META"
+                | "SUPER"
+                | "SHIFT"
+        )
     }
 
     /// Returns true when startup must replace push-to-talk with toggle mode.
@@ -453,10 +406,6 @@ impl Config {
                 }
                 TranscriptionEngine::Cohere => {
                     cfg.cohere.get_or_insert_with(Default::default).language = language.to_string()
-                }
-                TranscriptionEngine::TinyAsr => {
-                    cfg.tinyasr.get_or_insert_with(Default::default).language =
-                        super::LanguageConfig::from_comma_separated(language)
                 }
                 _ => {}
             }
@@ -734,7 +683,6 @@ impl Config {
             TranscriptionEngine::Omnilingual => dyn_ref(&self.omnilingual),
             TranscriptionEngine::Cohere => dyn_ref(&self.cohere),
             TranscriptionEngine::Gguf => dyn_ref(&self.gguf),
-            TranscriptionEngine::TinyAsr => dyn_ref(&self.tinyasr),
             TranscriptionEngine::OpenVino => dyn_ref(&self.openvino),
             TranscriptionEngine::Soniox => dyn_ref(&self.soniox),
             // A missing [deepgram] table runs on the defaults.
@@ -798,7 +746,6 @@ impl Config {
             TranscriptionEngine::Omnilingual => update(&mut self.omnilingual, change),
             TranscriptionEngine::Cohere => update(&mut self.cohere, change),
             TranscriptionEngine::Gguf => update(&mut self.gguf, change),
-            TranscriptionEngine::TinyAsr => update(&mut self.tinyasr, change),
             TranscriptionEngine::OpenVino => update(&mut self.openvino, change),
             TranscriptionEngine::Soniox => update(&mut self.soniox, change),
             TranscriptionEngine::Deepgram => update(&mut self.deepgram, change),
@@ -830,61 +777,6 @@ impl Config {
     pub fn on_demand_loading(&self) -> bool {
         self.active_section()
             .is_some_and(|section| section.on_demand_loading())
-    }
-
-    /// Seconds of daemon inactivity before resident local models are unloaded
-    /// (`0` = never unload). Prefers `[inference] unload_after_idle_secs` when
-    /// set, falling back to the top-level `unload_after_idle_secs` alias.
-    pub fn unload_after_idle_secs(&self) -> u64 {
-        if self.inference.unload_after_idle_secs_explicit
-            || self.inference.unload_after_idle_secs > 0
-        {
-            self.inference.unload_after_idle_secs
-        } else {
-            self.unload_after_idle_secs.unwrap_or(0)
-        }
-    }
-
-    /// Explicitly set `unload_after_idle_secs` (e.g. from CLI `--unload-after-idle-secs`),
-    /// overriding any top-level alias even when set to `0`.
-    pub fn set_unload_after_idle_secs(&mut self, secs: u64) {
-        self.inference.unload_after_idle_secs = secs;
-        self.inference.unload_after_idle_secs_explicit = true;
-        self.unload_after_idle_secs = None;
-    }
-
-    /// Effective eager chunking config, preferring `[eager]` over the
-    /// deprecated `[whisper] eager_processing` / `eager_chunk_secs` fallbacks.
-    pub fn effective_eager(&self) -> EagerConfig {
-        EagerConfig::resolve(
-            self.eager.as_ref(),
-            EagerConfig::from_legacy_whisper(&self.whisper),
-        )
-    }
-
-    /// Effective eager config without emitting a deprecation warning.
-    pub(crate) fn effective_eager_quiet(&self) -> EagerConfig {
-        EagerConfig::resolve_quiet(
-            self.eager.as_ref(),
-            EagerConfig::from_legacy_whisper(&self.whisper),
-        )
-    }
-
-    /// Whether eager chunked transcription during recording is enabled.
-    pub fn eager_enabled(&self) -> bool {
-        self.effective_eager().enabled
-    }
-
-    /// Nominal chunk length in seconds for eager chunked transcription.
-    pub fn eager_chunk_secs(&self) -> f32 {
-        self.effective_eager().chunk_secs
-    }
-
-    /// Mutable access to `[eager]`, seeding from the legacy `[whisper]` fields
-    /// when `[eager]` was absent so overriding one field keeps the other.
-    pub fn eager_mut_seeded(&mut self) -> &mut EagerConfig {
-        let legacy = EagerConfig::from_legacy_whisper(&self.whisper);
-        self.eager.get_or_insert(legacy)
     }
 
     /// The one language the active engine was told to write, if its own
@@ -1351,35 +1243,8 @@ mod tests {
         let parakeet = Config {
             engine: TranscriptionEngine::Parakeet,
             parakeet: Some(ParakeetConfig {
-                streaming: super::super::ParakeetStreamingMode::Auto,
-                ..ParakeetConfig::default()
-            }),
-            ..Config::default()
-        };
-        let parakeet_window = Config {
-            engine: TranscriptionEngine::Parakeet,
-            parakeet: Some(ParakeetConfig {
-                streaming: super::super::ParakeetStreamingMode::Window,
-                ..ParakeetConfig::default()
-            }),
-            ..Config::default()
-        };
-        let cohere = Config {
-            engine: TranscriptionEngine::Cohere,
-            cohere: Some(CohereConfig {
                 streaming: true,
-                ..CohereConfig::default()
-            }),
-            ..Config::default()
-        };
-        let gguf = Config {
-            engine: TranscriptionEngine::Gguf,
-            gguf: Some(GgufConfig {
-                model: "moonshine-streaming-small-Q8_0.gguf".into(),
-                architecture: "moonshine_streaming".into(),
-                language: "en".into(),
-                streaming: true,
-                ..GgufConfig::default()
+                ..ParakeetConfig::default()
             }),
             ..Config::default()
         };
@@ -1400,15 +1265,7 @@ mod tests {
             }),
             ..Config::default()
         };
-        for mut config in [
-            whisper,
-            parakeet,
-            parakeet_window,
-            cohere,
-            gguf,
-            soniox,
-            openvino,
-        ] {
+        for mut config in [whisper, parakeet, soniox, openvino] {
             assert!(config.streaming_active(), "{:?} live", config.engine);
             config.output.streaming_commit = crate::config::StreamingCommit::OnStop;
             assert!(!config.streaming_active(), "{:?} on_stop", config.engine);
@@ -1453,7 +1310,7 @@ mod tests {
         let parakeet = |on_demand_loading: bool| Config {
             engine: TranscriptionEngine::Parakeet,
             parakeet: Some(crate::config::ParakeetConfig {
-                streaming: super::super::ParakeetStreamingMode::Auto,
+                streaming: true,
                 on_demand_loading,
                 ..crate::config::ParakeetConfig::default()
             }),
@@ -1461,33 +1318,6 @@ mod tests {
         };
         assert!(parakeet(false).streaming_enabled());
         assert!(!parakeet(true).streaming_enabled());
-
-        let cohere = |on_demand_loading: bool| Config {
-            engine: TranscriptionEngine::Cohere,
-            cohere: Some(crate::config::CohereConfig {
-                streaming: true,
-                on_demand_loading,
-                ..crate::config::CohereConfig::default()
-            }),
-            ..Config::default()
-        };
-        assert!(cohere(false).streaming_enabled());
-        assert!(!cohere(true).streaming_enabled());
-
-        let gguf = |on_demand_loading: bool| Config {
-            engine: TranscriptionEngine::Gguf,
-            gguf: Some(crate::config::GgufConfig {
-                model: "moonshine-streaming-small-Q8_0.gguf".into(),
-                architecture: "moonshine_streaming".into(),
-                language: "en".into(),
-                streaming: true,
-                on_demand_loading,
-                ..crate::config::GgufConfig::default()
-            }),
-            ..Config::default()
-        };
-        assert!(gguf(false).streaming_enabled());
-        assert!(!gguf(true).streaming_enabled());
 
         // Soniox streams by default, but the async API is batch: it uploads a
         // finished recording and polls, so the completed-transcript hooks do
@@ -1701,7 +1531,7 @@ mod tests {
         language.and_then(|l| l.split(['-', '_']).next()) == Some("en")
     }
 
-    const ENGINES: [TranscriptionEngine; 13] = [
+    const ENGINES: [TranscriptionEngine; 12] = [
         TranscriptionEngine::Whisper,
         TranscriptionEngine::Parakeet,
         TranscriptionEngine::Moonshine,
@@ -1711,7 +1541,6 @@ mod tests {
         TranscriptionEngine::Omnilingual,
         TranscriptionEngine::Cohere,
         TranscriptionEngine::Gguf,
-        TranscriptionEngine::TinyAsr,
         TranscriptionEngine::OpenVino,
         TranscriptionEngine::Soniox,
         TranscriptionEngine::Deepgram,
@@ -1735,10 +1564,6 @@ mod tests {
                 config.cohere.as_mut().unwrap().language = language.into()
             }
             TranscriptionEngine::Gguf => config.gguf.as_mut().unwrap().language = language.into(),
-            TranscriptionEngine::TinyAsr => {
-                config.tinyasr.as_mut().unwrap().language =
-                    crate::config::LanguageConfig::Single(language.into())
-            }
             TranscriptionEngine::SenseVoice => {
                 config.sensevoice.as_mut().unwrap().language = language.into()
             }
@@ -1787,10 +1612,6 @@ mod tests {
             },
             TranscriptionEngine::Cohere => config.cohere.as_ref().map(|c| c.language.as_str())?,
             TranscriptionEngine::Gguf => config.gguf.as_ref().map(|g| g.language.as_str())?,
-            TranscriptionEngine::TinyAsr => match &config.tinyasr.as_ref()?.language {
-                crate::config::LanguageConfig::Single(code) => code.as_str(),
-                crate::config::LanguageConfig::Multiple(_) => return None,
-            },
             TranscriptionEngine::SenseVoice => {
                 config.sensevoice.as_ref().map(|s| s.language.as_str())?
             }
@@ -1811,7 +1632,6 @@ mod tests {
             TranscriptionEngine::Whisper => &["auto", "", "en", "en-US", "fr", "pt", "de"],
             TranscriptionEngine::Cohere => &["en", "fr", "de"],
             TranscriptionEngine::Gguf => &["auto", "en", "en-US", "ja", "ru"],
-            TranscriptionEngine::TinyAsr => &["auto", "en", "ru", "sr-Latn"],
             TranscriptionEngine::SenseVoice => &["auto", "en", "zh", "yue"],
             TranscriptionEngine::OpenVino => &["auto", "en", "fr", "pt"],
             TranscriptionEngine::Deepgram => &["auto", "multi", "en", "en-US", "fr"],
@@ -1895,7 +1715,6 @@ mod tests {
         match config.engine {
             TranscriptionEngine::Whisper
             | TranscriptionEngine::Gguf
-            | TranscriptionEngine::TinyAsr
             | TranscriptionEngine::SenseVoice
             | TranscriptionEngine::OpenVino
             | TranscriptionEngine::Deepgram => with_engine_language(config, "auto"),
@@ -2443,7 +2262,6 @@ mod tests {
                 TranscriptionEngine::Whisper
                 | TranscriptionEngine::Cohere
                 | TranscriptionEngine::Gguf
-                | TranscriptionEngine::TinyAsr
                 | TranscriptionEngine::SenseVoice
                 | TranscriptionEngine::OpenVino
                 | TranscriptionEngine::Deepgram => {
@@ -2518,18 +2336,8 @@ mod tests {
         config.hotkey.key = "RIGHTCTRL".to_string();
         assert!(config.streaming_requires_toggle_activation());
 
-        // Modifier as an additional hotkey (e.g. split keyboard INSERT + laptop RIGHTALT)
-        config.hotkey.key = "INSERT".to_string();
-        config.hotkey.additional_keys = vec!["RIGHTALT".to_string()];
-        assert!(config.streaming_requires_toggle_activation());
-
-        // Non-modifier additional keys keep push-to-talk
-        config.hotkey.additional_keys = vec!["F13".to_string()];
-        assert!(!config.streaming_requires_toggle_activation());
-
         // Modifier chord (e.g. Ctrl+Space)
         config.hotkey.key = "SPACE".to_string();
-        config.hotkey.additional_keys.clear();
         config.hotkey.modifiers = vec!["LEFTCTRL".to_string()];
         assert!(config.streaming_requires_toggle_activation());
     }
@@ -2553,44 +2361,5 @@ mod tests {
         assert_eq!(soniox.soniox.as_ref().unwrap().language_hints, ["en", "de"]);
         soniox.set_engine_language("auto").unwrap();
         assert!(soniox.soniox.as_ref().unwrap().language_hints.is_empty());
-    }
-
-    #[test]
-    fn eager_mut_seeded_preserves_legacy_whisper_fields() {
-        let mut config = Config::default();
-        config.whisper.eager_processing = true;
-        config.whisper.eager_chunk_secs = 3.5;
-
-        config.eager_mut_seeded().chunk_secs = 4.0;
-        assert!(config.eager_enabled());
-        assert_eq!(config.eager_chunk_secs(), 4.0);
-    }
-
-    #[test]
-    fn unload_after_idle_secs_supports_inference_and_top_level_alias() {
-        assert_eq!(Config::default().unload_after_idle_secs(), 0);
-
-        let top_level =
-            crate::config::parse::parse_config_with_defaults("unload_after_idle_secs = 900\n")
-                .unwrap();
-        assert_eq!(top_level.unload_after_idle_secs(), 900);
-
-        let inference = crate::config::parse::parse_config_with_defaults(
-            "[inference]\nunload_after_idle_secs = 300\n",
-        )
-        .unwrap();
-        assert_eq!(inference.unload_after_idle_secs(), 300);
-
-        let both = crate::config::parse::parse_config_with_defaults(
-            "unload_after_idle_secs = 900\n[inference]\nunload_after_idle_secs = 120\n",
-        )
-        .unwrap();
-        assert_eq!(both.unload_after_idle_secs(), 120);
-
-        let explicit_disable = crate::config::parse::parse_config_with_defaults(
-            "unload_after_idle_secs = 900\n[inference]\nunload_after_idle_secs = 0\n",
-        )
-        .unwrap();
-        assert_eq!(explicit_disable.unload_after_idle_secs(), 0);
     }
 }

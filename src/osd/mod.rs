@@ -1,6 +1,6 @@
 //! Shared logic for the on-screen visualizer binaries.
 //!
-//! Both `voxtype-osd-native` (software-rendered Wayland) and `voxtype-osd-gtk4`
+//! Both `voxtype-osd-native` (SCTK + wgpu + egui-wgpu) and `voxtype-osd-gtk4`
 //! (GTK4 + gtk4-layer-shell) consume the same daemon IPC, run the same
 //! peak-hold + waveform envelope math, parse the same Omarchy theme, and
 //! honor the same `[osd]` configuration. That logic lives here so the two

@@ -398,18 +398,6 @@ pub struct PasteOutput {
     driver_order: Vec<OutputDriver>,
     /// The `hyprland` driver: Hyprland's own dispatcher via hyprctl.
     hyprland: HyprlandDispatch,
-    /// Opt-in original-window check for Hyprland paste (#1153). When enabled,
-    /// paste only dispatches through Hyprland's native shortcut path if the
-    /// window active at recording start is still active and physical
-    /// modifiers are released; otherwise the text stays on the clipboard and
-    /// no keystroke is sent.
-    hyprland_require_original_window: bool,
-    /// Hyprland window address captured when recording started.
-    original_hyprland_window: Option<String>,
-    #[cfg(test)]
-    modifiers_released_override: Option<bool>,
-    #[cfg(test)]
-    clipboard_sink: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
 }
 
 impl PasteOutput {
@@ -444,88 +432,7 @@ impl PasteOutput {
             restore_clipboard_delay_ms,
             driver_order,
             hyprland: HyprlandDispatch::default(),
-            hyprland_require_original_window: false,
-            original_hyprland_window: None,
-            #[cfg(test)]
-            modifiers_released_override: None,
-            #[cfg(test)]
-            clipboard_sink: None,
         }
-    }
-
-    /// Enable or disable the opt-in Hyprland original-window paste guard
-    /// (#1153), supplying the Hyprland window address captured at recording
-    /// start (if any).
-    pub fn with_hyprland_original_window(
-        mut self,
-        required: bool,
-        original_window: Option<String>,
-    ) -> Self {
-        self.hyprland_require_original_window = required;
-        self.original_hyprland_window = original_window;
-        self
-    }
-
-    #[cfg(test)]
-    fn with_hyprland(mut self, hyprland: HyprlandDispatch) -> Self {
-        self.hyprland = hyprland;
-        self
-    }
-
-    #[cfg(test)]
-    fn with_modifiers_released(mut self, released: bool) -> Self {
-        self.modifiers_released_override = Some(released);
-        self
-    }
-
-    #[cfg(test)]
-    fn with_clipboard_sink(mut self, sink: std::sync::Arc<std::sync::Mutex<Vec<String>>>) -> Self {
-        self.clipboard_sink = Some(sink);
-        self
-    }
-
-    /// Whether physical modifier keys are released right now. On Linux with
-    /// `/dev/input` readable, snapshots `EVIOCGKEY`; without `/dev/input`
-    /// access, degrades gracefully to `true` (matching `ModifierGuard`).
-    fn physical_modifiers_released(&self) -> bool {
-        #[cfg(test)]
-        if let Some(released) = self.modifiers_released_override {
-            return released;
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let mut guard = super::modifier_guard::ModifierGuard::new();
-            let held = guard.any_modifier_held();
-            super::modifier_guard::close_in_background(guard);
-            !held
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            true
-        }
-    }
-
-    /// Check all pre-conditions for the opt-in Hyprland original-window paste
-    /// guard: Hyprland available, original window captured and still active,
-    /// and physical modifiers released.
-    async fn check_hyprland_original_window(&self) -> Result<&str, OutputError> {
-        if !self.hyprland.is_available() {
-            return Err(OutputError::PasteGuarded(
-                "Hyprland paste guard is unavailable in this session".to_string(),
-            ));
-        }
-        let Some(expected) = self.original_hyprland_window.as_deref() else {
-            return Err(OutputError::PasteGuarded(
-                "original Hyprland window could not be verified at recording start".to_string(),
-            ));
-        };
-        self.hyprland.verify_active_window(expected).await?;
-        if !self.physical_modifiers_released() {
-            return Err(OutputError::PasteGuarded(
-                "physical modifier key is still held".to_string(),
-            ));
-        }
-        Ok(expected)
     }
 
     /// Copy text to clipboard, dispatching by session type.
@@ -535,12 +442,6 @@ impl PasteOutput {
     /// dispatch, X11 users see voxtype silently no-op on the clipboard
     /// (GitHub #346).
     async fn copy_to_clipboard(&self, text: &str) -> Result<(), OutputError> {
-        #[cfg(test)]
-        if let Some(ref sink) = self.clipboard_sink {
-            sink.lock().unwrap().push(text.to_string());
-            return Ok(());
-        }
-
         if detect() == DisplaySession::X11 {
             return copy_to_x11_clipboard(text.as_bytes()).await;
         }
@@ -921,30 +822,6 @@ impl TextOutput for PasteOutput {
             return Ok(());
         }
 
-        // Prepare text with optional append
-        let text_to_paste = if let Some(ref append) = self.append_text {
-            format!("{}{}", text, append)
-        } else {
-            text.to_string()
-        };
-
-        // Opt-in Hyprland original-window guard (#1153): before touching
-        // clipboard restoration or sending any shortcut, confirm the original
-        // Hyprland window is still active and physical modifiers are released.
-        // If not, leave the transcript on the clipboard and stop without
-        // changing focus or trying alternate keystroke drivers.
-        let guarded_window: Option<&str> = if self.hyprland_require_original_window {
-            match self.check_hyprland_original_window().await {
-                Ok(address) => Some(address),
-                Err(guard_err) => {
-                    self.copy_to_clipboard(&text_to_paste).await?;
-                    return Err(guard_err);
-                }
-            }
-        } else {
-            None
-        };
-
         // Save the clipboard first, so the restore can put it back. A
         // restore still pending from the previous paste is settled before
         // the read: otherwise this paste would save that paste's
@@ -964,6 +841,13 @@ impl TextOutput for PasteOutput {
             snapshot
         } else {
             Snapshot::Empty
+        };
+
+        // Prepare text with optional append
+        let text_to_paste = if let Some(ref append) = self.append_text {
+            format!("{}{}", text, append)
+        } else {
+            text.to_string()
         };
 
         // Step 1: Copy to clipboard
@@ -1032,37 +916,7 @@ impl TextOutput for PasteOutput {
             .map(|o| o.text_send_count())
             .unwrap_or(0);
 
-        if let Some(expected_window) = guarded_window {
-            // Recheck physical modifiers and active Hyprland window identity
-            // right inside the Hyprland shortcut action before dispatching.
-            let guarded_result = if !self.physical_modifiers_released() {
-                Err(OutputError::PasteGuarded(
-                    "physical modifier key is still held".to_string(),
-                ))
-            } else {
-                self.hyprland
-                    .send_shortcut_if_window_active(
-                        expected_window,
-                        &keystroke.modifiers,
-                        &keystroke.key,
-                    )
-                    .await
-            };
-            if let Err(guard_err) = guarded_result {
-                // If an ephemeral Wayland data-control offer was serving the
-                // clipboard for restore_clipboard, drop it and persist the
-                // transcript via the regular clipboard copy; skip restore so
-                // the old clipboard cannot overwrite the dictation.
-                #[cfg(target_os = "linux")]
-                if wayland_offer.is_some() {
-                    drop(wayland_offer);
-                    self.copy_to_clipboard(&text_to_paste).await?;
-                }
-                return Err(guard_err);
-            }
-        } else {
-            self.simulate_paste_keystroke(keystroke).await?;
-        }
+        self.simulate_paste_keystroke(keystroke).await?;
 
         // Step 3: Verify a client actually read the clipboard after the paste
         // keystroke. If nothing consumed it (e.g. no text box was focused),
@@ -1115,21 +969,7 @@ impl TextOutput for PasteOutput {
         // reading the clipboard selection asynchronously before Return arrives (#862).
         if self.auto_submit {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            if let Some(expected_window) = guarded_window {
-                if self.physical_modifiers_released() {
-                    if let Err(e) = self
-                        .hyprland
-                        .send_shortcut_if_window_active(expected_window, &[], "return")
-                        .await
-                    {
-                        tracing::debug!("Skipping guarded Enter after paste: {}", e);
-                    }
-                } else {
-                    tracing::debug!("Skipping guarded Enter after paste: modifier held");
-                }
-            } else {
-                self.send_enter().await?;
-            }
+            self.send_enter().await?;
         }
 
         // Put the original back after the delay, without holding the
@@ -1166,11 +1006,6 @@ impl TextOutput for PasteOutput {
     }
 
     async fn is_available(&self) -> bool {
-        #[cfg(test)]
-        if self.clipboard_sink.is_some() {
-            return true;
-        }
-
         // Probe the appropriate clipboard tool for the active session.
         // Wayland needs wl-copy; X11 needs xclip or xsel.
         let session = detect();
@@ -1189,14 +1024,6 @@ impl TextOutput for PasteOutput {
                 session
             );
             return false;
-        }
-
-        // With the Hyprland original-window guard enabled, PasteOutput handles
-        // an unavailable Hyprland guard itself by leaving the transcript on
-        // the clipboard with a copied outcome instead of skipping paste or
-        // falling through to alternate keystroke drivers.
-        if self.hyprland_require_original_window {
-            return true;
         }
 
         // One keystroke tool is enough. Stop at the first that works, and
@@ -1666,327 +1493,6 @@ mod tests {
             output(50).output("second").await.unwrap();
             assert_eq!(wait_pending().await, Some(RestoreOutcome::Restored));
             assert_eq!(clipboard(&clip, plain), "orig");
-        }
-    }
-
-    mod hyprland_window_guard {
-        use super::*;
-        use crate::output::{output_with_fallback_report, Delivery, OutputOptions};
-        use std::path::{Path, PathBuf};
-        use std::sync::{Arc, Mutex};
-
-        fn fake_hyprctl(dir: &Path, body: &str) -> (PathBuf, PathBuf) {
-            let log = dir.join("hyprctl.log");
-            let script = dir.join("hyprctl");
-            crate::test_support::write_script(
-                &script,
-                &format!(
-                    "#!/bin/sh\nIFS='|'; echo \"$*\" >> '{}'\n{}\n",
-                    log.display(),
-                    body
-                ),
-            );
-            (script, log)
-        }
-
-        fn calls(log: &Path) -> Vec<String> {
-            std::fs::read_to_string(log)
-                .unwrap_or_default()
-                .lines()
-                .map(str::to_string)
-                .collect()
-        }
-
-        fn no_hooks() -> OutputOptions<'static> {
-            OutputOptions {
-                history_context: None,
-                pre_output_command: None,
-                post_output_command: None,
-                wait_for_modifier_release: false,
-                modifier_release_timeout: std::time::Duration::ZERO,
-            }
-        }
-
-        struct PanickingFallback;
-
-        #[async_trait::async_trait]
-        impl TextOutput for PanickingFallback {
-            async fn output(&self, _text: &str) -> Result<(), OutputError> {
-                panic!("fallback driver must not run when Hyprland paste guard blocks paste");
-            }
-            async fn is_available(&self) -> bool {
-                true
-            }
-            fn name(&self) -> &'static str {
-                "wtype"
-            }
-        }
-
-        #[tokio::test]
-        async fn guarded_paste_succeeds_when_original_window_is_unchanged() {
-            let dir = tempfile::tempdir().unwrap();
-            let (prog, log) = fake_hyprctl(
-                dir.path(),
-                r#"case "$1" in
-                    activewindow) echo '{"address":"0x55ddf20557b0","mapped":true,"hidden":false}' ;;
-                    dispatch) echo ok ;;
-                esac"#,
-            );
-            let copied = Arc::new(Mutex::new(Vec::new()));
-            let paste = PasteOutput::new(
-                true,
-                None,
-                Some("ctrl+v".into()),
-                None,
-                Some(vec![OutputDriver::Hyprland, OutputDriver::Wtype]),
-                0,
-                0,
-                false,
-                200,
-            )
-            .with_hyprland_original_window(true, Some("0x55ddf20557b0".into()))
-            .with_hyprland(HyprlandDispatch::with_program_and_session(&prog, true))
-            .with_modifiers_released(true)
-            .with_clipboard_sink(copied.clone());
-
-            let chain: Vec<Box<dyn TextOutput>> =
-                vec![Box::new(paste), Box::new(PanickingFallback)];
-            let (report, res) =
-                output_with_fallback_report(&chain, "hello world", no_hooks()).await;
-            let delivered = res.unwrap();
-            assert_eq!(delivered.delivery, Delivery::Delivered);
-            assert_eq!(report.delivered_by, Some("paste (clipboard + keystroke)"));
-            assert_eq!(*copied.lock().unwrap(), vec!["hello world"]);
-            // Stage 1 verify, Stage 2 recheck + paste dispatch, auto_submit recheck + Return.
-            assert_eq!(
-                calls(&log),
-                vec![
-                    "activewindow|-j",
-                    "activewindow|-j",
-                    r#"dispatch|hl.dsp.send_shortcut({ mods = "CTRL", key = "v" })"#,
-                    "activewindow|-j",
-                    r#"dispatch|hl.dsp.send_shortcut({ mods = "", key = "Return" })"#,
-                ]
-            );
-        }
-
-        #[tokio::test]
-        async fn guarded_paste_copies_without_pasting_when_active_window_changed() {
-            let dir = tempfile::tempdir().unwrap();
-            let (prog, log) = fake_hyprctl(
-                dir.path(),
-                r#"case "$1" in
-                    activewindow) echo '{"address":"0x999999999999","mapped":true,"hidden":false}' ;;
-                    dispatch) echo ok ;;
-                esac"#,
-            );
-            let copied = Arc::new(Mutex::new(Vec::new()));
-            let paste = PasteOutput::new(
-                false,
-                None,
-                Some("ctrl+v".into()),
-                None,
-                Some(vec![OutputDriver::Hyprland, OutputDriver::Wtype]),
-                0,
-                0,
-                false,
-                200,
-            )
-            .with_hyprland_original_window(true, Some("0x55ddf20557b0".into()))
-            .with_hyprland(HyprlandDispatch::with_program_and_session(&prog, true))
-            .with_modifiers_released(true)
-            .with_clipboard_sink(copied.clone());
-
-            let chain: Vec<Box<dyn TextOutput>> =
-                vec![Box::new(paste), Box::new(PanickingFallback)];
-            let (report, res) =
-                output_with_fallback_report(&chain, "switched apps", no_hooks()).await;
-            let delivered = res.unwrap();
-            assert_eq!(delivered.delivery, Delivery::CopiedWindowChanged);
-            assert_eq!(delivered.driver, "clipboard");
-            assert!(delivered.fell_back);
-            assert_eq!(report.delivered_by, Some("clipboard"));
-            assert_eq!(*copied.lock().unwrap(), vec!["switched apps"]);
-            // No dispatch or focus command was ever sent.
-            assert_eq!(calls(&log), vec!["activewindow|-j"]);
-        }
-
-        #[tokio::test]
-        async fn guarded_paste_rechecks_window_right_before_sending_shortcut() {
-            let dir = tempfile::tempdir().unwrap();
-            let marker = dir.path().join("first-seen");
-            let (prog, log) = fake_hyprctl(
-                dir.path(),
-                &format!(
-                    r#"case "$1" in
-                        activewindow)
-                            if [ ! -f '{m}' ]; then
-                                : > '{m}'
-                                echo '{{"address":"0x55ddf20557b0","mapped":true,"hidden":false}}'
-                            else
-                                echo '{{"address":"0xdeadbeef","mapped":true,"hidden":false}}'
-                            fi
-                            ;;
-                        dispatch) echo ok ;;
-                    esac"#,
-                    m = marker.display()
-                ),
-            );
-            let copied = Arc::new(Mutex::new(Vec::new()));
-            let paste = PasteOutput::new(
-                false,
-                None,
-                Some("ctrl+v".into()),
-                None,
-                Some(vec![OutputDriver::Hyprland, OutputDriver::Wtype]),
-                0,
-                0,
-                false,
-                200,
-            )
-            .with_hyprland_original_window(true, Some("0x55ddf20557b0".into()))
-            .with_hyprland(HyprlandDispatch::with_program_and_session(&prog, true))
-            .with_modifiers_released(true)
-            .with_clipboard_sink(copied.clone());
-
-            let chain: Vec<Box<dyn TextOutput>> =
-                vec![Box::new(paste), Box::new(PanickingFallback)];
-            let (_, res) =
-                output_with_fallback_report(&chain, "mid-flight switch", no_hooks()).await;
-            let delivered = res.unwrap();
-            assert_eq!(delivered.delivery, Delivery::CopiedWindowChanged);
-            assert_eq!(*copied.lock().unwrap(), vec!["mid-flight switch"]);
-            // Checked before copy and rechecked right before dispatch; never dispatched.
-            assert_eq!(calls(&log), vec!["activewindow|-j", "activewindow|-j"]);
-        }
-
-        #[tokio::test]
-        async fn guarded_paste_copies_when_target_unverifiable_or_guard_unavailable() {
-            let dir = tempfile::tempdir().unwrap();
-            let (prog, log) = fake_hyprctl(dir.path(), "echo ok");
-
-            // Case A: no original window captured at recording start.
-            let copied_a = Arc::new(Mutex::new(Vec::new()));
-            let paste_missing_origin = PasteOutput::new(
-                false,
-                None,
-                Some("ctrl+v".into()),
-                None,
-                None,
-                0,
-                0,
-                false,
-                200,
-            )
-            .with_hyprland_original_window(true, None)
-            .with_hyprland(HyprlandDispatch::with_program_and_session(&prog, true))
-            .with_modifiers_released(true)
-            .with_clipboard_sink(copied_a.clone());
-
-            let chain_a: Vec<Box<dyn TextOutput>> =
-                vec![Box::new(paste_missing_origin), Box::new(PanickingFallback)];
-            let delivered = output_with_fallback_report(&chain_a, "no origin", no_hooks())
-                .await
-                .1
-                .unwrap();
-            assert_eq!(delivered.delivery, Delivery::CopiedWindowChanged);
-            assert_eq!(*copied_a.lock().unwrap(), vec!["no origin"]);
-
-            // Case B: Hyprland guard unavailable (outside Hyprland session).
-            let copied_b = Arc::new(Mutex::new(Vec::new()));
-            let paste_no_hypr = PasteOutput::new(
-                false,
-                None,
-                Some("ctrl+v".into()),
-                None,
-                None,
-                0,
-                0,
-                false,
-                200,
-            )
-            .with_hyprland_original_window(true, Some("0x55ddf20557b0".into()))
-            .with_hyprland(HyprlandDispatch::with_program_and_session(&prog, false))
-            .with_modifiers_released(true)
-            .with_clipboard_sink(copied_b.clone());
-
-            let chain_b: Vec<Box<dyn TextOutput>> =
-                vec![Box::new(paste_no_hypr), Box::new(PanickingFallback)];
-            let delivered = output_with_fallback_report(&chain_b, "no hyprland", no_hooks())
-                .await
-                .1
-                .unwrap();
-            assert_eq!(delivered.delivery, Delivery::CopiedWindowChanged);
-            assert_eq!(*copied_b.lock().unwrap(), vec!["no hyprland"]);
-            assert!(calls(&log).is_empty());
-        }
-
-        #[tokio::test]
-        async fn guarded_paste_copies_when_physical_modifier_is_held() {
-            let dir = tempfile::tempdir().unwrap();
-            let (prog, log) = fake_hyprctl(
-                dir.path(),
-                r#"case "$1" in
-                    activewindow) echo '{"address":"0x55ddf20557b0","mapped":true,"hidden":false}' ;;
-                    dispatch) echo ok ;;
-                esac"#,
-            );
-            let copied = Arc::new(Mutex::new(Vec::new()));
-            let paste = PasteOutput::new(
-                false,
-                None,
-                Some("ctrl+v".into()),
-                None,
-                Some(vec![OutputDriver::Hyprland]),
-                0,
-                0,
-                false,
-                200,
-            )
-            .with_hyprland_original_window(true, Some("0x55ddf20557b0".into()))
-            .with_hyprland(HyprlandDispatch::with_program_and_session(&prog, true))
-            .with_modifiers_released(false)
-            .with_clipboard_sink(copied.clone());
-
-            let chain: Vec<Box<dyn TextOutput>> =
-                vec![Box::new(paste), Box::new(PanickingFallback)];
-            let delivered = output_with_fallback_report(&chain, "mod held", no_hooks())
-                .await
-                .1
-                .unwrap();
-            assert_eq!(delivered.delivery, Delivery::CopiedWindowChanged);
-            assert_eq!(*copied.lock().unwrap(), vec!["mod held"]);
-            assert_eq!(calls(&log), vec!["activewindow|-j"]);
-        }
-
-        #[tokio::test]
-        async fn default_off_leaves_hyprland_paste_behavior_unchanged() {
-            let dir = tempfile::tempdir().unwrap();
-            let (prog, log) = fake_hyprctl(dir.path(), "echo ok");
-            let copied = Arc::new(Mutex::new(Vec::new()));
-            let paste = PasteOutput::new(
-                false,
-                None,
-                Some("ctrl+v".into()),
-                None,
-                Some(vec![OutputDriver::Hyprland]),
-                0,
-                0,
-                false,
-                200,
-            )
-            .with_hyprland_original_window(false, None)
-            .with_hyprland(HyprlandDispatch::with_program_and_session(&prog, true))
-            .with_modifiers_released(false)
-            .with_clipboard_sink(copied.clone());
-
-            paste.output("default off").await.unwrap();
-            assert_eq!(*copied.lock().unwrap(), vec!["default off"]);
-            // Never queried activewindow; dispatched directly via Hyprland.
-            assert_eq!(
-                calls(&log),
-                vec![r#"dispatch|hl.dsp.send_shortcut({ mods = "CTRL", key = "v" })"#]
-            );
         }
     }
 }

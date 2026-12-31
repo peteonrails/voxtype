@@ -184,8 +184,8 @@ fn run_loaded_worker<R: Read, W: Write>(
     let sample_count = (count_word & !TIMED_FLAG) as usize;
 
     // Validate sample count (prevent OOM from malformed input)
-    // Max 2 hours at 16kHz = 115,200,000 samples = ~460MB, well under TIMED_FLAG
-    const MAX_SAMPLES: usize = 16000 * 60 * 120;
+    // Max 10 minutes at 16kHz = 9,600,000 samples = ~38MB
+    const MAX_SAMPLES: usize = 16000 * 60 * 10;
     if sample_count > MAX_SAMPLES {
         write_loaded_response(
             &mut stdout_lock,

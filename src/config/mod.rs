@@ -10,7 +10,6 @@ mod api;
 mod audio;
 mod default_config;
 mod dictation;
-mod eager;
 mod engines;
 mod history;
 mod hotkey;
@@ -34,9 +33,7 @@ mod whisper;
 mod xkb_hint;
 
 pub use api::{ApiConfig, ApiOverrides, DEFAULT_API_PORT};
-pub use audio::{
-    AudioConfig, AudioFeedbackConfig, DeadInputConfig, MAX_PRE_ROLL_MS, MAX_WARM_MIC_SECS,
-};
+pub use audio::{AudioConfig, AudioFeedbackConfig, DeadInputConfig};
 pub use default_config::{
     default_config_content, generated_config_content, new_config_content, DEFAULT_CONFIG,
 };
@@ -44,22 +41,20 @@ pub use dictation::{
     cloud_engine_names, cloud_not_configured, local_engine_names, validate_setup_engine,
     DictationConfig, DictationSource, ProfileEngine, SetupEngine,
 };
-pub use eager::EagerConfig;
 pub use engines::credentials;
 pub(crate) use engines::EngineLanguage;
 pub use engines::{
     openvino_driver_packages, AssemblyAiConfig, CohereConfig, DeepgramConfig, DolphinConfig,
     ElevenLabsCommitStrategy, ElevenLabsConfig, ElevenLabsMode, ElevenLabsRegion, EngineInfo,
     EngineLocation, EngineSection, GgufConfig, MoonshineConfig, OmnilingualConfig, OpenVinoConfig,
-    ParaformerConfig, ParakeetConfig, ParakeetModelType, ParakeetStreamingMode, SenseVoiceConfig,
-    SonioxConfig, TinyAsrConfig, TranscriptionEngine, XaiConfig, ASSEMBLYAI_API_KEY_ENV_VARS,
-    ASSEMBLYAI_DEFAULT_ENDPOINT, ASSEMBLYAI_KEY, ASSEMBLYAI_LANGUAGES, ASSEMBLYAI_MODEL_NAME,
-    ASSEMBLYAI_REWRITE_MODES, COHERE_TRANSCRIPT_MODES, DEEPGRAM_API_KEY_ENV_VARS,
-    DEEPGRAM_DEFAULT_LANGUAGE, DEEPGRAM_DEFAULT_MODEL, DEEPGRAM_KEY, DEFAULT_ELEVENLABS_MODEL,
-    DEFAULT_ELEVENLABS_REALTIME_MODEL, DEFAULT_TINYASR_BEAM_SIZE, DEFAULT_TINYASR_MODEL,
-    ELEVENLABS_API_KEY_ENV_VARS, ELEVENLABS_COMMIT_STRATEGIES, ELEVENLABS_KEY, ELEVENLABS_MODES,
-    ELEVENLABS_REGIONS, PARAKEET_STREAMING_MODES, SONIOX_KEY, SONIOX_REGIONS, XAI_API_KEY_ENV_VARS,
-    XAI_DEFAULT_ENDPOINT, XAI_KEY, XAI_MODEL_NAME,
+    ParaformerConfig, ParakeetConfig, ParakeetModelType, SenseVoiceConfig, SonioxConfig,
+    TranscriptionEngine, XaiConfig, ASSEMBLYAI_API_KEY_ENV_VARS, ASSEMBLYAI_DEFAULT_ENDPOINT,
+    ASSEMBLYAI_KEY, ASSEMBLYAI_LANGUAGES, ASSEMBLYAI_MODEL_NAME, ASSEMBLYAI_REWRITE_MODES,
+    COHERE_TRANSCRIPT_MODES, DEEPGRAM_API_KEY_ENV_VARS, DEEPGRAM_DEFAULT_LANGUAGE,
+    DEEPGRAM_DEFAULT_MODEL, DEEPGRAM_KEY, DEFAULT_ELEVENLABS_MODEL,
+    DEFAULT_ELEVENLABS_REALTIME_MODEL, ELEVENLABS_API_KEY_ENV_VARS, ELEVENLABS_COMMIT_STRATEGIES,
+    ELEVENLABS_KEY, ELEVENLABS_MODES, ELEVENLABS_REGIONS, SONIOX_KEY, SONIOX_REGIONS,
+    XAI_API_KEY_ENV_VARS, XAI_DEFAULT_ENDPOINT, XAI_KEY, XAI_MODEL_NAME,
 };
 pub use engines::{
     CloudUploadFormat, VoxtypeCloudConfig, VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT_ENV,
@@ -95,11 +90,7 @@ pub use status::{ResolvedIcons, StatusConfig, StatusIconOverrides};
 pub use streaming::{StreamingConfig, StreamingRecoveryConfig};
 pub use text::TextConfig;
 pub use vad::{VadBackend, VadConfig};
-pub use whisper::{
-    format_language_weights, normalize_language_weight_key, parse_language_weights,
-    parse_remote_keywords, validate_language_weight_value, validate_language_weights,
-    RemoteAudioFormat, WhisperConfig, WhisperMode, WhisperModelOverride,
-};
+pub use whisper::{RemoteAudioFormat, WhisperConfig, WhisperMode};
 pub use xkb_hint::{default_language_to_layout, AppliedLanguageXkbHint};
 
 pub(super) fn default_true() -> bool {

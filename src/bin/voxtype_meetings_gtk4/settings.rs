@@ -2240,7 +2240,15 @@ impl App {
             }
             info.append(&title_row);
 
-            info.append(&dim(&entry.meta_line()));
+            let mut meta_parts = vec![if entry.installed {
+                "installed".to_string()
+            } else {
+                "not downloaded".to_string()
+            }];
+            if let Some(lic) = &entry.license {
+                meta_parts.push(format!("License: {lic}"));
+            }
+            info.append(&dim(&meta_parts.join("  \u{b7}  ")));
             outer.append(&info);
 
             let is_downloading = active_dl

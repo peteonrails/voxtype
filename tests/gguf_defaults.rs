@@ -168,52 +168,6 @@ fn parakeet_gguf_accepts_native_streaming_in_v2() {
     );
 }
 
-#[test]
-fn moonshine_streaming_gguf_accepts_streaming_and_reports_capability() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = dir.path().join("data/voxtype/models");
-    std::fs::create_dir_all(&store).unwrap();
-    let model_name = "moonshine-streaming-small-Q8_0.gguf";
-    let mut file = std::fs::File::create(store.join(model_name)).unwrap();
-    file.set_len(198_506_848).unwrap();
-    use std::io::Write;
-    file.write_all(b"GGUF").unwrap();
-
-    let path = dir.path().join("config.toml");
-    std::fs::write(
-        &path,
-        format!(
-            "engine = \"gguf\"\n[gguf]\nmodel = {:?}\narchitecture = \"moonshine_streaming\"\nlanguage = \"en\"\nstreaming = true\n",
-            model_name
-        ),
-    )
-    .unwrap();
-
-    let result = invoke(dir.path(), &["config", "validate-selection"]);
-    assert!(
-        result.status.success(),
-        "Moonshine Streaming Small with streaming = true must validate cleanly: {}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
-    let models: serde_json::Value =
-        serde_json::from_str(&cli(dir.path(), &["info", "models", "--json"])).unwrap();
-    let gguf_models = models["engines"]["gguf"]["models"].as_array().unwrap();
-    let ms = gguf_models
-        .iter()
-        .find(|m| m["name"] == model_name)
-        .expect("moonshine-streaming-small in info models --json");
-    assert_eq!(ms["supports_streaming"], true);
-    assert_eq!(ms["streaming_capability"], "streaming + offline");
-
-    let base = gguf_models
-        .iter()
-        .find(|m| m["name"] == "moonshine-base-Q8_0.gguf")
-        .expect("moonshine-base in info models --json");
-    assert_eq!(base["supports_streaming"], false);
-    assert_eq!(base["streaming_capability"], "offline only");
-}
-
 /// voxtype-bin-rc left /usr/bin/voxtype on voxtype-avx512, whose worker has
 #[test]
 fn legacy_cli_selection_and_schema_do_not_migrate_explicit_models() {

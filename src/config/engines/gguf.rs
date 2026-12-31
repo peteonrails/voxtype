@@ -1,8 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-/// Shared native `voxasr` GGUF engine for curated GGUF families (offline
-/// inference for all supported checkpoints, plus native live streaming for
-/// `moonshine_streaming`).
+/// Shared offline transcribe.cpp engine for curated GGUF families that do not
+/// have a legacy Voxtype runtime.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct GgufConfig {
     #[serde(default)]

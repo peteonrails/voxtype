@@ -11,7 +11,7 @@ pub enum ConfigAction {
         Sets `engine` and `<ENGINE>.model` together, so a frontend can move \
         from one engine's model to another's in a single validated save. \
         Works for every local engine `voxtype config set engine` accepts: \
-        whisper, parakeet, cohere, gguf, and tinyasr. The model must already be \
+        whisper, parakeet, cohere, and gguf. The model must already be \
         downloaded (`voxtype info models` shows what is installed), and \
         the engine must be compiled into this binary.\n\n\
         Nothing is written when the selection is refused: the config file is \

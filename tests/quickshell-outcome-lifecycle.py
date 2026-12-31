@@ -44,8 +44,6 @@ ShellRoot {
   tests.check(s.flashing&&s.flashText==="Copied to clipboard"&&s.flashIcon==="done","no text field result says the text was copied");s.destroy();
   s=factory.createObject(tests);s.outcome=tests.outcome(now,false,"copied_password_field");
   tests.check(s.flashing&&s.flashText==="Copied to clipboard","password field result says the text was copied");s.destroy();
-  s=factory.createObject(tests);s.outcome=tests.outcome(now,false,"copied_window_changed");
-  tests.check(s.flashing&&s.flashText==="Copied to clipboard"&&s.flashIcon==="done","window changed result says the text was copied");s.destroy();
   s=factory.createObject(tests);s.outcome=tests.outcome(now,false,"no_input");tests.check(s.flashing && s.flashText === "Microphone silent","dead input names the microphone failure");s.destroy();
   s=factory.createObject(tests);s.session={started_at_ms:now,max_duration_secs:60};s.session=null;
   s.outcome=tests.outcome(now-1000,false);tests.check(!s.flashing,"older result rejected after latest session metadata clears");s.destroy();

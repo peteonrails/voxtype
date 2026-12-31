@@ -118,7 +118,6 @@ pub const ENGINE_NAMES: &[&str] = &[
     "omnilingual",
     "cohere",
     "gguf",
-    "tinyasr",
     "openvino",
     "deepgram",
     "xai",
@@ -226,14 +225,12 @@ fn set_engine_with_models(
         let model =
             crate::model_selection::select_engine_model_in(name, retained.as_deref(), models_dir)
                 .map_err(ConfigSetError::IncompatibleModel)?;
-        let streaming = editor.get_bool(name, "streaming").unwrap_or_else(|| {
-            editor
-                .get_string(name, "streaming")
-                .and_then(|s| crate::config::ParakeetStreamingMode::parse(&s))
-                .is_some_and(|m| m.is_enabled())
-        });
-        crate::model_selection::validate_mode(name, &model, streaming)
-            .map_err(ConfigSetError::IncompatibleModel)?;
+        crate::model_selection::validate_mode(
+            name,
+            &model,
+            editor.get_bool(name, "streaming").unwrap_or(false),
+        )
+        .map_err(ConfigSetError::IncompatibleModel)?;
         crate::model_selection::validate_ready(name, &model)
             .map_err(ConfigSetError::IncompatibleModel)?;
         editor.set_string(name, "model", &model);
@@ -764,17 +761,6 @@ pub fn set_key(path: PathBuf, key: &str, raw: &str) -> Result<SetOutcome, Config
     let mut editor = ConfigEditor::load_from_path(path)?;
     let lard_before = lard_problem(&editor);
     schema::apply(&mut editor, &found, &value);
-    if key == "hotkey.additional_keys" {
-        // Normalize array shorthand `key = ["INSERT", "RIGHTALT"]` to its
-        // primary string key so the written `additional_keys` isn't polluted
-        // by the stale array tail on reload.
-        if let Some(primary) = editor
-            .get_string_list("hotkey", "key")
-            .and_then(|mut list| list.drain(..).next())
-        {
-            editor.set_string("hotkey", "key", &primary);
-        }
-    }
     if key == "gguf.model" {
         if let Some(metadata) =
             crate::setup::model::find_pending_gguf_model(raw).filter(|entry| entry.runnable)
@@ -791,14 +777,12 @@ pub fn set_key(path: PathBuf, key: &str, raw: &str) -> Result<SetOutcome, Config
         let model = editor
             .get_string("parakeet", "model")
             .unwrap_or_else(|| crate::model_catalog::default_model("parakeet").into());
-        let streaming = editor.get_bool("parakeet", "streaming").unwrap_or_else(|| {
-            editor
-                .get_string("parakeet", "streaming")
-                .and_then(|s| crate::config::ParakeetStreamingMode::parse(&s))
-                .is_some_and(|m| m.is_enabled())
-        });
-        crate::model_selection::validate_mode("parakeet", &model, streaming)
-            .map_err(ConfigSetError::IncompatibleModel)?;
+        crate::model_selection::validate_mode(
+            "parakeet",
+            &model,
+            editor.get_bool("parakeet", "streaming").unwrap_or(false),
+        )
+        .map_err(ConfigSetError::IncompatibleModel)?;
     }
     if key.starts_with("gguf.") {
         let candidate = editor.candidate_config()?;
@@ -843,15 +827,7 @@ pub fn unset_key(path: PathBuf, key: &str) -> Result<SetOutcome, ConfigSetError>
 
     let mut editor = ConfigEditor::load_from_path(path)?;
     let lard_before = lard_problem(&editor);
-    let mut changed = editor.remove_key(table, field);
-    if key == "hotkey.additional_keys" {
-        if let Some(list) = editor.get_string_list("hotkey", "key") {
-            if list.len() > 1 {
-                editor.set_string("hotkey", "key", &list[0]);
-                changed = true;
-            }
-        }
-    }
+    let changed = editor.remove_key(table, field);
     if changed {
         editor.save()?;
     }
@@ -935,8 +911,8 @@ mod tests {
 engine = "gguf"
 
 [gguf]
-model = "/models/moonshine-base-Q8_0.gguf"
-architecture = "moonshine"
+model = "/models/moonshine-streaming-small-Q8_0.gguf"
+architecture = "moonshine_streaming"
 language = "en"
 streaming = false # offline is intentional
 "#;
@@ -944,31 +920,6 @@ streaming = false # offline is intentional
         let error = set_key(path.clone(), "gguf.streaming", "true").unwrap_err();
         assert!(error.to_string().contains("offline only"), "{error}");
         assert_eq!(fs::read_to_string(path).unwrap(), original);
-    }
-
-    #[test]
-    fn moonshine_streaming_gguf_accepts_streaming_true() {
-        let dir = tempfile::tempdir().unwrap();
-        let model_path = dir.path().join("moonshine-streaming-small-Q8_0.gguf");
-        let checkpoint =
-            crate::setup::model::find_gguf_model("moonshine-streaming-small-Q8_0.gguf").unwrap();
-        let mut model_file = fs::File::create(&model_path).unwrap();
-        model_file.write_all(b"GGUF").unwrap();
-        model_file.set_len(checkpoint.size).unwrap();
-
-        let original = format!(
-            "# keep this exact comment\nengine = \"gguf\"\n\n[gguf]\nmodel = {:?}\narchitecture = \"moonshine_streaming\"\nlanguage = \"en\"\nstreaming = false # enable live streaming\n",
-            model_path.to_str().unwrap()
-        );
-        let config_path = dir.path().join("config.toml");
-        fs::write(&config_path, &original).unwrap();
-
-        let outcome = set_key(config_path.clone(), "gguf.streaming", "true").unwrap();
-        assert_eq!(outcome.key, "gguf.streaming");
-        assert!(outcome.changed);
-        let updated = fs::read_to_string(&config_path).unwrap();
-        assert!(updated.contains("# keep this exact comment"), "{updated}");
-        assert!(updated.contains("streaming = true"), "{updated}");
     }
 
     #[test]
@@ -1545,59 +1496,6 @@ gguf_backend = "cpu"
             reload(&path).output.streaming_commit,
             crate::config::StreamingCommit::Live
         );
-    }
-
-    #[test]
-    fn set_key_sets_wl_ime_type_driver_and_timeout() {
-        let (_dir, path) = full_config();
-        set_key(
-            path.clone(),
-            "output.driver_order",
-            "wl-ime-type, clipboard",
-        )
-        .unwrap();
-        set_key(path.clone(), "output.wl_ime_type_timeout_ms", "1500").unwrap();
-
-        let cfg = reload(&path);
-        assert_eq!(
-            cfg.output.driver_order,
-            Some(vec![
-                crate::config::OutputDriver::WlImeType,
-                crate::config::OutputDriver::Clipboard,
-            ])
-        );
-        assert_eq!(cfg.output.wl_ime_type_timeout_ms, 1500);
-    }
-
-    #[test]
-    fn set_key_sets_hyprland_require_original_window() {
-        let (_dir, path) = full_config();
-        assert!(!reload(&path).output.hyprland_require_original_window);
-        set_key(
-            path.clone(),
-            "output.hyprland_require_original_window",
-            "true",
-        )
-        .unwrap();
-        assert!(reload(&path).output.hyprland_require_original_window);
-    }
-
-    #[test]
-    fn set_key_sets_vad_streaming_check() {
-        let (_dir, path) = full_config();
-        assert!(!reload(&path).vad.streaming_check);
-        set_key(path.clone(), "vad.streaming_check", "true").unwrap();
-        assert!(reload(&path).vad.streaming_check);
-    }
-
-    #[test]
-    fn set_key_sets_output_post_process_enabled() {
-        let (_dir, path) = full_config();
-        assert!(reload(&path).output.post_process_enabled);
-        set_key(path.clone(), "output.post_process_enabled", "false").unwrap();
-        assert!(!reload(&path).output.post_process_enabled);
-        set_key(path.clone(), "output.post_process_enabled", "true").unwrap();
-        assert!(reload(&path).output.post_process_enabled);
     }
 
     #[test]
@@ -2704,85 +2602,5 @@ type_delay_ms = 5
             after.contains("# keep this replacements comment"),
             "comment lost: {after}"
         );
-    }
-
-    #[test]
-    fn hotkey_additional_keys_set_and_unset_normalize_key_array_shorthand() {
-        let (_dir, path) = temp_config("[hotkey]\nkey = [\"INSERT\", \"RIGHTALT\"]\n");
-        let initial = reload(&path);
-        assert_eq!(initial.hotkey.key, "INSERT");
-        assert_eq!(initial.hotkey.additional_keys, vec!["RIGHTALT"]);
-
-        set_key(path.clone(), "hotkey.additional_keys", "F13, F14").unwrap();
-        let updated = reload(&path);
-        assert_eq!(updated.hotkey.key, "INSERT");
-        assert_eq!(updated.hotkey.additional_keys, vec!["F13", "F14"]);
-
-        // Unsetting clears additional_keys
-        let unset = unset_key(path.clone(), "hotkey.additional_keys").unwrap();
-        assert!(unset.changed);
-        let cleared = reload(&path);
-        assert_eq!(cleared.hotkey.key, "INSERT");
-        assert!(cleared.hotkey.additional_keys.is_empty());
-
-        // Unsetting on a config that only used `key = [...]` also collapses it
-        let (_dir2, path2) = temp_config("[hotkey]\nkey = [\"INSERT\", \"RIGHTALT\"]\n");
-        let unset2 = unset_key(path2.clone(), "hotkey.additional_keys").unwrap();
-        assert!(unset2.changed);
-        let collapsed = reload(&path2);
-        assert_eq!(collapsed.hotkey.key, "INSERT");
-        assert!(collapsed.hotkey.additional_keys.is_empty());
-    }
-
-    #[test]
-    fn tinyasr_engine_keys_and_select_model_round_trip() {
-        let (_dir, path) = temp_config("[hotkey]\nkey = \"HOME\"\n");
-        set_engine(path.clone(), "tinyasr").unwrap();
-        let cfg = reload(&path);
-        assert_eq!(cfg.engine, TranscriptionEngine::TinyAsr);
-        assert_eq!(cfg.model_name(), "en-ru-uk.tzf");
-
-        set_key(path.clone(), "tinyasr.language", "sr-Latn,hr").unwrap();
-        set_key(path.clone(), "tinyasr.beam_size", "2").unwrap();
-        set_key(path.clone(), "tinyasr.streaming", "true").unwrap();
-        set_key(path.clone(), "tinyasr.initial_prompt", "Voxtype, PipeWire").unwrap();
-        assert!(set_key(path.clone(), "tinyasr.beam_size", "0").is_err());
-
-        let updated = reload(&path);
-        let ta = updated.tinyasr.as_ref().unwrap();
-        assert_eq!(
-            ta.language,
-            crate::config::LanguageConfig::Multiple(vec!["sr-Latn".into(), "hr".into()])
-        );
-        assert_eq!(ta.beam_size, 2);
-        assert!(ta.streaming);
-        assert_eq!(ta.initial_prompt.as_deref(), Some("Voxtype, PipeWire"));
-
-        // select_model_in validates on-disk `.tzf` magic & size.
-        let models = tempfile::tempdir().unwrap();
-        assert!(select_model_in(
-            path.clone(),
-            "tinyasr",
-            "fr-de.tzf",
-            None,
-            models.path(),
-            false
-        )
-        .is_err());
-
-        let pack = crate::setup::model::find_tinyasr_model("fr-de.tzf").unwrap();
-        let f = fs::File::create(models.path().join(pack.name)).unwrap();
-        (&f).write_all(b"TZF7").unwrap();
-        f.set_len(pack.size).unwrap();
-        select_model_in(
-            path.clone(),
-            "tinyasr",
-            "fr-de.tzf",
-            None,
-            models.path(),
-            false,
-        )
-        .unwrap();
-        assert_eq!(reload(&path).model_name(), "fr-de.tzf");
     }
 }

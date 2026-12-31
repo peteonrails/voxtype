@@ -2,43 +2,11 @@
 
 All notable changes to Voxtype are documented in this file.
 
-## [2.1.0-rc.1] - 2026-12-31
+## [Unreleased]
 
-### Engines (`voxasr` `f0869a60`)
+### Default model for new installs
 
-- Add native Telegram TinyASR backend (`engine = "tinyasr"`, `[tinyasr]`, `VOXTYPE_TINYASR_*`) backed by `voxasr-tinyasr`, offering 37 compact Apache-2.0 INT4 Zipformer `.tzf` packs (35-48 MiB each, 75+ languages) hosted on `models.voxtype.io`, with offline, word-timed, and native streaming transcription plus automatic language detection via `tinylid.bin` and shared `ggml-silero-vad.bin` reuse (`#1303`).
-- Wire Moonshine Streaming Small (`moonshine-streaming-small-Q8_0.gguf`) for native CPU and Vulkan offline and stateful live streaming (`[gguf] streaming = true`) with consistent streaming capability labels across CLI, TUI, and GTK4 settings while continuing to reject offline-only GGUF checkpoints when streaming is enabled (`#1011`).
-- Support Handy `stt.qwen3_asr.*` GGUF metadata and explicit 30-language hinting so `Qwen3-ASR-0.6B-Q8_0.gguf` and `Qwen3-ASR-1.7B-Q8_0.gguf` load natively on both CPU and Vulkan GPU (`#1310`).
-- Wire `[cohere] streaming = true` and `[parakeet] streaming = true` (`"native"` / `"window"`) into sliding-window streaming without Whisper hallucination filtering (`#911`).
-- Generalize eager background chunk processing into shared `[eager]` config (`enabled`, `chunk_secs`) across engines with deprecated `[whisper]` fallback and unified stop handling (`#1203`).
-
-### Long recordings and model accuracy
-
-- Split Whisper recordings longer than 30 seconds at quiet boundaries with cumulative segment timestamps, detect and retry repeated n-gram hallucination loops, and raise worker sample limits to 2 hours (`#1052`, `#826`).
-- Lower default `[parakeet] max_window_secs` from 240s to 60s with quiet-boundary windowing and timestamp-preserving overlap word merges to prevent mid-file drops on long Parakeet recordings (`#1053`).
-- Add per-model `[whisper.overrides."<model>"]` overrides for `language`, `initial_prompt`, and `translate` (`#855`).
-- Add `[whisper] language_weights` (`--language-weights`, `VOXTYPE_LANGUAGE_WEIGHTS`) for weighted constrained Whisper language detection (`#1211`).
-- Add `[whisper] remote_keywords` (`--remote-keywords`, `VOXTYPE_REMOTE_KEYWORDS`) sending `keywords[]` and `languages[]` fields for OpenAI `gpt-transcribe*` remote endpoints (`#768`).
 - Default new installs, `voxtype setup first-run`, fresh Parakeet selections, and `voxtype setup --download` (without `--model`) to `parakeet-ultra-Q4_K_M.gguf` (486 MB, 25 European languages with automatic language detection). Existing `config.toml` files keep their configured model unchanged.
-
-### Dictation capture, recovery, and lifecycle
-
-- Add `voxtype record recover` to re-transcribe the last cancelled take from a 10-minute in-memory buffer while honoring `[history] paused` and `exclude_apps` (`#1193`).
-- Add `[audio] warm_mic_secs` and `[audio] pre_roll_ms` rolling pre-roll buffering to prevent clipped first syllables, plus a >200 ms cold-start PipeWire wake-up warning (`#1191`, `#817`).
-- Add `[inference] unload_after_idle_secs` (`--unload-after-idle-secs`, `VOXTYPE_UNLOAD_AFTER_IDLE_SECS`) to unload resident local models after idle timeout and reload transparently on the next recording (`#940`).
-- Add opt-in `[vad] streaming_check = true` (`--vad-streaming-check`, `VOXTYPE_VAD_STREAMING_CHECK`) for incremental Silero VAD scoring during batch recording with SHA-256 prefix verification (`#1276`).
-- Allow cancelling and skipping post-processing via `voxtype record stop --no-post-process`, per-recording `--post-process` / `--no-post-process`, global `[output] post_process_enabled`, and Unix process-group termination (`#924`).
-- Use channel-only streaming audio capture (`CaptureRetention::ChannelOnly`) when neither `streaming_recovery` nor `streaming_final_pass` needs a retained full PCM buffer (`#953`).
-- Support multiple hotkeys for the same action via `[hotkey] additional_keys` and `key = [...]` TOML array shorthand on Linux and macOS (`#1093`).
-
-### Output, desktop, OSD, CLI, and packaging
-
-- Add `voxtype transcribe --format json` segment timestamps (`#700`) and `--result-json <path>` atomic `0600` structured result files (`#1152`).
-- Add opt-in `[output] hyprland_require_original_window` paste guard leaving transcripts on the clipboard with a `copied_window_changed` outcome when window focus changes (`#1153`).
-- Add opt-in `wl-ime-type` Wayland `input-method-v2` output driver (`#1298`).
-- Add opt-in lightweight software-rendered `voxtype-osd-native` (`wl_shm` + `fontdue`, ~4 MiB binary with no GPU runtime dependencies, `#1271`, thanks `@mturilin`).
-- Add two-click delete, right-click menu actions, and inline rename for meetings in the Quickshell meeting view (`#1299`).
-- Replace `fpm` with `nFPM` in `scripts/package.sh` and `nfpm.yaml`, adding `.deb`, `.rpm`, and `.pkg.tar.zst` package builds directly in Linux release CI (`#1312`, `#1314`, thanks `@jidckii`).
 
 ### Linux output and desktop fixes
 
@@ -47,6 +15,10 @@ All notable changes to Voxtype are documented in this file.
 - Keep `fallback_to_clipboard = true` in `mode = "type"` strictly on `ClipboardOutput` instead of inserting automatic `PasteOutput` (`Ctrl+V`), and keep an explicit `driver_order` that filters to zero typing drivers narrowed to clipboard (`#1308`, thanks `@xxtj1xx`).
 - Release the `watch::Sender::borrow()` read guard before mutating guidance state in the tray D-Bus handler so clicking "Dismiss reminder" never deadlocks the system tray (`#1309`).
 - Name desktop entries after their Wayland window `app_id` (`io.voxtype.Settings.desktop`, `io.voxtype.Meetings.desktop`, `io.voxtype.History.desktop`) so KDE Plasma and other Wayland compositors display the Voxtype taskbar icon (`#1318`, thanks `@jidckii`).
+
+### Engines (`voxasr`)
+
+- Bump `voxasr` to `864c5105` to support Handy `stt.qwen3_asr.*` GGUF metadata and explicit 30-language hinting so `Qwen3-ASR-0.6B-Q8_0.gguf` and `Qwen3-ASR-1.7B-Q8_0.gguf` load natively on both CPU and Vulkan GPU (`#1310`).
 
 ### macOS fixes
 

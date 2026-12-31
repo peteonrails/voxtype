@@ -30,33 +30,12 @@ use crate::llm::{self, omarchy::OmarchyEnv, ChatRequest, Endpoint, LlmConfig, Ll
 use crate::output::deferred_notice::{self, Notice};
 use crate::text::vocabulary::Vocabulary;
 use serde::Deserialize;
-use std::future::Future;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time::timeout;
-
-/// User-initiated control signal for interrupting an in-flight post-process step (#924).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PostProcessControl {
-    /// Abort post-processing, kill the command's process group, and discard the transcript.
-    Cancel,
-    /// Abort post-processing, kill the command's process group, and deliver the raw transcript.
-    Skip,
-}
-
-/// Outcome of [`PostProcessor::process_cancellable`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PostProcessResult {
-    /// Post-processing completed normally (or fell back to original text on error/timeout).
-    Completed(String),
-    /// Interrupted by [`PostProcessControl::Skip`]; deliver the raw unprocessed text.
-    Skipped,
-    /// Interrupted by [`PostProcessControl::Cancel`]; discard the transcript and reset to idle.
-    Cancelled,
-}
 
 /// Post-processor that runs an external command on transcribed text
 pub struct PostProcessor {
@@ -441,37 +420,10 @@ impl PostProcessor {
         context: Option<&str>,
         vocabulary: Option<&Vocabulary>,
     ) -> String {
-        match self
-            .process_cancellable(text, context, vocabulary, std::future::pending())
-            .await
-        {
-            PostProcessResult::Completed(s) => s,
-            PostProcessResult::Skipped | PostProcessResult::Cancelled => text.to_string(),
-        }
-    }
-
-    /// Process text like [`Self::process_with_vocabulary`], while also
-    /// listening for a [`PostProcessControl`] cancel or skip signal (#924).
-    ///
-    /// On cancel, skip, or timeout, the shell command's entire Unix process
-    /// group is terminated so subprocesses (such as `curl` or `ollama`) do
-    /// not linger in the background. When the command completes normally, the
-    /// process group is left untouched so forked helpers (such as `wl-copy`)
-    /// survive.
-    pub async fn process_cancellable(
-        &self,
-        text: &str,
-        context: Option<&str>,
-        vocabulary: Option<&Vocabulary>,
-        control: impl Future<Output = PostProcessControl>,
-    ) -> PostProcessResult {
         let result = match &self.llm {
-            Some(llm) => {
-                self.execute_model_cancellable(llm, text, context, control)
-                    .await
-            }
+            Some(llm) => self.execute_model(llm, text, context).await,
             None => {
-                self.execute_command_cancellable(text, context, vocabulary, control)
+                self.execute_command_with_env(text, context, vocabulary)
                     .await
             }
         };
@@ -491,7 +443,7 @@ impl PostProcessor {
                             tracing::debug!("Edit list rejected: {}", e);
                             let (kind, notice) = self.failure_notice(&e);
                             self.report(kind, notice);
-                            return PostProcessResult::Completed(text.to_string());
+                            return text.to_string();
                         }
                     }
                 } else {
@@ -502,11 +454,11 @@ impl PostProcessor {
                         "Post-process command returned empty output, using original text"
                     );
                     self.report("empty", self.empty_output_notice());
-                    PostProcessResult::Completed(text.to_string())
+                    text.to_string()
                 } else if processed.is_empty() {
                     tracing::debug!("Post-process command returned empty output");
                     self.succeeded();
-                    PostProcessResult::Completed(String::new())
+                    String::new()
                 } else {
                     self.succeeded();
                     tracing::debug!(
@@ -514,16 +466,8 @@ impl PostProcessor {
                         text.len(),
                         processed.len()
                     );
-                    PostProcessResult::Completed(processed)
+                    processed
                 }
-            }
-            Err(PostProcessError::Interrupted(PostProcessControl::Cancel)) => {
-                tracing::debug!("Post-process interrupted by cancel");
-                PostProcessResult::Cancelled
-            }
-            Err(PostProcessError::Interrupted(PostProcessControl::Skip)) => {
-                tracing::debug!("Post-process interrupted by skip");
-                PostProcessResult::Skipped
             }
             Err(e) => {
                 // Debug-format the error so a failing command's stderr (it
@@ -533,7 +477,7 @@ impl PostProcessor {
                 tracing::warn!("Post-process command failed: {:?}, using original text", e);
                 let (kind, notice) = self.failure_notice(&e);
                 self.report(kind, notice);
-                PostProcessResult::Completed(text.to_string())
+                text.to_string()
             }
         }
     }
@@ -548,51 +492,26 @@ impl PostProcessor {
 
     /// Clean `text` up with the chat model, under the same timeout as a
     /// command. The request runs off the async runtime.
-    #[cfg(test)]
     async fn execute_model(
         &self,
         llm: &Arc<LlmCleanup>,
         text: &str,
         context: Option<&str>,
     ) -> Result<String, PostProcessError> {
-        self.execute_model_cancellable(llm, text, context, std::future::pending())
-            .await
-    }
-
-    async fn execute_model_cancellable(
-        &self,
-        llm: &Arc<LlmCleanup>,
-        text: &str,
-        context: Option<&str>,
-        control: impl Future<Output = PostProcessControl>,
-    ) -> Result<String, PostProcessError> {
         let ms = self.timeout.as_millis() as u64;
         let (llm, text, context) = (llm.clone(), text.to_string(), context.map(str::to_string));
         let (limit, edit_list) = (self.timeout, self.edit_list);
-        let mut task = tokio::task::spawn_blocking(move || {
+        let task = tokio::task::spawn_blocking(move || {
             llm.clean(&text, context.as_deref(), limit, edit_list)
         });
-        let sleep = tokio::time::sleep(self.timeout);
-        tokio::pin!(control, sleep);
-
-        let answer = tokio::select! {
-            biased;
-            ctrl = &mut control => {
-                task.abort();
-                return Err(PostProcessError::Interrupted(ctrl));
-            }
-            res = &mut task => {
-                res.map_err(|e| PostProcessError::WaitFailed(e.to_string()))?
-                    .map_err(|e| match e {
-                        LlmError::Timeout { .. } => PostProcessError::Timeout(ms),
-                        other => PostProcessError::Llm(other.to_string()),
-                    })?
-            }
-            () = &mut sleep => {
-                task.abort();
-                return Err(PostProcessError::Timeout(ms));
-            }
-        };
+        let answer = timeout(self.timeout, task)
+            .await
+            .map_err(|_| PostProcessError::Timeout(ms))?
+            .map_err(|e| PostProcessError::WaitFailed(e.to_string()))?
+            .map_err(|e| match e {
+                LlmError::Timeout { .. } => PostProcessError::Timeout(ms),
+                other => PostProcessError::Llm(other.to_string()),
+            })?;
         Ok(if self.trim {
             answer.trim().to_string()
         } else {
@@ -600,27 +519,17 @@ impl PostProcessor {
         })
     }
 
-    async fn execute_command_cancellable(
+    async fn execute_command_with_env(
         &self,
         text: &str,
         context: Option<&str>,
         vocabulary: Option<&Vocabulary>,
-        control: impl Future<Output = PostProcessControl>,
     ) -> Result<String, PostProcessError> {
         let mut cmd = Command::new("sh");
         cmd.args(["-c", &self.command])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-
-        #[cfg(unix)]
-        {
-            // Place the shell and all its descendants in a dedicated process
-            // group (PGID == child PID) so cancel, skip, and timeout can kill
-            // the entire tree while normal completion leaves background helpers
-            // untouched (#924).
-            cmd.process_group(0);
-        }
 
         // Always clear to prevent inheriting stale context from parent environment
         cmd.env_remove("VOXTYPE_CONTEXT");
@@ -637,104 +546,21 @@ impl PostProcessor {
             .spawn()
             .map_err(|e| PostProcessError::SpawnFailed(e.to_string()))?;
 
-        #[cfg(unix)]
-        let pgid = child.id().map(|pid| pid as i32);
-        #[cfg(not(unix))]
-        let pgid: Option<i32> = None;
-
-        enum RunOutcome {
-            Completed(std::io::Result<std::process::Output>),
-            TimedOut,
-            Controlled(PostProcessControl),
+        // Write text to stdin
+        if let Some(mut stdin) = child.stdin.take() {
+            // Ignore write errors: the command may not read stdin or may exit
+            // before we finish writing (e.g., `echo` or `head -1`). The command's
+            // exit code and stdout output determine success, not whether it
+            // consumed all of stdin.
+            let _ = stdin.write_all(text.as_bytes()).await;
+            drop(stdin);
         }
 
-        let outcome = {
-            let stdin_pipe = child.stdin.take();
-            let mut stdout_pipe = child.stdout.take();
-            let mut stderr_pipe = child.stderr.take();
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            let input_bytes = text.as_bytes();
-
-            let run_fut = async {
-                let status = {
-                    let write_stdin = async {
-                        if let Some(mut stdin) = stdin_pipe {
-                            // Ignore write errors: the command may exit before reading
-                            // stdin (e.g., `echo` or `head -1`).
-                            let _ = stdin.write_all(input_bytes).await;
-                            drop(stdin);
-                        }
-                    };
-                    let drain = async {
-                        let out = async {
-                            if let Some(pipe) = stdout_pipe.as_mut() {
-                                let _ = pipe.read_to_end(&mut stdout).await;
-                            }
-                        };
-                        let err = async {
-                            if let Some(pipe) = stderr_pipe.as_mut() {
-                                let _ = pipe.read_to_end(&mut stderr).await;
-                            }
-                        };
-                        tokio::join!(out, err);
-                    };
-                    let wait = child.wait();
-                    tokio::pin!(write_stdin, drain, wait);
-
-                    let mut stdin_done = false;
-                    let mut drain_done = false;
-                    loop {
-                        tokio::select! {
-                            () = &mut write_stdin, if !stdin_done => {
-                                stdin_done = true;
-                            }
-                            status = &mut wait => {
-                                if !drain_done {
-                                    let _ = timeout(super::PIPE_DRAIN_GRACE, &mut drain).await;
-                                }
-                                break status?;
-                            }
-                            () = &mut drain, if !drain_done => {
-                                drain_done = true;
-                            }
-                        }
-                    }
-                };
-
-                Ok::<std::process::Output, std::io::Error>(std::process::Output {
-                    status,
-                    stdout,
-                    stderr,
-                })
-            };
-
-            let sleep = tokio::time::sleep(self.timeout);
-            tokio::pin!(run_fut, control, sleep);
-
-            tokio::select! {
-                biased;
-                ctrl = &mut control => RunOutcome::Controlled(ctrl),
-                res = &mut run_fut => RunOutcome::Completed(res),
-                () = &mut sleep => RunOutcome::TimedOut,
-            }
-        };
-
-        let output = match outcome {
-            RunOutcome::Completed(res) => {
-                // Normal completion: DO NOT kill the process group so forked
-                // helpers (e.g. `wl-copy`) stay alive.
-                res.map_err(|e| PostProcessError::WaitFailed(e.to_string()))?
-            }
-            RunOutcome::TimedOut => {
-                terminate_process_group(&mut child, pgid).await;
-                return Err(PostProcessError::Timeout(self.timeout.as_millis() as u64));
-            }
-            RunOutcome::Controlled(ctrl) => {
-                terminate_process_group(&mut child, pgid).await;
-                return Err(PostProcessError::Interrupted(ctrl));
-            }
-        };
+        // Wait for completion with timeout
+        let output = timeout(self.timeout, super::wait_for_shell_output(child))
+            .await
+            .map_err(|_| PostProcessError::Timeout(self.timeout.as_millis() as u64))?
+            .map_err(|e| PostProcessError::WaitFailed(e.to_string()))?;
 
         // Check exit status
         if !output.status.success() {
@@ -756,51 +582,6 @@ impl PostProcessor {
             Ok(processed.trim_end_matches('\n').to_string())
         }
     }
-}
-
-/// Terminate an abandoned post-process shell and its entire process group so
-/// subprocesses (such as `curl` or `ollama`) never linger in the background.
-async fn terminate_process_group(child: &mut tokio::process::Child, pgid: Option<i32>) {
-    #[cfg(unix)]
-    if let Some(pgid) = pgid.filter(|&p| p > 0) {
-        // Polite group SIGTERM first so well-behaved tools can clean up.
-        unsafe {
-            libc::kill(-pgid, libc::SIGTERM);
-        }
-        let mut reaped = timeout(Duration::from_millis(100), child.wait())
-            .await
-            .is_ok();
-        // Escalate to group SIGKILL if the direct child or any descendant in
-        // the process group is still alive.
-        let group_alive = unsafe { libc::kill(-pgid, 0) == 0 };
-        if !reaped || group_alive {
-            unsafe {
-                libc::kill(-pgid, libc::SIGKILL);
-            }
-        }
-        if !reaped {
-            reaped = timeout(Duration::from_secs(1), child.wait()).await.is_ok();
-        }
-        if !reaped {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-        }
-        // Give the kernel a brief moment to finish tearing down SIGKILLed
-        // descendants in the process group.
-        for _ in 0..25 {
-            if unsafe { libc::kill(-pgid, 0) != 0 } {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
-        return;
-    }
-
-    #[cfg(not(unix))]
-    let _ = pgid;
-
-    let _ = child.kill().await;
-    let _ = child.wait().await;
 }
 
 #[derive(Debug, Deserialize)]
@@ -906,8 +687,6 @@ pub enum PostProcessError {
     InvalidEditList(String),
     /// The chat model backend failed; the message names it and the fix
     Llm(String),
-    /// Interrupted by user cancel or skip before completion
-    Interrupted(PostProcessControl),
 }
 
 impl std::fmt::Display for PostProcessError {
@@ -927,12 +706,6 @@ impl std::fmt::Display for PostProcessError {
             Self::InvalidUtf8(e) => write!(f, "output is not valid UTF-8: {}", e),
             Self::InvalidEditList(e) => write!(f, "invalid edit list: {}", e),
             Self::Llm(e) => write!(f, "{}", e),
-            Self::Interrupted(PostProcessControl::Cancel) => {
-                write!(f, "post-processing cancelled")
-            }
-            Self::Interrupted(PostProcessControl::Skip) => {
-                write!(f, "post-processing skipped")
-            }
         }
     }
 }
@@ -1630,142 +1403,6 @@ mod tests {
             notice.body.contains("used as transcribed"),
             "{}",
             notice.body
-        );
-    }
-
-    #[cfg(unix)]
-    fn pid_is_alive(pid: i32) -> bool {
-        if pid <= 0 {
-            return false;
-        }
-        // On Linux, a zombie still answers kill(pid, 0) == 0 until reaped;
-        // inspect /proc/<pid>/stat so zombies count as dead.
-        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            if let Some(after_comm) = stat.rsplit_once(')') {
-                if after_comm.1.trim_start().starts_with('Z') {
-                    return false;
-                }
-            }
-        }
-        unsafe { libc::kill(pid, 0) == 0 }
-    }
-
-    #[cfg(unix)]
-    async fn wait_for_pid_file(path: &std::path::Path) -> i32 {
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        loop {
-            if let Ok(contents) = std::fs::read_to_string(path) {
-                if let Ok(pid) = contents.trim().parse::<i32>() {
-                    if pid > 0 {
-                        return pid;
-                    }
-                }
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "timed out waiting for descendant pid file {}",
-                path.display()
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-
-    #[cfg(unix)]
-    async fn assert_pid_dead_soon(pid: i32, context: &str) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while pid_is_alive(pid) {
-            if std::time::Instant::now() >= deadline {
-                let _ = unsafe { libc::kill(pid, libc::SIGKILL) };
-                panic!("descendant pid {pid} survived {context}");
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn timeout_kills_entire_process_group_including_descendants() {
-        let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("child.pid");
-        // Spawn a background descendant (`sleep 30`) and wait on it, mirroring
-        // a shell script that invokes `curl` or `ollama`.
-        let cmd = format!(
-            "sleep 30 & child=$!; printf '%d\\n' \"$child\" > '{}'; wait \"$child\"",
-            pid_file.display()
-        );
-        let processor = PostProcessor::new(&make_config(&cmd, 250)).without_notices();
-        let out = processor.process("raw text").await;
-        assert_eq!(out, "raw text");
-
-        let child_pid = wait_for_pid_file(&pid_file).await;
-        assert_pid_dead_soon(child_pid, "timeout").await;
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn cancel_and_skip_kill_entire_process_group_including_descendants() {
-        for (control, expected) in [
-            (PostProcessControl::Cancel, PostProcessResult::Cancelled),
-            (PostProcessControl::Skip, PostProcessResult::Skipped),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let pid_file = dir.path().join("child.pid");
-            // Trap SIGTERM inside the descendant so we also verify SIGKILL escalation.
-            let cmd = format!(
-                "sh -c 'trap \"\" TERM; sleep 30' & child=$!; printf '%d\\n' \"$child\" > '{}'; wait \"$child\"",
-                pid_file.display()
-            );
-            let processor = PostProcessor::new(&make_config(&cmd, 10_000)).without_notices();
-            let pid_file_watch = pid_file.clone();
-            let trigger = async move {
-                let _ = wait_for_pid_file(&pid_file_watch).await;
-                control
-            };
-
-            let started = std::time::Instant::now();
-            let result = processor
-                .process_cancellable("raw text", None, None, trigger)
-                .await;
-            assert_eq!(result, expected, "{control:?}");
-            assert!(
-                started.elapsed() < Duration::from_secs(3),
-                "{control:?} took too long: {:?}",
-                started.elapsed()
-            );
-
-            let child_pid = wait_for_pid_file(&pid_file).await;
-            assert_pid_dead_soon(child_pid, &format!("{control:?}")).await;
-        }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn normal_completion_preserves_forked_background_helper() {
-        let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("helper.pid");
-        // Mirrors a script that forks a helper like `wl-copy` in the background
-        // and exits normally with cleaned text on stdout.
-        let cmd = format!(
-            "sleep 15 >/dev/null 2>&1 & printf '%d\\n' \"$!\" > '{}'; tr '[:lower:]' '[:upper:]'",
-            pid_file.display()
-        );
-        let processor = PostProcessor::new(&make_config(&cmd, 5_000)).without_notices();
-        let result = processor
-            .process_cancellable("hello", None, None, std::future::pending())
-            .await;
-        assert_eq!(result, PostProcessResult::Completed("HELLO".to_string()));
-
-        let helper_pid = wait_for_pid_file(&pid_file).await;
-        // Brief pause to prove nothing asynchronously killed the process group.
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        let still_alive = pid_is_alive(helper_pid);
-        // Clean up the test helper process so the test leaves no stray sleep behind.
-        unsafe {
-            libc::kill(helper_pid, libc::SIGKILL);
-        }
-        assert!(
-            still_alive,
-            "normal completion must NOT kill forked background helpers (like wl-copy)"
         );
     }
 }

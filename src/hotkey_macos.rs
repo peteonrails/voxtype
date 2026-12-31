@@ -8,18 +8,19 @@
 
 use crate::config::HotkeyConfig;
 use crate::error::{HotkeyError, Result};
-use crate::hotkey_matcher::{MacosHotkeyMatcher, MatcherConfig, MatcherEvent, DEFAULT_DEBOUNCE};
 use rdev::{listen, Event, EventType, Key};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 /// Hotkey events that can be sent from the listener
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HotkeyEvent {
-    /// The hotkey was pressed, optionally with a model override and/or profile
-    /// override when `model_modifier` or `profile_modifiers` are held.
+    /// The hotkey was pressed. model_override / profile_override are not yet
+    /// surfaced from the macOS rdev backend — always None today, but the field
+    /// matches the Linux variant so the daemon match arms stay platform-agnostic.
     Pressed {
         model_override: Option<String>,
         profile_override: Option<String>,
@@ -51,13 +52,8 @@ pub trait HotkeyListener: Send {
 
 /// rdev-based hotkey listener for macOS
 pub struct RdevHotkeyListener {
-    target_keys: Vec<Key>,
-    modifier_keys: Vec<Key>,
+    target_key: Key,
     cancel_key: Option<Key>,
-    model_modifier: Option<Key>,
-    secondary_model: Option<String>,
-    profile_modifiers: Vec<(Key, String)>,
-    cancel_on_other_key: bool,
     running: Arc<AtomicBool>,
     thread_handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -65,72 +61,18 @@ pub struct RdevHotkeyListener {
 impl RdevHotkeyListener {
     /// Create a new rdev hotkey listener
     pub fn new(config: &HotkeyConfig) -> Result<Self> {
-        let mut target_keys = Vec::new();
-        for key_name in config.all_keys() {
-            let parsed =
-                parse_key_name(&key_name).ok_or_else(|| HotkeyError::UnknownKey(key_name))?;
-            if !target_keys.contains(&parsed) {
-                target_keys.push(parsed);
-            }
-        }
-
-        let mut modifier_keys = Vec::new();
-        for mod_name in &config.modifiers {
-            let parsed = parse_key_name(mod_name)
-                .ok_or_else(|| HotkeyError::UnknownKey(mod_name.clone()))?;
-            if !modifier_keys.contains(&parsed) {
-                modifier_keys.push(parsed);
-            }
-        }
+        let target_key = parse_key_name(&config.key)
+            .ok_or_else(|| HotkeyError::UnknownKey(config.key.clone()))?;
 
         let cancel_key = config.cancel_key.as_ref().and_then(|k| parse_key_name(k));
 
-        let model_modifier = match config.model_modifier.as_ref() {
-            Some(name) => {
-                Some(parse_key_name(name).ok_or_else(|| HotkeyError::UnknownKey(name.clone()))?)
-            }
-            None => None,
-        };
-
-        let mut profile_modifiers = Vec::with_capacity(config.profile_modifiers.len());
-        for (key_name, profile_name) in &config.profile_modifiers {
-            let parsed = parse_key_name(key_name)
-                .ok_or_else(|| HotkeyError::UnknownKey(key_name.clone()))?;
-            profile_modifiers.push((parsed, profile_name.clone()));
-        }
-
         Ok(Self {
-            target_keys,
-            modifier_keys,
+            target_key,
             cancel_key,
-            model_modifier,
-            secondary_model: None,
-            profile_modifiers,
-            cancel_on_other_key: config.cancel_on_other_key,
             running: Arc::new(AtomicBool::new(false)),
             thread_handle: None,
         })
     }
-
-    /// Set the secondary model to use when `model_modifier` is held.
-    pub fn set_secondary_model(&mut self, model: Option<String>) {
-        self.secondary_model = model;
-    }
-}
-
-fn is_modifier_key(key: Key) -> bool {
-    matches!(
-        key,
-        Key::Alt
-            | Key::AltGr
-            | Key::ControlLeft
-            | Key::ControlRight
-            | Key::ShiftLeft
-            | Key::ShiftRight
-            | Key::MetaLeft
-            | Key::MetaRight
-            | Key::Function
-    )
 }
 
 impl HotkeyListener for RdevHotkeyListener {
@@ -146,16 +88,8 @@ impl HotkeyListener for RdevHotkeyListener {
         }
 
         let (tx, rx) = mpsc::channel(32);
-        let matcher_config = MatcherConfig {
-            target_keys: self.target_keys.clone(),
-            modifier_keys: self.modifier_keys.clone(),
-            cancel_key: self.cancel_key,
-            model_modifier: self.model_modifier,
-            secondary_model: self.secondary_model.clone(),
-            profile_modifiers: self.profile_modifiers.clone(),
-            cancel_on_other_key: self.cancel_on_other_key,
-            debounce: DEFAULT_DEBOUNCE,
-        };
+        let target_key = self.target_key;
+        let cancel_key = self.cancel_key;
         let running = self.running.clone();
         running.store(true, Ordering::SeqCst);
 
@@ -196,49 +130,51 @@ impl HotkeyListener for RdevHotkeyListener {
         let thread_handle = std::thread::spawn(move || {
             let tx_clone = tx.clone();
             let running_clone = running.clone();
-            let matcher = Mutex::new(MacosHotkeyMatcher::new(matcher_config));
+
+            // Debounce: track last event time to prevent duplicate events
+            let last_press = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(10)));
+            let last_release = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(10)));
+            let debounce_ms = 100; // Minimum ms between same event type
+
+            let last_press_clone = last_press.clone();
+            let last_release_clone = last_release.clone();
 
             let callback = move |event: Event| {
                 if !running_clone.load(Ordering::SeqCst) {
                     return;
                 }
 
-                let outcome = match event.event_type {
+                match event.event_type {
+                    // Only presses are gated: a release must still be able to
+                    // stop a recording that started while this session was active.
+                    EventType::KeyPress(key)
+                        if (key == target_key || Some(key) == cancel_key)
+                            && !hotkey_allowed(session_on_console()) =>
+                    {
+                        tracing::debug!("Ignoring hotkey: this session is not on the console");
+                    }
                     EventType::KeyPress(key) => {
-                        let mut guard = matcher.lock().unwrap();
-                        let allowed = if guard.is_watched_trigger(key) {
-                            let ok = hotkey_allowed(session_on_console());
-                            if !ok {
-                                tracing::debug!(
-                                    "Ignoring hotkey: this session is not on the console"
-                                );
+                        if key == target_key {
+                            let mut last = last_press_clone.lock().unwrap();
+                            if last.elapsed() > Duration::from_millis(debounce_ms) {
+                                *last = Instant::now();
+                                let _ = tx_clone.blocking_send(HotkeyEvent::Pressed {
+                                    model_override: None,
+                                    profile_override: None,
+                                });
                             }
-                            ok
-                        } else {
-                            true
-                        };
-                        guard.on_key_press(key, Instant::now(), allowed, is_modifier_key(key))
+                        } else if Some(key) == cancel_key {
+                            let _ = tx_clone.blocking_send(HotkeyEvent::Cancel);
+                        }
                     }
-                    EventType::KeyRelease(key) => {
-                        let mut guard = matcher.lock().unwrap();
-                        guard.on_key_release(key)
+                    EventType::KeyRelease(key) if key == target_key => {
+                        let mut last = last_release_clone.lock().unwrap();
+                        if last.elapsed() > Duration::from_millis(debounce_ms) {
+                            *last = Instant::now();
+                            let _ = tx_clone.blocking_send(HotkeyEvent::Released);
+                        }
                     }
-                    _ => None,
-                };
-
-                if let Some(ev) = outcome {
-                    let hotkey_event = match ev {
-                        MatcherEvent::Pressed {
-                            model_override,
-                            profile_override,
-                        } => HotkeyEvent::Pressed {
-                            model_override,
-                            profile_override,
-                        },
-                        MatcherEvent::Released => HotkeyEvent::Released,
-                        MatcherEvent::Cancel => HotkeyEvent::Cancel,
-                    };
-                    let _ = tx_clone.blocking_send(hotkey_event);
+                    _ => {}
                 }
             };
 
@@ -266,8 +202,8 @@ impl HotkeyListener for RdevHotkeyListener {
 }
 
 /// Parse a key name string to rdev Key
-pub(crate) fn parse_key_name(name: &str) -> Option<Key> {
-    match name.trim().to_uppercase().as_str() {
+fn parse_key_name(name: &str) -> Option<Key> {
+    match name.to_uppercase().as_str() {
         // Function keys
         "F1" => Some(Key::F1),
         "F2" => Some(Key::F2),
@@ -374,11 +310,9 @@ pub(crate) fn parse_key_name(name: &str) -> Option<Key> {
 /// Create a hotkey listener for macOS
 pub fn create_listener(
     config: &HotkeyConfig,
-    secondary_model: Option<String>,
+    _secondary_model: Option<String>,
 ) -> Result<Box<dyn HotkeyListener>> {
-    let mut listener = RdevHotkeyListener::new(config)?;
-    listener.set_secondary_model(secondary_model);
-    Ok(Box::new(listener))
+    Ok(Box::new(RdevHotkeyListener::new(config)?))
 }
 
 /// Check if Accessibility permission is granted by trying to create an event tap.
@@ -520,31 +454,5 @@ mod tests {
         // rdev never emits Key::Insert on macOS (#1317).
         assert_eq!(parse_key_name("INSERT"), None);
         assert_eq!(parse_key_name("insert"), None);
-    }
-
-    #[test]
-    fn test_rdev_listener_parses_multiple_keys_and_rejects_unknown_additional() {
-        let cfg = HotkeyConfig {
-            key: "F14".to_string(),
-            additional_keys: vec![
-                "RIGHTALT".to_string(),
-                "PRINTSCREEN".to_string(),
-                "F13".to_string(),
-            ],
-            ..Default::default()
-        };
-        let listener = RdevHotkeyListener::new(&cfg).unwrap();
-        // PRINTSCREEN and F13 alias the same macOS virtual keycode and deduplicate.
-        assert_eq!(
-            listener.target_keys,
-            vec![Key::Unknown(107), Key::AltGr, Key::Unknown(105)]
-        );
-
-        let bad = HotkeyConfig {
-            key: "F14".to_string(),
-            additional_keys: vec!["F21".to_string()],
-            ..Default::default()
-        };
-        assert!(RdevHotkeyListener::new(&bad).is_err());
     }
 }

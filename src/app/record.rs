@@ -9,10 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use voxtype::daemon::{
-    result_sidecar_path, trigger_stamp, RECOVER_RESULT_FILE, RECOVER_TRIGGER_FILE,
-    SKIP_POST_PROCESS_FILE, START_REQUEST_FILE,
-};
+use voxtype::daemon::{result_sidecar_path, trigger_stamp, START_REQUEST_FILE};
 use voxtype::{config, daemon_status, RecordAction};
 
 /// Send a record command to the running daemon via Unix signals or file triggers
@@ -52,50 +49,6 @@ pub(crate) fn send_record_command(
     // `daemon_status::check_daemon_running`, so this stays in sync with the
     // checks in `voxtype meeting` and `voxtype status`.
     let pid = daemon_status::check_daemon_running()?;
-
-    // Handle recover separately (uses file trigger instead of signal, #1193)
-    if let RecordAction::Recover {
-        wait,
-        json,
-        timeout,
-        quiet,
-    } = action
-    {
-        let runtime_dir = config::Config::runtime_dir();
-        let trigger_file = runtime_dir.join(RECOVER_TRIGGER_FILE);
-        let result_file = runtime_dir.join(RECOVER_RESULT_FILE);
-        let _ = std::fs::remove_file(&result_file);
-        std::fs::write(&trigger_file, trigger_stamp())
-            .map_err(|e| anyhow::anyhow!("Failed to write recover trigger: {}", e))?;
-
-        if wait {
-            let outcome = await_recover_result(
-                &trigger_file,
-                &result_file,
-                config.resolve_state_file().as_deref(),
-                Duration::from_secs(timeout),
-            );
-            report_recover_outcome(&outcome, json, quiet);
-            std::process::exit(outcome.exit_code());
-        }
-
-        match await_recover_ack(&trigger_file, &result_file, CANCEL_ACK_TIMEOUT) {
-            Some(outcome) if outcome.status != "ok" => {
-                report_recover_outcome(&outcome, false, quiet);
-                std::process::exit(outcome.exit_code());
-            }
-            Some(_) => {}
-            None => {
-                if !quiet && trigger_file.exists() {
-                    eprintln!(
-                        "Warning: the daemon has not acknowledged the recover request after {}s",
-                        CANCEL_ACK_TIMEOUT.as_secs()
-                    );
-                }
-            }
-        }
-        return Ok(());
-    }
 
     // Handle cancel separately (uses file trigger instead of signal)
     if matches!(action, RecordAction::Cancel) {
@@ -300,7 +253,7 @@ pub(crate) fn send_record_command(
                 libc::SIGUSR1 // Start
             }
         }
-        RecordAction::Cancel | RecordAction::Recover { .. } => unreachable!(), // Handled above
+        RecordAction::Cancel => unreachable!(), // Handled above
     };
 
     // With --wait, clear a previous run's completion sidecar before signalling,
@@ -328,10 +281,6 @@ pub(crate) fn send_record_command(
     // up as a leftover.
     let start_request = runtime_dir_file(START_REQUEST_FILE);
     let no_feedback_override = runtime_dir_file("no_feedback_override");
-    let post_process_override_file = runtime_dir_file("post_process_override");
-    let skip_post_process_file = runtime_dir_file(SKIP_POST_PROCESS_FILE);
-    let post_process_override = action.post_process_override();
-    let wrote_skip_post_process = signal == libc::SIGUSR2 && post_process_override == Some(false);
     if signal == libc::SIGUSR1 {
         // Write the audio feedback suppression sentinel only when starting a
         // recording so `record toggle --no-feedback` on stop never leaves a
@@ -340,21 +289,8 @@ pub(crate) fn send_record_command(
             std::fs::write(&no_feedback_override, "true")
                 .map_err(|e| anyhow::anyhow!("Failed to write no_feedback override: {}", e))?;
         }
-        if let Some(enabled) = post_process_override {
-            std::fs::write(
-                &post_process_override_file,
-                if enabled { "true" } else { "false" },
-            )
-            .map_err(|e| anyhow::anyhow!("Failed to write post_process override: {}", e))?;
-        }
         std::fs::write(&start_request, trigger_stamp())
             .map_err(|e| anyhow::anyhow!("Failed to write start request: {}", e))?;
-    } else if wrote_skip_post_process {
-        // `record stop --no-post-process` (or `record toggle --no-post-process`
-        // while stopping) signals the daemon to skip post-processing for this
-        // recording or abandon a running post-process command (#924).
-        std::fs::write(&skip_post_process_file, trigger_stamp())
-            .map_err(|e| anyhow::anyhow!("Failed to write skip_post_process trigger: {}", e))?;
     }
 
     let result = unsafe { libc::kill(pid, signal) };
@@ -364,11 +300,6 @@ pub(crate) fn send_record_command(
             if action.suppress_feedback() {
                 let _ = std::fs::remove_file(&no_feedback_override);
             }
-            if post_process_override.is_some() {
-                let _ = std::fs::remove_file(&post_process_override_file);
-            }
-        } else if wrote_skip_post_process {
-            let _ = std::fs::remove_file(&skip_post_process_file);
         }
         return Err(anyhow::anyhow!(
             "Failed to send signal to daemon: {}",
@@ -589,157 +520,6 @@ fn runtime_dir_file(name: &str) -> PathBuf {
     config::Config::runtime_dir().join(name)
 }
 
-/// Wait for the daemon to consume the `recover` trigger without blocking on
-/// transcription. If the daemon rejected the request immediately (nothing to
-/// recover, expired, or busy), it writes `recover_result` before removing the
-/// trigger file, so we return that outcome directly.
-fn await_recover_ack(
-    trigger_file: &Path,
-    result_file: &Path,
-    timeout: Duration,
-) -> Option<RecoverOutcome> {
-    const POLL: Duration = Duration::from_millis(20);
-    let deadline = Instant::now() + timeout;
-    loop {
-        if !trigger_file.exists() {
-            return std::fs::read_to_string(result_file).ok().map(|body| {
-                let _ = std::fs::remove_file(result_file);
-                parse_recover_result(&body)
-            });
-        }
-        if Instant::now() >= deadline {
-            return None;
-        }
-        std::thread::sleep(POLL);
-    }
-}
-
-/// Outcome of a `voxtype record recover` request.
-struct RecoverOutcome {
-    status: String,
-    chars: usize,
-    message: Option<String>,
-}
-
-impl RecoverOutcome {
-    fn exit_code(&self) -> i32 {
-        match self.status.as_str() {
-            "ok" => 0,
-            "empty" => 3,
-            "timeout" => 4,
-            _ => 1,
-        }
-    }
-}
-
-/// Wait until the daemon publishes `recover_result`, or until timeout / idle
-/// backstop after the trigger has been consumed so `--wait` never hangs.
-fn await_recover_result(
-    trigger_file: &Path,
-    result_file: &Path,
-    state_file: Option<&Path>,
-    timeout: Duration,
-) -> RecoverOutcome {
-    const POLL: Duration = Duration::from_millis(50);
-    const SETTLE: Duration = Duration::from_millis(750);
-
-    let deadline = Instant::now() + timeout;
-    let mut idle_since: Option<Instant> = None;
-
-    loop {
-        if let Ok(body) = std::fs::read_to_string(result_file) {
-            let _ = std::fs::remove_file(result_file);
-            return parse_recover_result(&body);
-        }
-
-        if !trigger_file.exists() {
-            let state = state_file
-                .and_then(|path| std::fs::read_to_string(path).ok())
-                .map(|s| s.trim().to_string())
-                .unwrap_or_default();
-            if state == "idle" {
-                match idle_since {
-                    Some(since) if since.elapsed() >= SETTLE => {
-                        return RecoverOutcome {
-                            status: "empty".to_string(),
-                            chars: 0,
-                            message: Some(
-                                "the daemon returned to idle without producing a recovered transcript"
-                                    .to_string(),
-                            ),
-                        };
-                    }
-                    Some(_) => {}
-                    None => idle_since = Some(Instant::now()),
-                }
-            } else {
-                idle_since = None;
-            }
-        }
-
-        if Instant::now() >= deadline {
-            return RecoverOutcome {
-                status: "timeout".to_string(),
-                chars: 0,
-                message: Some(format!("no recovery outcome within {}s", timeout.as_secs())),
-            };
-        }
-
-        std::thread::sleep(POLL);
-    }
-}
-
-fn parse_recover_result(body: &str) -> RecoverOutcome {
-    let parsed: serde_json::Value = match serde_json::from_str(body.trim()) {
-        Ok(value) => value,
-        Err(e) => {
-            return RecoverOutcome {
-                status: "error".to_string(),
-                chars: 0,
-                message: Some(format!("unreadable recovery record: {}", e)),
-            }
-        }
-    };
-    RecoverOutcome {
-        status: parsed
-            .get("status")
-            .and_then(|v| v.as_str())
-            .unwrap_or("error")
-            .to_string(),
-        chars: parsed.get("chars").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
-        message: parsed
-            .get("message")
-            .and_then(|v| v.as_str())
-            .map(str::to_string),
-    }
-}
-
-fn report_recover_outcome(outcome: &RecoverOutcome, as_json: bool, quiet: bool) {
-    if as_json {
-        let body = serde_json::json!({
-            "status": outcome.status,
-            "chars": outcome.chars,
-            "message": outcome.message,
-        });
-        println!("{}", body);
-        return;
-    }
-
-    if quiet {
-        return;
-    }
-
-    if outcome.status == "ok" {
-        if let Some(message) = &outcome.message {
-            eprintln!("{}", message);
-        }
-    } else if let Some(message) = &outcome.message {
-        eprintln!("{}: {}", outcome.status, message);
-    } else {
-        eprintln!("{}", outcome.status);
-    }
-}
-
 /// Wait until the daemon has consumed the cancel trigger and left the
 /// cancellable states. Returns `false` on timeout.
 ///
@@ -905,59 +685,5 @@ mod tests {
 
         assert_eq!(outcome.status, "ok");
         assert_eq!(outcome.text, "hello");
-    }
-
-    #[test]
-    fn recover_wait_reads_empty_outcome_without_hanging() {
-        let dir = tempfile::tempdir().unwrap();
-        let trigger = dir.path().join("recover");
-        let result = dir.path().join("recover_result");
-        std::fs::write(&trigger, "1").unwrap();
-        std::fs::write(
-            &result,
-            r#"{"status":"empty","chars":0,"message":"nothing to recover"}"#,
-        )
-        .unwrap();
-        std::fs::remove_file(&trigger).unwrap();
-
-        let outcome = await_recover_result(&trigger, &result, None, Duration::from_secs(5));
-        assert_eq!(outcome.status, "empty");
-        assert_eq!(outcome.exit_code(), 3);
-        assert_eq!(outcome.message.as_deref(), Some("nothing to recover"));
-        assert!(!result.exists());
-    }
-
-    #[test]
-    fn recover_ack_returns_immediate_empty_result_or_none_when_transcribing() {
-        let dir = tempfile::tempdir().unwrap();
-        let trigger = dir.path().join("recover");
-        let result = dir.path().join("recover_result");
-
-        // Trigger consumed with no result yet => transcription underway.
-        assert!(await_recover_ack(&trigger, &result, Duration::from_millis(100)).is_none());
-
-        // Trigger consumed after daemon wrote empty result => returns outcome.
-        std::fs::write(
-            &result,
-            r#"{"status":"empty","chars":0,"message":"expired"}"#,
-        )
-        .unwrap();
-        let outcome = await_recover_ack(&trigger, &result, Duration::from_millis(100))
-            .expect("immediate rejection returned");
-        assert_eq!(outcome.status, "empty");
-        assert_eq!(outcome.exit_code(), 3);
-    }
-
-    #[test]
-    fn recover_wait_idle_backstop_exits_if_daemon_returns_idle_without_result() {
-        let dir = tempfile::tempdir().unwrap();
-        let trigger = dir.path().join("recover");
-        let result = dir.path().join("recover_result");
-        let state = dir.path().join("state");
-        std::fs::write(&state, "idle\n").unwrap();
-
-        let outcome = await_recover_result(&trigger, &result, Some(&state), Duration::from_secs(5));
-        assert_eq!(outcome.status, "empty");
-        assert_eq!(outcome.exit_code(), 3);
     }
 }

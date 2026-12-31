@@ -290,10 +290,7 @@ impl<'a> Inputs<'a> {
             engine: config.engine.name(),
             model: config.model_name(),
             streaming: config.engine == TranscriptionEngine::Parakeet
-                && config
-                    .parakeet
-                    .as_ref()
-                    .is_some_and(|p| p.streaming.is_enabled()),
+                && config.parakeet.as_ref().is_some_and(|p| p.streaming),
             capabilities: BackendCapabilities::compiled(),
             gguf_worker: gguf_worker_available(),
             models_dir,
@@ -337,7 +334,6 @@ pub fn model_format(engine: &str, model: &str) -> &'static str {
         "parakeet" | "cohere" | "moonshine" | "sensevoice" | "paraformer" | "dolphin"
         | "omnilingual" => "onnx",
         "whisper" => "ggml",
-        "tinyasr" => "tzf",
         "openvino" => "openvino",
         _ => "remote",
     }
@@ -1391,12 +1387,9 @@ pub fn status_for_config_in(
             continue;
         }
         let streaming = eff_engine == "parakeet"
-            && profile.streaming.unwrap_or_else(|| {
-                config
-                    .parakeet
-                    .as_ref()
-                    .is_some_and(|p| p.streaming.is_enabled())
-            });
+            && profile
+                .streaming
+                .unwrap_or_else(|| config.parakeet.as_ref().is_some_and(|p| p.streaming));
         let (offers, notice_fmt, format) =
             build_offers_for(&eff_engine, &eff_model, streaming, caps, models_dir, state);
         if offers.is_empty() && notice_fmt.is_none() {

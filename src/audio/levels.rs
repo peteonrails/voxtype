@@ -659,9 +659,8 @@ pub(crate) const fn needs_chunk_pump(
     has_sink: bool,
     has_speech_tracker: bool,
     has_dead_input_guard: bool,
-    has_vad_tap: bool,
 ) -> bool {
-    has_sink || has_speech_tracker || has_dead_input_guard || has_vad_tap
+    has_sink || has_speech_tracker || has_dead_input_guard
 }
 
 /// Drain a capture chunk stream and feed each configured consumer: level
@@ -677,34 +676,12 @@ pub(crate) const fn needs_chunk_pump(
 /// channel) is logged at trace and never blocks the pump. When the guard is
 /// the only consumer, the task ends as soon as it reaches a verdict.
 pub fn spawn_chunk_pump(
-    chunk_rx: mpsc::Receiver<Vec<f32>>,
-    first_chunk: Option<Vec<f32>>,
-    sink: Option<FrameSink>,
-    streaming_tx: Option<mpsc::Sender<Vec<f32>>>,
-    speech_tracker: Option<SpeechTracker>,
-    guard: Option<DeadInputGuard>,
-) -> JoinHandle<()> {
-    spawn_chunk_pump_with_vad_tap(
-        chunk_rx,
-        first_chunk,
-        sink,
-        streaming_tx,
-        speech_tracker,
-        guard,
-        None,
-    )
-}
-
-/// Like [`spawn_chunk_pump`], also forwarding raw capture chunks non-blockingly
-/// to an optional incremental Silero VAD tap during batch recording.
-pub fn spawn_chunk_pump_with_vad_tap(
     mut chunk_rx: mpsc::Receiver<Vec<f32>>,
     first_chunk: Option<Vec<f32>>,
     sink: Option<FrameSink>,
     streaming_tx: Option<mpsc::Sender<Vec<f32>>>,
     speech_tracker: Option<SpeechTracker>,
     mut guard: Option<DeadInputGuard>,
-    vad_tap: Option<crate::vad::StreamingVadTap>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut bucketer = LevelBucketer::new();
@@ -725,7 +702,7 @@ pub fn spawn_chunk_pump_with_vad_tap(
                     guard = None;
                 }
             }
-            if guard.is_none() && frames.is_none() && streaming_tx.is_none() && vad_tap.is_none() {
+            if guard.is_none() && frames.is_none() && streaming_tx.is_none() {
                 break;
             }
 
@@ -742,22 +719,10 @@ pub fn spawn_chunk_pump_with_vad_tap(
                 }
             }
 
-            match (&streaming_tx, &vad_tap) {
-                (Some(tx), Some(tap)) => {
-                    tap.try_send(chunk.clone());
-                    if let Err(error) = tx.try_send(chunk) {
-                        tracing::trace!(%error, "streaming sample tap try_send failed");
-                    }
+            if let Some(tx) = &streaming_tx {
+                if let Err(error) = tx.try_send(chunk) {
+                    tracing::trace!(%error, "streaming sample tap try_send failed");
                 }
-                (Some(tx), None) => {
-                    if let Err(error) = tx.try_send(chunk) {
-                        tracing::trace!(%error, "streaming sample tap try_send failed");
-                    }
-                }
-                (None, Some(tap)) => {
-                    tap.try_send(chunk);
-                }
-                (None, None) => {}
             }
         }
         tracing::trace!("Audio chunk pump task ended");
@@ -818,11 +783,10 @@ mod tests {
 
     #[test]
     fn chunk_pump_is_required_for_each_consumer() {
-        assert!(!needs_chunk_pump(false, false, false, false));
-        assert!(needs_chunk_pump(true, false, false, false));
-        assert!(needs_chunk_pump(false, true, false, false));
-        assert!(needs_chunk_pump(false, false, true, false));
-        assert!(needs_chunk_pump(false, false, false, true));
+        assert!(!needs_chunk_pump(false, false, false));
+        assert!(needs_chunk_pump(true, false, false));
+        assert!(needs_chunk_pump(false, true, false));
+        assert!(needs_chunk_pump(false, false, true));
     }
 
     /// The warm-up gate consumes the first live chunk before the pump

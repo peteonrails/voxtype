@@ -155,7 +155,6 @@ pub fn collect_effective_settings(
         TranscriptionEngine::Parakeet => &["VOXTYPE_MODEL", "VOXTYPE_PARAKEET_MODEL"],
         TranscriptionEngine::Cohere => &["VOXTYPE_MODEL", "VOXTYPE_COHERE_MODEL"],
         TranscriptionEngine::Gguf => &["VOXTYPE_GGUF_MODEL", "VOXTYPE_MODEL"],
-        TranscriptionEngine::TinyAsr => &["VOXTYPE_TINYASR_MODEL", "VOXTYPE_MODEL"],
         TranscriptionEngine::OpenVino => &["VOXTYPE_OPENVINO_MODEL", "VOXTYPE_MODEL"],
         _ => &["VOXTYPE_MODEL"],
     };
@@ -178,13 +177,12 @@ pub fn collect_effective_settings(
         TranscriptionEngine::Whisper => "whisper.language",
         TranscriptionEngine::Cohere => "cohere.language",
         TranscriptionEngine::Gguf => "gguf.language",
-        TranscriptionEngine::TinyAsr => "tinyasr.language",
         _ => "text.language",
     };
-    let lang_env: &[&str] = match config.engine {
-        TranscriptionEngine::Gguf => &["VOXTYPE_GGUF_LANGUAGE", "VOXTYPE_LANGUAGE"],
-        TranscriptionEngine::TinyAsr => &["VOXTYPE_TINYASR_LANGUAGE", "VOXTYPE_LANGUAGE"],
-        _ => &["VOXTYPE_LANGUAGE"],
+    let lang_env: &[&str] = if config.engine == TranscriptionEngine::Gguf {
+        &["VOXTYPE_GGUF_LANGUAGE", "VOXTYPE_LANGUAGE"]
+    } else {
+        &["VOXTYPE_LANGUAGE"]
     };
     let (src, detail) = resolve_source(
         lang_key,

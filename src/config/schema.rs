@@ -112,9 +112,6 @@ pub enum KeyType {
     /// enumerated as individual keys; the schema exposes the whole map
     /// separately.
     MapString,
-    /// A dotted-tail map of finite non-negative floats, e.g.
-    /// `whisper.language_weights.<lang>`.
-    MapFloat,
 }
 
 impl KeyType {
@@ -129,7 +126,6 @@ impl KeyType {
             KeyType::Enum { .. } => "enum",
             KeyType::DynamicEnum { .. } => "dynamic_enum",
             KeyType::MapString => "map_string",
-            KeyType::MapFloat => "map_float",
         }
     }
 }
@@ -353,11 +349,8 @@ const fn open(choices: &'static [&'static str]) -> KeyType {
     }
 }
 
-/// The dotted prefix of the string map key family (`text.replacements.<from>`).
+/// The dotted prefix of the one map-valued key family.
 pub const REPLACEMENTS_TABLE: &str = "text.replacements";
-
-/// The dotted prefix of the language-weight map family (`whisper.language_weights.<lang>`).
-pub const LANGUAGE_WEIGHTS_TABLE: &str = "whisper.language_weights";
 
 // ---------------------------------------------------------------------------
 // The allowlist.
@@ -487,16 +480,6 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
     )
     .for_engine("whisper"),
     spec(
-        "whisper.language_weights.<lang>",
-        LANGUAGE_WEIGHTS_TABLE,
-        "<lang>",
-        KeyType::MapFloat,
-        "Engine",
-        "Language weights",
-        "Per-language score multipliers for constrained Whisper language detection (finite non-negative floats; missing languages default to 1.0).",
-    )
-    .for_engine("whisper"),
-    spec(
         "whisper.translate",
         "whisper",
         "translate",
@@ -594,16 +577,6 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Engine",
         "Remote model",
         "Model name to request from the remote endpoint (e.g. whisper-1).",
-    )
-    .for_engine("whisper"),
-    spec(
-        "whisper.remote_keywords",
-        "whisper",
-        "remote_keywords",
-        KeyType::StringList,
-        "Engine",
-        "Remote keywords",
-        "Keyword hints sent as keywords[] to OpenAI gpt-transcribe models. Ignored for other models and endpoints.",
     )
     .for_engine("whisper"),
     // deepgram. There is no `api_key`: the key comes from DEEPGRAM_API_KEY,
@@ -1040,16 +1013,6 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Load the model when recording starts and unload at idle.",
     )
     .for_onnx_engine("cohere"),
-    spec(
-        "cohere.streaming",
-        "cohere",
-        "streaming",
-        KeyType::Bool,
-        "Advanced",
-        "Cohere streaming",
-        "Type text incrementally while you speak using the shared [streaming] sliding-window engine.",
-    )
-    .for_onnx_engine("cohere"),
     // shared VoxASR GGUF
     spec(
         "gguf.model",
@@ -1124,81 +1087,10 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Bool,
         "Engine",
         "Type while speaking",
-        "Live streaming transcription (supported for Moonshine Streaming checkpoints; rejected for offline-only GGUF models).",
+        "Reserved for native streaming; true is rejected until implemented.",
     )
     .for_engine("gguf")
     .gated("gguf"),
-    // tinyasr
-    spec(
-        "tinyasr.model",
-        "tinyasr",
-        "model",
-        KeyType::DynamicEnum { source: "models" },
-        "Engine",
-        "Model",
-        "TinyASR language pack filename (e.g. en-ru-uk.tzf), pack name (en-ru-uk), or path to a .tzf file.",
-    )
-    .for_engine("tinyasr"),
-    spec(
-        "tinyasr.language",
-        "tinyasr",
-        "language",
-        open(WHISPER_LANG_CHOICES),
-        "Engine",
-        "Language",
-        "Language code (e.g. en, sr-Latn), auto to detect with tinylid.bin, or a comma-separated candidate list.",
-    )
-    .for_engine("tinyasr"),
-    spec(
-        "tinyasr.initial_prompt",
-        "tinyasr",
-        "initial_prompt",
-        KeyType::String,
-        "Engine",
-        "Initial prompt",
-        "Optional context biasing text (rare words, proper nouns, domain jargon).",
-    )
-    .for_engine("tinyasr"),
-    spec(
-        "tinyasr.beam_size",
-        "tinyasr",
-        "beam_size",
-        KeyType::Int { min: 1, max: 32 },
-        "Engine",
-        "Beam size",
-        "Beam width for full-context decoding (1 = greedy, default 4).",
-    )
-    .for_engine("tinyasr"),
-    spec(
-        "tinyasr.streaming",
-        "tinyasr",
-        "streaming",
-        KeyType::Bool,
-        "Engine",
-        "Type while speaking",
-        "Enable native live streaming transcription via TinyAsrModel::start_stream.",
-    )
-    .for_engine("tinyasr"),
-    spec(
-        "tinyasr.threads",
-        "tinyasr",
-        "threads",
-        KeyType::Int { min: 1, max: 256 },
-        "Engine",
-        "Threads",
-        "CPU inference threads. Unset falls back to [inference] threads, then auto.",
-    )
-    .for_engine("tinyasr"),
-    spec(
-        "tinyasr.on_demand_loading",
-        "tinyasr",
-        "on_demand_loading",
-        KeyType::Bool,
-        "Engine",
-        "Load model on demand",
-        "Load the model when recording starts and unload when finished.",
-    )
-    .for_engine("tinyasr"),
     // openvino
     spec(
         "openvino.model",
@@ -1740,15 +1632,6 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "evdev KEY_* name without the prefix, e.g. SCROLLLOCK or F13.",
     ),
     spec(
-        "hotkey.additional_keys",
-        "hotkey",
-        "additional_keys",
-        KeyType::StringList,
-        "Hotkey",
-        "Additional hotkeys",
-        "Extra evdev KEY_* names that trigger the same action as hotkey.key, e.g. RIGHTALT, F13.",
-    ),
-    spec(
         "hotkey.mode",
         "hotkey",
         "mode",
@@ -1910,24 +1793,6 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Audio",
         "Wait for device warm-up",
         "Hold the start cue and OSD until the microphone delivers real audio, up to 1.5 s, so the first word is not lost.",
-    ),
-    spec(
-        "audio.warm_mic_secs",
-        "audio",
-        "warm_mic_secs",
-        KeyType::Int { min: 0, max: 120 },
-        "Audio",
-        "Warm microphone window",
-        "Seconds to keep the microphone stream open after a dictation ends to avoid PipeWire wake-up delay (0 closes it immediately; mic privacy indicator stays lit while warm).",
-    ),
-    spec(
-        "audio.pre_roll_ms",
-        "audio",
-        "pre_roll_ms",
-        KeyType::Int { min: 0, max: 2000 },
-        "Audio",
-        "Warm pre-roll",
-        "Milliseconds of rolling in-memory audio prepended when a take starts on a warm microphone stream.",
     ),
     spec(
         "audio.dead_input.enabled",
@@ -2106,24 +1971,6 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Output",
         "Focus restore delay",
         "Pause in milliseconds after re-focusing the start window, before text is delivered.",
-    ),
-    spec(
-        "output.hyprland_require_original_window",
-        "output",
-        "hyprland_require_original_window",
-        KeyType::Bool,
-        "Output",
-        "Require original Hyprland window for paste",
-        "Only send the Hyprland paste shortcut if the window active at recording start is still focused and modifiers are released; otherwise keep the transcript on the clipboard.",
-    ),
-    spec(
-        "output.post_process_enabled",
-        "output",
-        "post_process_enabled",
-        KeyType::Bool,
-        "Output",
-        "Enable post-processing",
-        "Run configured post-processing commands or model cleanup (including profile and meeting post-processing). Turn off to skip post-processing without deleting its settings.",
     ),
     spec(
         "output.post_process.command",
@@ -2667,7 +2514,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Float { min: 0.0, max: 1.0 },
         "On-screen display",
         "Opacity",
-        "Opacity of the GTK4 OSD card. It stays the same while the card is shown.",
+        "Opacity of the GTK4 and native OSD card. It stays the same while the card is shown.",
     ),
     spec(
         "osd.waveform_window_secs",
@@ -2833,8 +2680,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "eager_processing",
         KeyType::Bool,
         "Advanced",
-        "Transcribe while recording (legacy)",
-        "Deprecated alias for eager.enabled. Transcribe chunks while you are still speaking to cut perceived latency.",
+        "Transcribe while recording",
+        "Transcribe overlapping chunks while you are still speaking to cut perceived latency.",
     )
     .for_engine("whisper"),
     spec(
@@ -2877,9 +2724,9 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Float { min: 0.0, max: 3600.0 },
         "Advanced",
         "Max audio per pass",
-        "Longest stretch of audio sent to the model at once (default 60s). \
-         Longer recordings are split into overlapping quiet-boundary windows \
-         to keep mel normalization, decoder state, and memory stable. 0 disables windowing.",
+        "Longest stretch of audio sent to the model at once. Longer recordings are \
+         split into overlapping windows, because the TDT exports abort rather than \
+         degrade past their fixed attention size. 0 disables windowing.",
     )
     .for_engine("parakeet")
     .gated("parakeet"),
@@ -2899,10 +2746,10 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "parakeet.streaming",
         "parakeet",
         "streaming",
-        closed(super::PARAKEET_STREAMING_MODES),
+        KeyType::Bool,
         "Advanced",
         "Streaming transcription",
-        "Streaming mode: false (batch), true (auto: native for streaming checkpoints, sliding-window for TDT/Ultra), native, or window (shared [streaming] sliding window).",
+        "Transcribe while you speak. With Live, Voxtype types as you speak. With On stop, Voxtype types the complete transcript after you stop.",
     )
     .for_engine("parakeet")
     .gated("parakeet"),
@@ -2986,18 +2833,6 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Output",
         "Modifier release timeout",
         "Milliseconds to wait for held modifiers before falling back to the clipboard.",
-    ),
-    spec(
-        "output.wl_ime_type_timeout_ms",
-        "output",
-        "wl_ime_type_timeout_ms",
-        KeyType::Int {
-            min: 100,
-            max: 30_000,
-        },
-        "Output",
-        "wl-ime-type timeout",
-        "Milliseconds to wait for wl-ime-type to commit each chunk before treating focus as missing.",
     ),
     spec(
         "output.wtype_shift_prefix",
@@ -3144,22 +2979,13 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Model file for the Whisper VAD backend. Unset uses the default models directory.",
     ),
     spec(
-        "vad.streaming_check",
-        "vad",
-        "streaming_check",
-        KeyType::Bool,
-        "Voice detection",
-        "Incremental Silero VAD",
-        "Score Silero VAD incrementally during batch recording so stop-time VAD only finishes the trailing tail.",
-    ),
-    spec(
         "whisper.eager_chunk_secs",
         "whisper",
         "eager_chunk_secs",
         KeyType::Float { min: 1.0, max: 60.0 },
         "Advanced",
-        "Eager chunk length (legacy)",
-        "Deprecated alias for eager.chunk_secs. Nominal seconds per chunk when eager processing is on.",
+        "Eager chunk length",
+        "Nominal seconds per chunk when eager_processing is on; cuts land on the nearest pause.",
     ),
     spec(
         "whisper.streaming",
@@ -3364,33 +3190,6 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Advanced",
         "Streaming stop timeout",
         "Seconds to wait after stopping the microphone before recovering a streaming dictation.",
-    ),
-    spec(
-        "eager.enabled",
-        "eager",
-        "enabled",
-        KeyType::Bool,
-        "Advanced",
-        "Transcribe while recording",
-        "Split audio at quiet boundaries and transcribe chunks while you are still speaking to cut perceived latency across any batch engine.",
-    ),
-    spec(
-        "eager.chunk_secs",
-        "eager",
-        "chunk_secs",
-        KeyType::Float { min: 1.0, max: 60.0 },
-        "Advanced",
-        "Eager chunk length",
-        "Nominal seconds per chunk when eager processing is on; cuts land on the nearest pause.",
-    ),
-    spec(
-        "inference.unload_after_idle_secs",
-        "inference",
-        "unload_after_idle_secs",
-        KeyType::Int { min: 0, max: 86400 },
-        "Advanced",
-        "Unload idle model after (s)",
-        "Unload resident local models after this many seconds of inactivity and lazily reload on the next recording while keeping streaming available. 0 disables automatic unloading.",
     ),
     spec(
         "meeting.chunk_duration_secs",
@@ -4317,7 +4116,7 @@ pub fn find_key(dotted: &str) -> Option<Found> {
     if let Some(s) = CONFIG_KEYS.iter().find(|s| matches(s.key)) {
         // The literal placeholder form ("text.replacements.<from>") is a
         // documentation artifact, not a settable key.
-        if matches!(s.ty, KeyType::MapString | KeyType::MapFloat) {
+        if matches!(s.ty, KeyType::MapString) {
             return None;
         }
         return Some(Found::Key(s));
@@ -4328,19 +4127,11 @@ pub fn find_key(dotted: &str) -> Option<Found> {
     }
     CONFIG_KEYS
         .iter()
-        .filter(|s| matches!(s.ty, KeyType::MapString | KeyType::MapFloat))
+        .filter(|s| s.ty == KeyType::MapString)
         .find(|s| s.table.split('.').eq(table.iter().map(String::as_str)))
-        .and_then(|s| {
-            let entry = if s.ty == KeyType::MapFloat {
-                let normalized = entry.trim().to_ascii_lowercase();
-                if normalized.is_empty() {
-                    return None;
-                }
-                normalized
-            } else {
-                entry.clone()
-            };
-            Some(Found::MapEntry { spec: s, entry })
+        .map(|s| Found::MapEntry {
+            spec: s,
+            entry: entry.clone(),
         })
 }
 
@@ -4410,9 +4201,7 @@ pub fn misplaced_section_home(name: &str) -> Option<String> {
 
 /// Scalar keys only — the ones that appear in the schema's `keys` array.
 pub fn scalar_keys() -> impl Iterator<Item = &'static KeySpec> {
-    CONFIG_KEYS
-        .iter()
-        .filter(|s| !matches!(s.ty, KeyType::MapString | KeyType::MapFloat))
+    CONFIG_KEYS.iter().filter(|s| s.ty != KeyType::MapString)
 }
 
 /// The label every settings surface shows for `key`: `voxtype configure`,
@@ -4583,34 +4372,18 @@ pub fn validate_value(spec: &KeySpec, raw: &str) -> Result<TypedValue, ValueErro
                     ));
                 }
                 Ok(TypedValue::StringList(drivers))
-            } else if spec.key == "hotkey.additional_keys" {
-                let trimmed = raw.trim();
-                let keys: Vec<String> = if trimmed.starts_with('[') {
-                    serde_json::from_str::<Vec<String>>(trimmed)
-                        .map_err(|e| {
-                            ValueError::InvalidSetting(format!("invalid JSON key list: {e}"))
-                        })?
-                        .into_iter()
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect()
-                } else {
-                    super::HotkeyConfig::parse_key_list(raw)
-                };
-                Ok(TypedValue::StringList(keys))
-            } else if spec.key == "vocabulary.terms" || spec.key == "whisper.remote_keywords" {
+            } else if spec.key == "vocabulary.terms" {
                 let trimmed = raw.trim();
                 let terms: Vec<String> = if trimmed.starts_with('[') {
-                    let parsed: Vec<String> = serde_json::from_str(trimmed).map_err(|e| {
+                    serde_json::from_str(trimmed).map_err(|e| {
                         ValueError::InvalidSetting(format!("invalid JSON term list: {e}"))
-                    })?;
-                    parsed
-                        .into_iter()
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect()
+                    })?
                 } else {
-                    super::parse_remote_keywords(raw)
+                    raw.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
                 };
                 Ok(TypedValue::StringList(terms))
             } else {
@@ -4619,15 +4392,6 @@ pub fn validate_value(spec: &KeySpec, raw: &str) -> Result<TypedValue, ValueErro
                     .map_err(ValueError::InvalidSetting)?;
                 Ok(TypedValue::StringList(items))
             }
-        }
-        KeyType::MapFloat => {
-            let parsed: f32 = raw.trim().parse().map_err(|_| ValueError::NotFloat {
-                value: raw.to_string(),
-            })?;
-            let valid = super::validate_language_weight_value(spec.key, parsed)
-                .map_err(ValueError::InvalidSetting)?;
-            let shortest = valid.to_string().parse::<f64>().unwrap_or(valid as f64);
-            Ok(TypedValue::Float(shortest))
         }
         KeyType::String | KeyType::DynamicEnum { .. } | KeyType::MapString => {
             if raw.is_empty() && spec.key != "history.exclude_apps" {
@@ -4685,16 +4449,6 @@ fn ensure_required_siblings(editor: &mut ConfigEditor, spec: &KeySpec) {
 pub fn apply(editor: &mut ConfigEditor, found: &Found, value: &TypedValue) {
     ensure_required_siblings(editor, found.spec());
     let (table, field) = found.target();
-    if found.spec().key == "parakeet.streaming" {
-        if let TypedValue::Str(s) = value {
-            match s.as_str() {
-                "false" => editor.set_bool(table, field, false),
-                "true" => editor.set_bool(table, field, true),
-                other => editor.set_string(table, field, other),
-            }
-            return;
-        }
-    }
     match value {
         TypedValue::Bool(b) => editor.set_bool(table, field, *b),
         TypedValue::Int(n) => editor.set_int(table, field, *n),
@@ -4748,7 +4502,6 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
     let om = || cfg.omnilingual.clone().unwrap_or_default();
     let co = || cfg.cohere.clone().unwrap_or_default();
     let gg = || cfg.gguf.clone().unwrap_or_default();
-    let ta = || cfg.tinyasr.clone().unwrap_or_default();
     let ov = || cfg.openvino.clone().unwrap_or_default();
     let so = || cfg.soniox.clone().unwrap_or_default();
     let dg = || cfg.deepgram.clone().unwrap_or_default();
@@ -4779,15 +4532,6 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
             json!(serde_json::to_value(mode).ok()?)
         }
         "whisper.language" => language_json(&cfg.whisper.language),
-        "whisper.language_weights.<lang>" => {
-            let map: Map<String, Json> = cfg
-                .whisper
-                .language_weights
-                .iter()
-                .map(|(k, v)| (k.clone(), f32_json(*v)))
-                .collect();
-            Json::Object(map)
-        }
         "whisper.translate" => json!(cfg.whisper.translate),
         "whisper.threads" => match cfg.whisper.threads {
             Some(n) => json!(n),
@@ -4801,7 +4545,6 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "whisper.remote_fallback" => json!(cfg.whisper.remote_fallback),
         "whisper.remote_api_key" => opt_str(cfg.whisper.remote_api_key.as_ref()),
         "whisper.remote_model" => opt_str(cfg.whisper.remote_model.as_ref()),
-        "whisper.remote_keywords" => json!(cfg.whisper.remote_keywords),
         "whisper.remote_audio_format" => json!(cfg.whisper.remote_audio_format),
         "whisper.remote_opus_bitrate_kbps" => json!(cfg.whisper.remote_opus_bitrate_kbps),
         "whisper.gpu_isolation" => json!(cfg.whisper.gpu_isolation),
@@ -4841,7 +4584,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         },
         "parakeet.gguf_backend" => json!(pk().gguf_backend),
         "parakeet.on_demand_loading" => json!(pk().on_demand_loading),
-        "parakeet.streaming" => json!(pk().streaming.as_str()),
+        "parakeet.streaming" => json!(pk().streaming),
 
         "moonshine.model" => json!(mn().model),
         "moonshine.quantized" => json!(mn().quantized),
@@ -4892,7 +4635,6 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "cohere.max_chunk_secs" => json!(co().max_chunk_secs),
         "cohere.boundary_search_secs" => json!(co().boundary_search_secs),
         "cohere.on_demand_loading" => json!(co().on_demand_loading),
-        "cohere.streaming" => json!(co().streaming),
 
         "gguf.model" => json!(gg().model),
         "gguf.architecture" => json!(gg().architecture),
@@ -4904,17 +4646,6 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         },
         "gguf.on_demand_loading" => json!(gg().on_demand_loading),
         "gguf.streaming" => json!(gg().streaming),
-
-        "tinyasr.model" => json!(ta().model),
-        "tinyasr.language" => language_json(&ta().language),
-        "tinyasr.initial_prompt" => opt_str(ta().initial_prompt.as_ref()),
-        "tinyasr.beam_size" => json!(ta().beam_size),
-        "tinyasr.streaming" => json!(ta().streaming),
-        "tinyasr.threads" => match ta().threads {
-            Some(n) => json!(n),
-            None => Json::Null,
-        },
-        "tinyasr.on_demand_loading" => json!(ta().on_demand_loading),
 
         "openvino.model" => json!(ov().model),
         "openvino.device" => json!(ov().device),
@@ -4980,7 +4711,6 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
 
         "hotkey.enabled" => json!(cfg.hotkey.enabled),
         "hotkey.key" => json!(cfg.hotkey.key),
-        "hotkey.additional_keys" => json!(cfg.hotkey.additional_keys),
         "hotkey.mode" => json!(match cfg.hotkey.mode {
             ActivationMode::PushToTalk => "push_to_talk",
             ActivationMode::Toggle => "toggle",
@@ -5003,8 +4733,6 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "audio.duck_media_volume_percent" => json!(cfg.audio.duck_media_volume_percent),
         "audio.duck_media_fade_ms" => json!(cfg.audio.duck_media_fade_ms),
         "audio.wait_for_device" => json!(cfg.audio.wait_for_device),
-        "audio.warm_mic_secs" => json!(cfg.audio.warm_mic_secs),
-        "audio.pre_roll_ms" => json!(cfg.audio.pre_roll_ms),
         "audio.dead_input.enabled" => json!(cfg.audio.dead_input.enabled),
         "audio.dead_input.window_ms" => json!(cfg.audio.dead_input.window_ms),
         "audio.dead_input.threshold_dbfs" => f32_json(cfg.audio.dead_input.threshold_dbfs),
@@ -5031,10 +4759,6 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "output.append_text" => opt_str(cfg.output.append_text.as_ref()),
         "output.return_to_start_window" => json!(cfg.output.return_to_start_window),
         "output.focus_restore_delay_ms" => json!(cfg.output.focus_restore_delay_ms),
-        "output.hyprland_require_original_window" => {
-            json!(cfg.output.hyprland_require_original_window)
-        }
-        "output.post_process_enabled" => json!(cfg.output.post_process_enabled),
         "output.post_process.command" => match &cfg.output.post_process {
             Some(p) => json!(p.command),
             None => Json::Null,
@@ -5149,7 +4873,6 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "output.restore_clipboard_delay_ms" => json!(cfg.output.restore_clipboard_delay_ms),
         "output.wait_for_modifier_release" => json!(cfg.output.wait_for_modifier_release),
         "output.modifier_release_timeout_ms" => json!(cfg.output.modifier_release_timeout_ms),
-        "output.wl_ime_type_timeout_ms" => json!(cfg.output.wl_ime_type_timeout_ms),
         "output.wtype_shift_prefix" => json!(cfg.output.wtype_shift_prefix),
         "output.dotool_xkb_layout" => opt_str(cfg.output.dotool_xkb_layout.as_ref()),
         "output.dotool_xkb_variant" => opt_str(cfg.output.dotool_xkb_variant.as_ref()),
@@ -5172,7 +4895,6 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         }
         "vad.min_speech_duration_ms" => json!(cfg.vad.min_speech_duration_ms),
         "vad.model" => opt_str(cfg.vad.model.as_ref()),
-        "vad.streaming_check" => json!(cfg.vad.streaming_check),
         "whisper.eager_chunk_secs" => json!(cfg.whisper.eager_chunk_secs),
         "whisper.streaming" => json!(cfg.whisper.streaming),
         "whisper.remote_timeout_secs" => json!(cfg.whisper.remote_timeout_secs),
@@ -5203,9 +4925,6 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "streaming_recovery.stop_timeout_secs" => {
             json!(cfg.streaming_recovery.unwrap_or_default().stop_timeout_secs)
         }
-        "eager.enabled" => json!(cfg.effective_eager_quiet().enabled),
-        "eager.chunk_secs" => f32_json(cfg.effective_eager_quiet().chunk_secs),
-        "inference.unload_after_idle_secs" => json!(cfg.unload_after_idle_secs()),
         "meeting.chunk_duration_secs" => json!(cfg.meeting.chunk_duration_secs),
         "meeting.max_duration_mins" => json!(cfg.meeting.max_duration_mins),
         "meeting.retain_audio" => json!(cfg.meeting.retain_audio),
@@ -5330,19 +5049,15 @@ fn file_value(editor: &ConfigEditor, spec: &KeySpec) -> Json {
             .unwrap_or(Json::Null),
         _ => match v.as_str() {
             Some(s) => json!(s),
-            // Booleans stored for multi-type enum keys such as `parakeet.streaming`
-            // (false/true/"native"/"window") report as their canonical choice string;
-            // `whisper.language` accepts an array form and joins it with commas.
-            None => match v.as_bool() {
-                Some(b) => json!(if b { "true" } else { "false" }),
-                None => v
-                    .as_array()
-                    .map(|a| {
-                        let joined: Vec<&str> = a.iter().filter_map(|i| i.as_str()).collect();
-                        json!(joined.join(","))
-                    })
-                    .unwrap_or(Json::Null),
-            },
+            // `whisper.language` accepts an array form; report it in the
+            // same comma-joined shape `value` uses.
+            None => v
+                .as_array()
+                .map(|a| {
+                    let joined: Vec<&str> = a.iter().filter_map(|i| i.as_str()).collect();
+                    json!(joined.join(","))
+                })
+                .unwrap_or(Json::Null),
         },
     }
 }
@@ -5438,12 +5153,6 @@ pub fn schema_json(cfg: &Config, path: &Path, editor: &ConfigEditor) -> Json {
         .iter()
         .map(|(k, v)| (k.clone(), json!(v)))
         .collect();
-    let language_weights: Map<String, Json> = cfg
-        .whisper
-        .language_weights
-        .iter()
-        .map(|(k, v)| (k.clone(), f32_json(*v)))
-        .collect();
     let profiles = serde_json::to_value(&cfg.profiles).unwrap_or_else(|_| json!({}));
     // `voxtype_version` is this CLI's build. `daemon_version` is what is
     // actually serving dictation, which is routinely a different thing: an
@@ -5468,7 +5177,6 @@ pub fn schema_json(cfg: &Config, path: &Path, editor: &ConfigEditor) -> Json {
             ),
         )],
         "replacements": Json::Object(replacements),
-        "language_weights": Json::Object(language_weights),
         "profiles": profiles,
         "profile_keys": profile_keys_json(),
         "section_aliases": { "Engine": "Local" },
@@ -5526,16 +5234,6 @@ pub fn get_all_json(cfg: &Config) -> Json {
         .map(|(k, v)| (k.clone(), json!(v)))
         .collect();
     o.insert(REPLACEMENTS_TABLE.to_string(), Json::Object(replacements));
-    let language_weights: Map<String, Json> = cfg
-        .whisper
-        .language_weights
-        .iter()
-        .map(|(k, v)| (k.clone(), f32_json(*v)))
-        .collect();
-    o.insert(
-        LANGUAGE_WEIGHTS_TABLE.to_string(),
-        Json::Object(language_weights),
-    );
     o.insert(
         "profiles".to_string(),
         serde_json::to_value(&cfg.profiles).unwrap_or_else(|_| json!({})),
@@ -5547,12 +5245,6 @@ pub fn get_all_json(cfg: &Config) -> Json {
 pub fn resolve_found(found: &Found, cfg: &Config) -> Json {
     match found {
         Found::Key(s) => resolve(s.key, cfg).unwrap_or(Json::Null),
-        Found::MapEntry { spec, entry } if spec.table == LANGUAGE_WEIGHTS_TABLE => {
-            match cfg.whisper.language_weights.get(entry) {
-                Some(&v) => f32_json(v),
-                None => Json::Null,
-            }
-        }
         Found::MapEntry { entry, .. } => match cfg.text.replacements.get(entry) {
             Some(v) => json!(v),
             None => Json::Null,
@@ -5564,10 +5256,6 @@ pub fn resolve_found(found: &Found, cfg: &Config) -> Json {
 pub fn file_value_found(found: &Found, editor: &ConfigEditor) -> Json {
     match found {
         Found::Key(s) => file_value(editor, s),
-        Found::MapEntry { spec, entry } if spec.ty == KeyType::MapFloat => editor
-            .get_float(spec.table, entry)
-            .map(|f| json!(f))
-            .unwrap_or(Json::Null),
         Found::MapEntry { spec, entry } => editor
             .get_string(spec.table, entry)
             .map(|s| json!(s))
@@ -5626,12 +5314,10 @@ mod tests {
             KeyType::String => "test-value".to_string(),
             KeyType::StringList => match spec.key {
                 "output.driver_order" => "wtype, dotool".to_string(),
-                "vocabulary.terms" | "whisper.remote_keywords" => "Voxtype, PipeWire".to_string(),
-                "hotkey.additional_keys" => "RIGHTALT, F13".to_string(),
+                "vocabulary.terms" => "Voxtype, PipeWire".to_string(),
                 _ => "en, es".to_string(),
             },
             KeyType::MapString => "test-value".to_string(),
-            KeyType::MapFloat => "0.5".to_string(),
         }
     }
 
@@ -5828,22 +5514,6 @@ mod tests {
             ])
         );
 
-        let written = config_set::set_key(
-            path.clone(),
-            "output.driver_order",
-            "wl-ime-type, clipboard",
-        )
-        .unwrap();
-        assert_eq!(written.value.to_json(), json!(["wl-ime-type", "clipboard"]));
-        let cfg = load_config(Some(&path)).unwrap();
-        assert_eq!(
-            cfg.output.driver_order,
-            Some(vec![
-                crate::config::OutputDriver::WlImeType,
-                crate::config::OutputDriver::Clipboard,
-            ])
-        );
-
         let before = fs::read_to_string(&path).unwrap();
         let err =
             config_set::set_key(path.clone(), "output.driver_order", "wtype, bogus").unwrap_err();
@@ -5864,93 +5534,6 @@ mod tests {
         assert_eq!(written.value.to_json(), json!(["Voxtype", "Omarchy menu"]));
         let cfg = load_config(Some(&path)).unwrap();
         assert_eq!(cfg.vocabulary.terms, vec!["Voxtype", "Omarchy menu"]);
-    }
-
-    #[test]
-    fn whisper_remote_keywords_round_trips_via_config_set() {
-        let (_dir, path) = temp_config();
-        let written = config_set::set_key(
-            path.clone(),
-            "whisper.remote_keywords",
-            " Voxtype , , PipeWire ",
-        )
-        .unwrap();
-        assert_eq!(written.value.to_json(), json!(["Voxtype", "PipeWire"]));
-        let cfg = load_config(Some(&path)).unwrap();
-        assert_eq!(cfg.whisper.remote_keywords, vec!["Voxtype", "PipeWire"]);
-
-        let editor = ConfigEditor::load_from_path(path.clone()).unwrap();
-        let doc = schema_json(&cfg, &path, &editor);
-        let entry = doc["keys"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|entry| entry["key"] == "whisper.remote_keywords")
-            .unwrap();
-        assert_eq!(entry["section"], "Cloud");
-        assert_eq!(entry["type"], "string_list");
-        assert_eq!(entry["value"], json!(["Voxtype", "PipeWire"]));
-        assert_eq!(entry["file_value"], json!(["Voxtype", "PipeWire"]));
-    }
-
-    #[test]
-    fn whisper_language_weights_round_trip_and_reject_invalid_via_config_set() {
-        let (_dir, path) = temp_config();
-
-        // Placeholder is rejected; concrete entries normalize case and round-trip.
-        assert!(find_key("whisper.language_weights.<lang>").is_none());
-        let written =
-            config_set::set_key(path.clone(), "whisper.language_weights.PL", "0.5").unwrap();
-        assert_eq!(written.key, "whisper.language_weights.pl");
-        assert_eq!(written.value.to_json(), json!(0.5));
-        config_set::set_key(path.clone(), "whisper.language_weights.en", "1.0").unwrap();
-
-        let cfg = load_config(Some(&path)).unwrap();
-        assert_eq!(cfg.whisper.language_weights.get("pl"), Some(&0.5));
-        assert_eq!(cfg.whisper.language_weights.get("en"), Some(&1.0));
-
-        let found_pl = find_key("whisper.language_weights.PL").unwrap();
-        assert_eq!(resolve_found(&found_pl, &cfg), json!(0.5));
-        let editor = ConfigEditor::load_from_path(path.clone()).unwrap();
-        assert_eq!(file_value_found(&found_pl, &editor), json!(0.5));
-
-        let doc = schema_json(&cfg, &path, &editor);
-        assert_eq!(doc["language_weights"]["pl"], json!(0.5));
-        assert!(!doc["keys"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|k| k["key"] == json!("whisper.language_weights.<lang>")));
-
-        // Negative, NaN, inf, and non-numeric weights are rejected without touching the file.
-        let before = fs::read_to_string(&path).unwrap();
-        for bad in ["-0.5", "NaN", "inf", "-inf", "1e40", "nope"] {
-            let err =
-                config_set::set_key(path.clone(), "whisper.language_weights.pl", bad).unwrap_err();
-            assert_eq!(err.exit_code(), 2, "{bad}: {err}");
-            assert_eq!(fs::read_to_string(&path).unwrap(), before, "{bad}");
-        }
-
-        // Unset removes just the targeted language.
-        config_set::unset_key(path.clone(), "whisper.language_weights.pl").unwrap();
-        let cfg = load_config(Some(&path)).unwrap();
-        assert!(!cfg.whisper.language_weights.contains_key("pl"));
-        assert_eq!(cfg.whisper.language_weights.get("en"), Some(&1.0));
-    }
-
-    #[test]
-    fn hotkey_additional_keys_round_trips_via_config_set() {
-        let (_dir, path) = temp_config();
-        let written =
-            config_set::set_key(path.clone(), "hotkey.additional_keys", "RIGHTALT, F13").unwrap();
-        assert_eq!(written.value.to_json(), json!(["RIGHTALT", "F13"]));
-        let cfg = load_config(Some(&path)).unwrap();
-        assert_eq!(cfg.hotkey.additional_keys, vec!["RIGHTALT", "F13"]);
-
-        let cleared = config_set::set_key(path.clone(), "hotkey.additional_keys", "").unwrap();
-        assert_eq!(cleared.value.to_json(), json!([]));
-        let cfg = load_config(Some(&path)).unwrap();
-        assert!(cfg.hotkey.additional_keys.is_empty());
     }
 
     /// Invariant 3: every closed enum choice deserializes.
@@ -6257,7 +5840,7 @@ mod tests {
         for name in config_set::ENGINE_NAMES {
             if matches!(
                 *name,
-                "whisper" | "tinyasr" | "deepgram" | "xai" | "assemblyai" | "elevenlabs"
+                "whisper" | "deepgram" | "xai" | "assemblyai" | "elevenlabs"
             ) {
                 continue; // unconditional engines have no Cargo feature entry
             }
@@ -6280,7 +5863,6 @@ mod tests {
             if matches!(
                 engine,
                 "whisper"
-                    | "tinyasr"
                     | "soniox"
                     | "deepgram"
                     | "xai"
@@ -6658,7 +6240,6 @@ mod tests {
             "omnilingual",
             "cohere",
             "gguf",
-            "tinyasr",
             "openvino",
             "soniox",
             "deepgram",
@@ -6670,7 +6251,7 @@ mod tests {
         .map(|t| format!("[{t}]\nmodel = \"m\"\n"))
         .collect();
         src.push_str(
-            "[elevenlabs]\n[streaming]\n[streaming_recovery]\n[eager]\n[output.post_process]\ncommand = \"cat\"\n\
+            "[elevenlabs]\n[streaming]\n[streaming_recovery]\n[output.post_process]\ncommand = \"cat\"\n\
              [inference]\ndevice = \"cpu\"\nthreads = 1\ngpu_release = \"idle\"\n",
         );
         let cfg: Config = toml::from_str(&src).expect("materialized config parses");
@@ -6706,82 +6287,5 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(resolve("soniox.model", &cfg), Some(json!("stt-rt-preview")));
-    }
-
-    #[test]
-    fn warm_mic_and_pre_roll_schema_round_trip() {
-        let warm = CONFIG_KEYS
-            .iter()
-            .find(|s| s.key == "audio.warm_mic_secs")
-            .expect("audio.warm_mic_secs key");
-        assert!(matches!(warm.ty, KeyType::Int { min: 0, max: 120 }));
-        assert!(validate_value(warm, "0").is_ok());
-        assert!(validate_value(warm, "30").is_ok());
-        assert!(validate_value(warm, "120").is_ok());
-        assert!(validate_value(warm, "121").is_err());
-
-        let pre_roll = CONFIG_KEYS
-            .iter()
-            .find(|s| s.key == "audio.pre_roll_ms")
-            .expect("audio.pre_roll_ms key");
-        assert!(matches!(pre_roll.ty, KeyType::Int { min: 0, max: 2000 }));
-        assert!(validate_value(pre_roll, "0").is_ok());
-        assert!(validate_value(pre_roll, "250").is_ok());
-        assert!(validate_value(pre_roll, "2000").is_ok());
-        assert!(validate_value(pre_roll, "2001").is_err());
-
-        let mut cfg = Config::default();
-        assert_eq!(resolve("audio.warm_mic_secs", &cfg), Some(json!(0)));
-        assert_eq!(resolve("audio.pre_roll_ms", &cfg), Some(json!(250)));
-
-        cfg.audio.warm_mic_secs = 45;
-        cfg.audio.pre_roll_ms = 400;
-        assert_eq!(resolve("audio.warm_mic_secs", &cfg), Some(json!(45)));
-        assert_eq!(resolve("audio.pre_roll_ms", &cfg), Some(json!(400)));
-    }
-
-    #[test]
-    fn eager_schema_keys_round_trip_and_fall_back_to_whisper() {
-        let mut legacy = Config::default();
-        legacy.whisper.eager_processing = true;
-        legacy.whisper.eager_chunk_secs = 3.5;
-        assert_eq!(resolve("eager.enabled", &legacy), Some(json!(true)));
-        assert_eq!(resolve("eager.chunk_secs", &legacy), Some(json!(3.5)));
-
-        let (_dir, path) = temp_config();
-        let written = crate::config_set::set_key(path.clone(), "eager.enabled", "true").unwrap();
-        assert_eq!(written.value.to_json(), json!(true));
-        let written_secs =
-            crate::config_set::set_key(path.clone(), "eager.chunk_secs", "4.5").unwrap();
-        assert_eq!(written_secs.value.to_json(), json!(4.5));
-
-        let contents = std::fs::read_to_string(&path).unwrap();
-        let reloaded = crate::config::parse::parse_config_with_defaults(&contents).unwrap();
-        assert_eq!(resolve("eager.enabled", &reloaded), Some(json!(true)));
-        assert_eq!(resolve("eager.chunk_secs", &reloaded), Some(json!(4.5)));
-    }
-
-    #[test]
-    fn unload_after_idle_secs_schema_round_trips_and_reads_top_level_alias() {
-        let alias =
-            crate::config::parse::parse_config_with_defaults("unload_after_idle_secs = 900\n")
-                .unwrap();
-        assert_eq!(
-            resolve("inference.unload_after_idle_secs", &alias),
-            Some(json!(900))
-        );
-
-        let (_dir, path) = temp_config();
-        let written =
-            crate::config_set::set_key(path.clone(), "inference.unload_after_idle_secs", "600")
-                .unwrap();
-        assert_eq!(written.value.to_json(), json!(600));
-
-        let contents = std::fs::read_to_string(&path).unwrap();
-        let reloaded = crate::config::parse::parse_config_with_defaults(&contents).unwrap();
-        assert_eq!(
-            resolve("inference.unload_after_idle_secs", &reloaded),
-            Some(json!(600))
-        );
     }
 }

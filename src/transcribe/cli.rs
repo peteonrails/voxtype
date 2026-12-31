@@ -92,7 +92,6 @@ impl WhisperCliOutput {
 impl CliTranscriber {
     /// Create a new CLI-based transcriber
     pub fn new(config: &WhisperConfig) -> Result<Self, TranscribeError> {
-        let config = config.effective_for_model(&config.model);
         let cli_path = resolve_cli_path(config.whisper_cli_path.as_deref())?;
         let model_path = resolve_model_path(&config.model)?;
 
@@ -595,39 +594,5 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&runs).unwrap().lines().count(), 2);
         assert!(t.transcribe_timed(&[]).is_err());
-    }
-
-    #[test]
-    fn cli_transcriber_new_applies_per_model_overrides() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let cli = dir.path().join("whisper-cli");
-        std::fs::write(&cli, "").unwrap();
-        let model = dir.path().join("ggml-breeze-asr-25-q8_0.bin");
-        std::fs::write(&model, "").unwrap();
-
-        let mut cfg = WhisperConfig {
-            mode: Some(crate::config::WhisperMode::Cli),
-            whisper_cli_path: Some(cli.to_string_lossy().into_owned()),
-            model: model.to_string_lossy().into_owned(),
-            language: crate::config::LanguageConfig::Single("en".into()),
-            initial_prompt: Some("English".into()),
-            translate: true,
-            ..Default::default()
-        };
-        cfg.overrides.insert(
-            "ggml-breeze-asr-25-q8_0.bin".into(),
-            crate::config::WhisperModelOverride {
-                language: Some(crate::config::LanguageConfig::Single("zh".into())),
-                initial_prompt: Some("以下是繁體中文的句子。".into()),
-                translate: Some(false),
-            },
-        );
-        let transcriber = CliTranscriber::new(&cfg).unwrap();
-        assert_eq!(transcriber.language, "zh");
-        assert_eq!(
-            transcriber.initial_prompt.as_deref(),
-            Some("以下是繁體中文的句子。")
-        );
-        assert!(!transcriber.translate);
     }
 }

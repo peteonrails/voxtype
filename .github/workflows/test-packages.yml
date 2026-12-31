@@ -5,7 +5,6 @@ on:
     branches: ["main"]
     paths:
       - 'packaging/**'
-      - 'nfpm.yaml'
       - 'scripts/package.sh'
       - 'scripts/build-appimage.sh'
       - 'Dockerfile.companions'
@@ -15,7 +14,6 @@ on:
     branches: ["main"]
     paths:
       - 'packaging/**'
-      - 'nfpm.yaml'
       - 'scripts/package.sh'
       - 'scripts/build-appimage.sh'
       - 'Dockerfile.companions'
@@ -49,16 +47,15 @@ jobs:
             libasound2-dev \
             libclang-dev \
             cmake \
-            rpm \
-            zstd \
+            ruby \
+            ruby-dev \
             build-essential \
             libgtk-3-dev \
             libglib2.0-dev \
             libx11-dev \
             libxi-dev \
             libxtst-dev
-          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.2
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          sudo gem install fpm
 
       - name: Cache cargo registry
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -71,23 +68,89 @@ jobs:
 
       - name: Build unified 2.0 binary
         run: |
-          # build.rs adds the commit hash to the version of an untagged build, and
-          # package.sh accepts only the release version. The tag stays on the runner.
-          git tag -f "v$(grep '^version' Cargo.toml | head -1 | cut -d'"' -f2)"
           echo "Building unified 2.0 binary..."
           cargo build --release --bin voxtype
           mkdir -p releases/test
           cp target/release/voxtype releases/test/voxtype-test-linux-x86_64
 
-      - name: Build packages
+      - name: Build packages with fpm
         run: |
-          set -euo pipefail
-          VERSION=$(grep '^version' Cargo.toml | head -1 | cut -d'"' -f2)
-          mkdir -p "releases/${VERSION}"
-          cp releases/test/voxtype-test-linux-x86_64 "releases/${VERSION}/voxtype-${VERSION}-linux-x86_64"
-          ./scripts/package.sh --formats "deb rpm archlinux" --skip-build "${VERSION}"
-          mv "releases/${VERSION}"/*.deb "releases/${VERSION}"/*.rpm "releases/${VERSION}"/*.pkg.tar.zst releases/test/
-          ls -la releases/test
+          VERSION="0.0.0"
+          RELEASE_DIR="releases/test"
+          STAGING="/tmp/voxtype-package"
+
+          rm -rf "$STAGING"
+          mkdir -p "$STAGING"/{usr/bin,etc/voxtype,usr/lib/systemd/user,usr/share/doc/voxtype}
+          mkdir -p "$STAGING"/usr/share/{bash-completion/completions,zsh/site-functions,fish/vendor_completions.d}
+
+          # Install unified 2.0 binary directly to /usr/bin/voxtype
+          install -Dm755 "$RELEASE_DIR/voxtype-test-linux-x86_64" "$STAGING/usr/bin/voxtype"
+
+          # Copy other files
+          cp config/default.toml "$STAGING/etc/voxtype/config.toml"
+          cp packaging/systemd/voxtype.service "$STAGING/usr/lib/systemd/user/"
+          cp README.md LICENSE "$STAGING/usr/share/doc/voxtype/"
+          cp packaging/completions/voxtype.bash "$STAGING/usr/share/bash-completion/completions/voxtype"
+          cp packaging/completions/voxtype.zsh "$STAGING/usr/share/zsh/site-functions/_voxtype"
+          cp packaging/completions/voxtype.fish "$STAGING/usr/share/fish/vendor_completions.d/voxtype.fish"
+
+          # Create post-install script
+          cat > "$STAGING/postinstall.sh" << 'EOF'
+          #!/bin/sh
+          if command -v restorecon >/dev/null 2>&1; then
+              restorecon /usr/bin/voxtype 2>/dev/null || true
+          fi
+          EOF
+          chmod +x "$STAGING/postinstall.sh"
+
+          # Create post-uninstall script
+          cat > "$STAGING/postuninstall.sh" << 'EOF'
+          #!/bin/sh
+          # Binary is removed with package
+          EOF
+          chmod +x "$STAGING/postuninstall.sh"
+
+          # Build deb (mirrors scripts/package.sh dependencies)
+          fpm -s dir -t deb \
+            --name voxtype \
+            --version "$VERSION" \
+            --architecture amd64 \
+            --maintainer "test" \
+            --description "Test build" \
+            --after-install "$STAGING/postinstall.sh" \
+            --after-remove "$STAGING/postuninstall.sh" \
+            --depends "libasound2 | libasound2t64" \
+            --depends libc6 \
+            --depends curl \
+            --deb-recommends pipewire-alsa \
+            --deb-recommends libvulkan1 \
+            --deb-recommends "libgtk-4-1" \
+            --deb-recommends libgtk4-layer-shell0 \
+            --package "$RELEASE_DIR/voxtype_${VERSION}_amd64.deb" \
+            -C "$STAGING" \
+            usr etc
+
+          # Build rpm (mirrors scripts/package.sh cross-distro soname + Recommends, #1301)
+          fpm -s dir -t rpm \
+            --name voxtype \
+            --version "$VERSION" \
+            --architecture x86_64 \
+            --maintainer "test" \
+            --description "Test build" \
+            --after-install "$STAGING/postinstall.sh" \
+            --after-remove "$STAGING/postuninstall.sh" \
+            --depends "libasound.so.2()(64bit)" \
+            --depends "glibc" \
+            --depends "curl" \
+            --rpm-tag "Recommends: pipewire-alsa" \
+            --rpm-tag "Recommends: libvulkan.so.1()(64bit)" \
+            --rpm-tag "Recommends: libgtk-4.so.1()(64bit)" \
+            --rpm-tag "Recommends: libgtk4-layer-shell.so.0()(64bit)" \
+            --package "$RELEASE_DIR/voxtype-${VERSION}.x86_64.rpm" \
+            -C "$STAGING" \
+            usr etc
+
+          ls -la "$RELEASE_DIR"
 
       - name: Upload packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -131,8 +194,8 @@ jobs:
       fail-fast: false
       matrix:
         # Exercise native package-manager dependency resolution across Fedora,
-        # openSUSE, RHEL-compatible distros, and ALT (#1301).
-        image: ['fedora:41', 'opensuse/tumbleweed', 'almalinux:10', 'registry.altlinux.org/sisyphus/base']
+        # openSUSE, and RHEL-compatible distros (#1301).
+        image: ['fedora:41', 'opensuse/tumbleweed', 'almalinux:10']
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -150,27 +213,6 @@ jobs:
             -v ${{ github.workspace }}/testing/test-install.sh:/test-install.sh:ro \
             ${{ matrix.image }} \
             bash /test-install.sh rpm
-
-  test-arch:
-    needs: build-packages
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Download packages
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: packages
-          path: releases/test/
-
-      - name: Test on archlinux:latest
-        run: |
-          docker run --rm \
-            -v ${{ github.workspace }}/releases/test:/packages:ro \
-            -v ${{ github.workspace }}/testing/test-install.sh:/test-install.sh:ro \
-            archlinux:latest \
-            bash -c "pacman -Syu --noconfirm && bash /test-install.sh arch"
 
   build-appimage:
     needs: build-packages

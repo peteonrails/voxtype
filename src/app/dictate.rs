@@ -68,11 +68,6 @@ pub(crate) async fn run_oneshot_record(
         config.text.smart_auto_submit = smart;
     }
 
-    let post_process_override = action.post_process_override();
-    if let Some(enabled) = post_process_override {
-        config.output.post_process_enabled = enabled;
-    }
-
     let output_mode = action.output_mode_override().map(|m| match m {
         OutputModeOverride::Type => DictateOutputMode::Type,
         OutputModeOverride::Clipboard => DictateOutputMode::Clipboard,
@@ -131,12 +126,6 @@ pub(crate) async fn run_oneshot_record(
         }),
         RecordAction::Stop { .. } => DictateAction::Stop,
         RecordAction::Cancel => DictateAction::Cancel,
-        RecordAction::Recover { .. } => {
-            anyhow::bail!(
-                "`voxtype record recover` requires the running daemon (cancelled audio is held \
-                 in daemon memory only and is not available with --oneshot)."
-            );
-        }
     };
 
     run_dictate(config, dictate_action, top_level_model, top_level_language).await
@@ -812,9 +801,6 @@ pub(crate) async fn apply_post_processing(
     if text.trim().is_empty() {
         return String::new();
     }
-    if !config.output.post_process_enabled {
-        return text.to_string();
-    }
 
     let profile_pp = profile_name
         .and_then(|name| config.get_profile(name))
@@ -1094,41 +1080,5 @@ mod tests {
 
         deliver_via_config(&cfg, "hello world").await.unwrap();
         assert_eq!(std::fs::read_to_string(&out_file).unwrap(), "hello world\n");
-    }
-
-    #[tokio::test]
-    async fn apply_post_processing_respects_global_off_switch() {
-        let mut cfg = Config::default();
-        cfg.output.post_process = Some(PostProcessConfig {
-            command: "sed 's/^/CLEAN:/'".to_string(),
-            timeout_ms: 5000,
-            ..Default::default()
-        });
-        cfg.profiles.insert(
-            "code".to_string(),
-            voxtype::config::Profile {
-                post_process_command: Some("sed 's/^/CODE:/'".to_string()),
-                ..Default::default()
-            },
-        );
-
-        assert_eq!(
-            apply_post_processing(&cfg, None, "hello", None).await,
-            "CLEAN:hello"
-        );
-        assert_eq!(
-            apply_post_processing(&cfg, Some("code"), "hello", None).await,
-            "CODE:hello"
-        );
-
-        cfg.output.post_process_enabled = false;
-        assert_eq!(
-            apply_post_processing(&cfg, None, "hello", None).await,
-            "hello"
-        );
-        assert_eq!(
-            apply_post_processing(&cfg, Some("code"), "hello", None).await,
-            "hello"
-        );
     }
 }

@@ -172,15 +172,6 @@ impl PinnedWindow {
         }
     }
 
-    /// Hyprland's stable window address, when this pin came from a Hyprland
-    /// session.
-    pub fn hyprland_address(&self) -> Option<&str> {
-        match self {
-            PinnedWindow::Hyprland { address, .. } => Some(address.as_str()),
-            _ => None,
-        }
-    }
-
     /// Short human-readable description for logs.
     pub fn describe(&self) -> String {
         match self {
@@ -298,34 +289,15 @@ async fn capture_hyprland() -> Option<PinnedWindow> {
     parse_hyprland_activewindow(&raw)
 }
 
-/// Whether `address` is a non-null Hyprland window address (`0x<hex>` with
-/// at least one non-zero digit).
-pub(crate) fn is_valid_hyprland_address(address: &str) -> bool {
-    let trimmed = address.trim();
-    let Some(hex) = trimmed
-        .strip_prefix("0x")
-        .or_else(|| trimmed.strip_prefix("0X"))
-    else {
-        return false;
-    };
-    !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) && hex.bytes().any(|b| b != b'0')
-}
-
 /// Parse `hyprctl activewindow -j` output into a pinned window.
 ///
-/// `hyprctl` prints the non-JSON string `Invalid` or `{}` when no window has
-/// focus, which yields `None`, exactly the fail-safe we want. Unmapped or
-/// hidden windows are also treated as ineligible.
+/// `hyprctl` prints the non-JSON string `Invalid` when no window has focus,
+/// which fails JSON parsing and yields `None`, exactly the fail-safe we
+/// want.
 fn parse_hyprland_activewindow(raw: &str) -> Option<PinnedWindow> {
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
-    if value.get("mapped").and_then(|v| v.as_bool()) == Some(false) {
-        return None;
-    }
-    if value.get("hidden").and_then(|v| v.as_bool()) == Some(true) {
-        return None;
-    }
-    let address = value.get("address")?.as_str()?.trim().to_string();
-    if !is_valid_hyprland_address(&address) {
+    let address = value.get("address")?.as_str()?.to_string();
+    if address.is_empty() {
         return None;
     }
     let center = match (value.get("at"), value.get("size")) {
@@ -539,39 +511,6 @@ mod tests {
     fn test_parse_hyprland_activewindow_empty_address_is_none() {
         let raw = r#"{ "address": "", "title": "" }"#;
         assert!(parse_hyprland_activewindow(raw).is_none());
-        assert!(parse_hyprland_activewindow(r#"{ "address": "0x0" }"#).is_none());
-        assert!(
-            parse_hyprland_activewindow(r#"{ "address": "0x5612ab", "mapped": false }"#).is_none()
-        );
-        assert!(
-            parse_hyprland_activewindow(r#"{ "address": "0x5612ab", "hidden": true }"#).is_none()
-        );
-    }
-
-    #[test]
-    fn test_hyprland_address_accessor_and_validation() {
-        assert!(is_valid_hyprland_address("0x5612ab"));
-        assert!(is_valid_hyprland_address("0XDEADBEEF"));
-        assert!(!is_valid_hyprland_address(""));
-        assert!(!is_valid_hyprland_address("0x"));
-        assert!(!is_valid_hyprland_address("0x0"));
-        assert!(!is_valid_hyprland_address("0x0000"));
-        assert!(!is_valid_hyprland_address("5612ab"));
-        assert!(!is_valid_hyprland_address("0x5612zz"));
-
-        let hypr = PinnedWindow::Hyprland {
-            address: "0x5612ab".to_string(),
-            center: None,
-            title: None,
-        };
-        assert_eq!(hypr.hyprland_address(), Some("0x5612ab"));
-
-        let sway = PinnedWindow::Sway {
-            con_id: 1,
-            name: None,
-            tool: "swaymsg",
-        };
-        assert_eq!(sway.hyprland_address(), None);
     }
 
     #[test]

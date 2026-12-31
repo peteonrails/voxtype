@@ -902,28 +902,13 @@ def recover(state, args):
 
 def delete_meeting(state, args):
     """meeting delete M --force"""
-    real = real_voxtype()
-    if real:
-        os.execv(real, [real, "meeting", "delete"] + args)
-    meeting = resolve(state, args[0])
-    if meeting is None:
-        print("Error: Meeting not found: " + args[0], file=sys.stderr)
-        return 1
     before = len(state.get("meetings", []))
-    state["meetings"] = [m for m in state.get("meetings", []) if m["id"] != meeting]
-    removed = len(state["meetings"]) != before
-    if removed:
-        save(state)
-    stored = snapshot().get("stored")
-    if stored and stored.get("meeting_id") == meeting:
-        nonce = "delete-meeting-%f" % time.time()
-        control({"cmd": "delete_meeting", "meeting_id": meeting, "nonce": nonce})
-        wait_applied(nonce)
-        removed = True
-    if not removed:
+    state["meetings"] = [m for m in state.get("meetings", []) if m["id"] != args[0]]
+    if len(state["meetings"]) == before:
         print("Error: Meeting not found: " + args[0], file=sys.stderr)
         return 1
-    print("Deleted meeting " + meeting)
+    save(state)
+    print("Deleted meeting " + args[0])
     return 0
 
 

@@ -57,7 +57,6 @@ pub mod streaming;
 pub mod uinput;
 #[cfg(target_os = "linux")]
 pub mod wayland_clipboard;
-pub mod wl_ime_type;
 pub mod wtype;
 pub mod xclip;
 pub mod xdotool;
@@ -433,12 +432,6 @@ fn create_driver_output(
             config.auto_submit,
             config.append_text.clone(),
         )),
-        OutputDriver::WlImeType => Box::new(wl_ime_type::WlImeTypeOutput::new(
-            pre_type_delay_ms,
-            config.auto_submit,
-            config.append_text.clone(),
-            config.wl_ime_type_timeout_ms,
-        )),
         // Paste-only; type_mode_driver_order drops it before this point.
         OutputDriver::Hyprland => return None,
     })
@@ -469,16 +462,7 @@ fn type_mode_driver_order(configured: Option<&[OutputDriver]>) -> Option<Vec<Out
 
 /// Factory function that returns a fallback chain of output methods
 pub fn create_output_chain(config: &OutputConfig) -> Vec<Box<dyn TextOutput>> {
-    create_output_chain_inner(config, None, None)
-}
-
-/// Factory function that returns a fallback chain of output methods, carrying
-/// the window pinned at recording start for the opt-in Hyprland paste guard.
-pub fn create_output_chain_for_window(
-    config: &OutputConfig,
-    start_window: Option<&focus::PinnedWindow>,
-) -> Vec<Box<dyn TextOutput>> {
-    create_output_chain_inner(config, None, start_window)
+    create_output_chain_with_override(config, None)
 }
 
 /// Factory function that returns a fallback chain of output methods with an optional driver override
@@ -486,17 +470,9 @@ pub fn create_output_chain_with_override(
     config: &OutputConfig,
     driver_override: Option<&[OutputDriver]>,
 ) -> Vec<Box<dyn TextOutput>> {
-    create_output_chain_inner(config, driver_override, None)
-}
-
-fn create_output_chain_inner(
-    config: &OutputConfig,
-    driver_override: Option<&[OutputDriver]>,
-    start_window: Option<&focus::PinnedWindow>,
-) -> Vec<Box<dyn TextOutput>> {
     let mut chain: Vec<Box<dyn TextOutput>> = Vec::new();
     #[cfg(target_os = "macos")]
-    let _ = (driver_override, start_window);
+    let _ = driver_override;
 
     // Get effective pre_type_delay_ms (handles deprecated wtype_delay_ms)
     let pre_type_delay_ms = config.effective_pre_type_delay_ms();
@@ -617,37 +593,26 @@ fn create_output_chain_inner(
         crate::config::OutputMode::Paste => {
             // Paste mode: clipboard + simulated paste keystroke.
             #[cfg(target_os = "macos")]
-            {
-                let _ = start_window;
-                chain.push(Box::new(macos_paste::MacosPasteOutput::new(
-                    config.auto_submit,
-                    config.append_text.clone(),
-                    config.paste_keys.clone(),
-                    config.effective_paste_delay_ms(),
-                    config.restore_clipboard,
-                    config.restore_clipboard_delay_ms,
-                )));
-            }
+            chain.push(Box::new(macos_paste::MacosPasteOutput::new(
+                config.auto_submit,
+                config.append_text.clone(),
+                config.paste_keys.clone(),
+                config.effective_paste_delay_ms(),
+                config.restore_clipboard,
+                config.restore_clipboard_delay_ms,
+            )));
             #[cfg(not(target_os = "macos"))]
-            chain.push(Box::new(
-                paste::PasteOutput::new(
-                    config.auto_submit,
-                    config.append_text.clone(),
-                    config.paste_keys.clone(),
-                    config.paste_keys_terminal.clone(),
-                    config.driver_order.clone(),
-                    config.type_delay_ms,
-                    config.effective_paste_delay_ms(),
-                    config.restore_clipboard,
-                    config.restore_clipboard_delay_ms,
-                )
-                .with_hyprland_original_window(
-                    config.hyprland_require_original_window,
-                    start_window
-                        .and_then(focus::PinnedWindow::hyprland_address)
-                        .map(str::to_string),
-                ),
-            ));
+            chain.push(Box::new(paste::PasteOutput::new(
+                config.auto_submit,
+                config.append_text.clone(),
+                config.paste_keys.clone(),
+                config.paste_keys_terminal.clone(),
+                config.driver_order.clone(),
+                config.type_delay_ms,
+                config.effective_paste_delay_ms(),
+                config.restore_clipboard,
+                config.restore_clipboard_delay_ms,
+            )));
 
             // The modifier-release guard (wait_for_modifier_release) skips
             // keystroke-synthesizing methods -- including paste -- when a
@@ -656,9 +621,7 @@ fn create_output_chain_inner(
             // transcription would be dropped entirely even though the user is
             // notified that it was "copied to clipboard". Mirror Type mode's
             // fallback_to_clipboard behavior so the text still reaches the
-            // user's clipboard. Also keep a clipboard fallback when the
-            // Hyprland original-window guard is on so a modifier timeout leaves
-            // the transcript on the clipboard.
+            // user's clipboard.
             #[cfg(target_os = "macos")]
             if config.fallback_to_clipboard {
                 chain.push(Box::new(pbcopy::PbcopyOutput::new(
@@ -667,7 +630,7 @@ fn create_output_chain_inner(
                 )));
             }
             #[cfg(not(target_os = "macos"))]
-            if config.fallback_to_clipboard || config.hyprland_require_original_window {
+            if config.fallback_to_clipboard {
                 chain.push(Box::new(clipboard::ClipboardOutput::new(
                     config.append_text.clone(),
                 )));
@@ -717,7 +680,7 @@ pub(crate) fn apply_append_text<'a>(
 /// only bounds the wait on a background process (`wl-copy` serving the
 /// clipboard, a model server started with `&`) that inherited the pipe and
 /// keeps it open.
-pub(crate) const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(100);
+const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(100);
 
 /// Like `Child::wait_with_output`, but done when the shell exits rather than
 /// when its stdout/stderr pipes close. A command that leaves a process in the
@@ -942,15 +905,16 @@ pub async fn output_with_fallback(
 }
 
 /// Whether streaming output can use this output config. Streaming types
-/// partial text and corrects it with BackSpace key presses, which input-method
-/// drivers (`fcitx5`, `wl-ime-type`) can't do: they never press keys, and with
-/// no text field focused each partial would land on the clipboard by itself.
-/// With either in the driver order, dictation runs in batch mode instead.
+/// partial text and corrects it with BackSpace key presses, which the fcitx5
+/// driver can't do: it never presses keys, and with no text field focused
+/// each partial would land on the clipboard by itself. With fcitx5 in the
+/// driver order, dictation runs in batch mode instead.
 pub fn supports_streaming(config: &OutputConfig) -> bool {
     !(config.mode == crate::config::OutputMode::Type
-        && config.driver_order.as_deref().is_some_and(|order| {
-            order.contains(&OutputDriver::Fcitx5) || order.contains(&OutputDriver::WlImeType)
-        }))
+        && config
+            .driver_order
+            .as_deref()
+            .is_some_and(|order| order.contains(&OutputDriver::Fcitx5)))
 }
 
 /// Output methods that only put the text on the clipboard.
@@ -969,10 +933,6 @@ pub enum Delivery {
     CopiedNoTextField,
     /// Copied to the clipboard because the focused field is a password field.
     CopiedPasswordField,
-    /// Kept on the clipboard because the Hyprland original-window paste guard
-    /// blocked pasting (focus moved, target unverifiable, modifier held, or
-    /// guard unavailable).
-    CopiedWindowChanged,
 }
 
 impl Delivery {
@@ -1386,8 +1346,6 @@ mod tests {
         assert!(!DEFAULT_DRIVER_ORDER.contains(&OutputDriver::Xdotool));
         assert!(!DEFAULT_DRIVER_ORDER.contains(&OutputDriver::Kwtype));
         assert!(!DEFAULT_DRIVER_ORDER.contains(&OutputDriver::KwinType));
-        assert!(!DEFAULT_DRIVER_ORDER.contains(&OutputDriver::Fcitx5));
-        assert!(!DEFAULT_DRIVER_ORDER.contains(&OutputDriver::WlImeType));
         assert_eq!(
             DEFAULT_DRIVER_ORDER,
             &[
@@ -1417,8 +1375,6 @@ mod tests {
         assert!(!is_keystroke_method("clipboard (wl-copy)"));
         assert!(!is_keystroke_method("clipboard (xclip/xsel)"));
         assert!(!is_keystroke_method("clipboard (pbcopy)"));
-        assert!(!is_keystroke_method("fcitx5"));
-        assert!(!is_keystroke_method("wl-ime-type"));
     }
 
     #[test]
@@ -1523,34 +1479,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(target_os = "macos"))]
-    fn test_paste_chain_keeps_clipboard_fallback_when_hyprland_guard_enabled() {
-        let config = OutputConfig {
-            mode: crate::config::OutputMode::Paste,
-            fallback_to_clipboard: false,
-            hyprland_require_original_window: true,
-            ..Default::default()
-        };
-        let start_window = focus::PinnedWindow::Hyprland {
-            address: "0x55ddf20557b0".to_string(),
-            center: None,
-            title: Some("foot".to_string()),
-        };
-        let names: Vec<&str> = create_output_chain_for_window(&config, Some(&start_window))
-            .iter()
-            .map(|o| o.name())
-            .collect();
-        assert_eq!(
-            names,
-            vec![
-                "paste (clipboard + keystroke)",
-                "clipboard (wl-copy)",
-                "clipboard (xclip/xsel)",
-            ]
-        );
-    }
-
-    #[test]
     fn hook_notice_names_the_hook_and_its_setting() {
         let n = hook_failure_notice(
             "post_output",
@@ -1590,33 +1518,15 @@ mod tests {
     }
 
     #[test]
-    fn fcitx5_and_wl_ime_type_turn_streaming_off() {
+    fn fcitx5_turns_streaming_off() {
         let mut config = OutputConfig::default();
         assert!(supports_streaming(&config));
         config.driver_order = Some(vec![OutputDriver::Wtype, OutputDriver::Clipboard]);
         assert!(supports_streaming(&config));
         config.driver_order = Some(vec![OutputDriver::Fcitx5, OutputDriver::Clipboard]);
         assert!(!supports_streaming(&config));
-        config.driver_order = Some(vec![OutputDriver::WlImeType, OutputDriver::Clipboard]);
-        assert!(!supports_streaming(&config));
         config.mode = crate::config::OutputMode::Clipboard;
         assert!(supports_streaming(&config));
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn wl_ime_type_driver_order_skips_implicit_paste_fallback() {
-        let config = OutputConfig {
-            mode: crate::config::OutputMode::Type,
-            driver_order: Some(vec![OutputDriver::WlImeType, OutputDriver::Clipboard]),
-            fallback_to_clipboard: true,
-            ..Default::default()
-        };
-        let names: Vec<&str> = create_output_chain(&config)
-            .iter()
-            .map(|o| o.name())
-            .collect();
-        assert_eq!(names, vec!["wl-ime-type", "clipboard (wl-copy)"]);
     }
 
     #[tokio::test]
@@ -1692,21 +1602,5 @@ mod tests {
             .1
             .unwrap();
         assert_eq!(delivered.delivery, Delivery::Delivered);
-
-        let chain: Vec<Box<dyn TextOutput>> = vec![
-            Box::new(Fake {
-                name: "wl-ime-type",
-                result: || Err(OutputError::NoTextField),
-            }),
-            Box::new(Fake {
-                name: "clipboard (wl-copy)",
-                result: || Ok(()),
-            }),
-        ];
-        let delivered = output_with_fallback_report(&chain, "hello", no_hooks())
-            .await
-            .1
-            .unwrap();
-        assert_eq!(delivered.delivery, Delivery::CopiedNoTextField);
     }
 }

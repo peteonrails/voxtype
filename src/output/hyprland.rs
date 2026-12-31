@@ -52,14 +52,11 @@ pub fn available_quick() -> bool {
     session_detected() && which::which("hyprctl").is_ok()
 }
 
-/// Sends shortcuts through `hyprctl dispatch` and queries active window
-/// identity for the opt-in original-window paste guard (#1153).
+/// Sends shortcuts through `hyprctl dispatch`.
 #[derive(Debug)]
 pub struct HyprlandDispatch {
     program: PathBuf,
     syntax: AtomicU8,
-    #[cfg(test)]
-    session_override: Option<bool>,
 }
 
 impl Default for HyprlandDispatch {
@@ -75,37 +72,13 @@ impl HyprlandDispatch {
         Self {
             program: program.into(),
             syntax: AtomicU8::new(SYNTAX_UNKNOWN),
-            #[cfg(test)]
-            session_override: None,
         }
-    }
-
-    /// Override both `hyprctl` path and Hyprland session detection in tests
-    /// without mutating process-wide environment variables.
-    #[cfg(test)]
-    pub(crate) fn with_program_and_session(
-        program: impl Into<PathBuf>,
-        session_active: bool,
-    ) -> Self {
-        Self {
-            program: program.into(),
-            syntax: AtomicU8::new(SYNTAX_UNKNOWN),
-            session_override: Some(session_active),
-        }
-    }
-
-    fn in_session(&self) -> bool {
-        #[cfg(test)]
-        if let Some(active) = self.session_override {
-            return active;
-        }
-        session_detected()
     }
 
     /// A Hyprland session with `hyprctl` reachable. Anywhere else the driver
     /// is skipped and the next one in `driver_order` is tried.
     pub fn is_available(&self) -> bool {
-        self.in_session() && self.program_exists()
+        session_detected() && self.program_exists()
     }
 
     fn program_exists(&self) -> bool {
@@ -114,90 +87,6 @@ impl HyprlandDispatch {
         } else {
             which::which(&self.program).is_ok()
         }
-    }
-
-    /// Query `hyprctl activewindow -j` and return the active window's verified
-    /// Hyprland address, or [`OutputError::PasteGuarded`] if Hyprland is
-    /// unavailable, the query fails, or no eligible window has focus.
-    pub async fn active_window_address(&self) -> Result<String, OutputError> {
-        if !self.is_available() {
-            return Err(OutputError::PasteGuarded(
-                "Hyprland session or hyprctl is unavailable".to_string(),
-            ));
-        }
-        let child = Command::new(&self.program)
-            .args(["activewindow", "-j"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .output();
-        let output = match tokio::time::timeout(HYPRCTL_TIMEOUT, child).await {
-            Ok(Ok(output)) if output.status.success() => output,
-            Ok(Ok(output)) => {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(OutputError::PasteGuarded(format!(
-                    "hyprctl activewindow failed ({}): {}",
-                    output.status,
-                    stderr.trim()
-                )));
-            }
-            Ok(Err(e)) => {
-                return Err(OutputError::PasteGuarded(format!(
-                    "could not run {} activewindow: {e}",
-                    self.program.display()
-                )));
-            }
-            Err(_) => {
-                return Err(OutputError::PasteGuarded(format!(
-                    "{} activewindow timed out after {:?}",
-                    self.program.display(),
-                    HYPRCTL_TIMEOUT
-                )));
-            }
-        };
-
-        let raw = String::from_utf8_lossy(&output.stdout);
-        parse_eligible_window_address(&raw).ok_or_else(|| {
-            OutputError::PasteGuarded(
-                "active Hyprland window identity could not be verified".to_string(),
-            )
-        })
-    }
-
-    /// Verify that `expected_address` is a valid Hyprland window address and
-    /// is still the currently active eligible window.
-    pub async fn verify_active_window(&self, expected_address: &str) -> Result<(), OutputError> {
-        let expected = expected_address.trim();
-        if !super::focus::is_valid_hyprland_address(expected) {
-            return Err(OutputError::PasteGuarded(
-                "original Hyprland window identity is invalid or unavailable".to_string(),
-            ));
-        }
-        let active = self.active_window_address().await?;
-        if !active.eq_ignore_ascii_case(expected) {
-            return Err(OutputError::PasteGuarded(format!(
-                "active window changed (expected {expected}, active {active})"
-            )));
-        }
-        Ok(())
-    }
-
-    /// Recheck active window identity inside the Hyprland compositor action
-    /// right before sending the shortcut. Any mismatch, verification error,
-    /// or dispatch failure returns [`OutputError::PasteGuarded`] so the
-    /// caller leaves the transcript on the clipboard and never falls back to
-    /// alternate keystroke injection.
-    pub async fn send_shortcut_if_window_active(
-        &self,
-        expected_address: &str,
-        mods: &[String],
-        key: &str,
-    ) -> Result<(), OutputError> {
-        self.verify_active_window(expected_address).await?;
-        self.send_shortcut(mods, key).await.map_err(|e| {
-            OutputError::PasteGuarded(format!("Hyprland shortcut dispatch failed: {e}"))
-        })
     }
 
     /// Send `mods` + `key` (voxtype's names, e.g. `["shift"]`, `"insert"`)
@@ -269,23 +158,6 @@ impl HyprlandDispatch {
             )))
         }
     }
-}
-
-/// Parse an eligible window address from `hyprctl activewindow -j`.
-///
-/// Rejects empty/invalid JSON (`{}`, `Invalid`), null addresses (`0x0`), and
-/// unmapped or hidden windows.
-pub(crate) fn parse_eligible_window_address(raw: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let obj = value.as_object()?;
-    if obj.get("mapped").and_then(serde_json::Value::as_bool) == Some(false) {
-        return None;
-    }
-    if obj.get("hidden").and_then(serde_json::Value::as_bool) == Some(true) {
-        return None;
-    }
-    let address = obj.get("address")?.as_str()?.trim();
-    super::focus::is_valid_hyprland_address(address).then(|| address.to_string())
 }
 
 /// voxtype modifier names to Hyprland's, space-separated (`"CTRL SHIFT"`).
@@ -474,90 +346,5 @@ mod tests {
     fn a_missing_program_is_unavailable() {
         let h = HyprlandDispatch::with_program("/nonexistent/hyprctl");
         assert!(!h.is_available());
-    }
-
-    #[test]
-    fn parses_eligible_active_window_address_and_rejects_invalid() {
-        assert_eq!(
-            parse_eligible_window_address(
-                r#"{"address":"0x55ddf20557b0","mapped":true,"hidden":false,"class":"foot"}"#
-            ),
-            Some("0x55ddf20557b0".to_string())
-        );
-        assert_eq!(parse_eligible_window_address("{}"), None);
-        assert_eq!(parse_eligible_window_address("Invalid"), None);
-        assert_eq!(parse_eligible_window_address(r#"{"address":"0x0"}"#), None);
-        assert_eq!(
-            parse_eligible_window_address(r#"{"address":"0x55ddf20557b0","mapped":false}"#),
-            None
-        );
-        assert_eq!(
-            parse_eligible_window_address(r#"{"address":"0x55ddf20557b0","hidden":true}"#),
-            None
-        );
-    }
-
-    #[tokio::test]
-    async fn guarded_shortcut_rechecks_active_window_before_dispatching() {
-        let dir = tempfile::tempdir().unwrap();
-        let (prog, log) = fake_hyprctl(
-            dir.path(),
-            r#"case "$1" in
-                activewindow) echo '{"address":"0x55ddf20557b0","mapped":true,"hidden":false}' ;;
-                dispatch) echo ok ;;
-            esac"#,
-        );
-        let h = HyprlandDispatch::with_program_and_session(&prog, true);
-        // Case-insensitive hex match passes and dispatches shortcut.
-        h.send_shortcut_if_window_active("0x55DDF20557B0", &["ctrl".into()], "v")
-            .await
-            .unwrap();
-        assert_eq!(
-            calls(&log),
-            [
-                "activewindow|-j",
-                r#"dispatch|hl.dsp.send_shortcut({ mods = "CTRL", key = "v" })"#,
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn guarded_shortcut_blocks_without_dispatching_when_window_changed() {
-        let dir = tempfile::tempdir().unwrap();
-        let (prog, log) = fake_hyprctl(
-            dir.path(),
-            r#"case "$1" in
-                activewindow) echo '{"address":"0xdeadbeef","mapped":true,"hidden":false}' ;;
-                dispatch) echo ok ;;
-            esac"#,
-        );
-        let h = HyprlandDispatch::with_program_and_session(&prog, true);
-        let err = h
-            .send_shortcut_if_window_active("0x55ddf20557b0", &["ctrl".into()], "v")
-            .await
-            .unwrap_err();
-        assert!(matches!(err, OutputError::PasteGuarded(_)), "got {err:?}");
-        assert_eq!(calls(&log), ["activewindow|-j"]);
-    }
-
-    #[tokio::test]
-    async fn guarded_shortcut_blocks_when_session_or_target_unavailable() {
-        let dir = tempfile::tempdir().unwrap();
-        let (prog, log) = fake_hyprctl(dir.path(), "echo ok");
-        let h = HyprlandDispatch::with_program_and_session(&prog, false);
-        let err = h
-            .send_shortcut_if_window_active("0x55ddf20557b0", &["ctrl".into()], "v")
-            .await
-            .unwrap_err();
-        assert!(matches!(err, OutputError::PasteGuarded(_)), "got {err:?}");
-        assert!(calls(&log).is_empty());
-
-        let (prog_empty, _) = fake_hyprctl(dir.path(), "echo '{}'");
-        let h_empty = HyprlandDispatch::with_program_and_session(&prog_empty, true);
-        let err = h_empty
-            .verify_active_window("0x55ddf20557b0")
-            .await
-            .unwrap_err();
-        assert!(matches!(err, OutputError::PasteGuarded(_)), "got {err:?}");
     }
 }

@@ -105,14 +105,6 @@ pub enum RecordAction {
         #[arg(long, conflicts_with = "smart_auto_submit")]
         no_smart_auto_submit: bool,
 
-        /// Enable post-processing for this recording (overrides [output] post_process_enabled = false)
-        #[arg(long, conflicts_with = "no_post_process")]
-        post_process: bool,
-
-        /// Disable post-processing for this recording (deliver raw transcript)
-        #[arg(long, conflicts_with = "post_process")]
-        no_post_process: bool,
-
         /// With `--oneshot`, print the finished transcript to stdout (runs in foreground)
         #[arg(long, conflicts_with_all = ["exec", "output_mode"])]
         stdout: bool,
@@ -173,13 +165,6 @@ pub enum RecordAction {
         /// so a caller that passed --file to `record start` need not repeat it.
         #[arg(long, value_name = "FILE", requires = "wait")]
         wait_file: Option<String>,
-
-        /// Skip post-processing for this recording
-        ///
-        /// If post-processing is already running, terminates the command's
-        /// process group and immediately delivers the raw unprocessed transcript.
-        #[arg(long)]
-        no_post_process: bool,
     },
     /// Toggle recording state
     Toggle {
@@ -273,14 +258,6 @@ pub enum RecordAction {
         #[arg(long, conflicts_with = "smart_auto_submit")]
         no_smart_auto_submit: bool,
 
-        /// Enable post-processing for this recording (overrides [output] post_process_enabled = false)
-        #[arg(long, conflicts_with = "no_post_process")]
-        post_process: bool,
-
-        /// Disable post-processing for this recording (deliver raw transcript)
-        #[arg(long, conflicts_with = "post_process")]
-        no_post_process: bool,
-
         /// With `--oneshot`, print the finished transcript to stdout (runs in foreground)
         #[arg(long, conflicts_with_all = ["exec", "output_mode"])]
         stdout: bool,
@@ -306,35 +283,6 @@ pub enum RecordAction {
     },
     /// Cancel current recording or transcription (discard without output)
     Cancel,
-
-    /// Recover and transcribe the most recently cancelled dictation
-    ///
-    /// Brings back the last cancelled dictation held in daemon memory (up to
-    /// 10 minutes, never written to disk) and delivers it with the original
-    /// profile, model, language, output mode, and start window. Only takes
-    /// with at least 2 seconds of live audio and 1 second of speech (and not
-    /// marked private) are kept.
-    Recover {
-        /// Block until the recovered dictation finishes instead of returning
-        /// once the daemon has accepted the request
-        ///
-        /// Exit code reports the outcome: 0 recovered, 3 nothing to recover or
-        /// empty transcript, 4 timed out, 1 failed.
-        #[arg(long)]
-        wait: bool,
-
-        /// With --wait, print one JSON object describing the outcome
-        #[arg(long, requires = "wait")]
-        json: bool,
-
-        /// With --wait, give up after this many seconds
-        #[arg(long, value_name = "SECS", default_value_t = 120, requires = "wait")]
-        timeout: u64,
-
-        /// Suppress terminal status/error messages (exit code still reflects outcome)
-        #[arg(long, short = 'q')]
-        quiet: bool,
-    },
 }
 
 /// Resolve a paired enable/disable flag set into a tri-state override.
@@ -375,7 +323,7 @@ impl RecordAction {
                 paste,
                 ..
             } => (*type_mode, *clipboard, *paste, None),
-            RecordAction::Cancel | RecordAction::Recover { .. } => return None,
+            RecordAction::Cancel => return None,
         };
 
         if type_mode {
@@ -398,7 +346,7 @@ impl RecordAction {
     pub fn file_path(&self) -> Option<&str> {
         match self {
             RecordAction::Start { file, .. } | RecordAction::Toggle { file, .. } => file.as_deref(),
-            RecordAction::Stop { .. } | RecordAction::Cancel | RecordAction::Recover { .. } => None,
+            RecordAction::Stop { .. } | RecordAction::Cancel => None,
         }
     }
 
@@ -409,7 +357,7 @@ impl RecordAction {
             RecordAction::Start { model, .. } | RecordAction::Toggle { model, .. } => {
                 model.as_deref()
             }
-            RecordAction::Stop { .. } | RecordAction::Cancel | RecordAction::Recover { .. } => None,
+            RecordAction::Stop { .. } | RecordAction::Cancel => None,
         }
     }
 
@@ -419,7 +367,7 @@ impl RecordAction {
             RecordAction::Start { language, .. } | RecordAction::Toggle { language, .. } => {
                 language.as_deref()
             }
-            RecordAction::Stop { .. } | RecordAction::Cancel | RecordAction::Recover { .. } => None,
+            RecordAction::Stop { .. } | RecordAction::Cancel => None,
         }
     }
 
@@ -430,7 +378,7 @@ impl RecordAction {
             RecordAction::Start { profile, .. } | RecordAction::Toggle { profile, .. } => {
                 profile.as_deref()
             }
-            RecordAction::Stop { .. } | RecordAction::Cancel | RecordAction::Recover { .. } => None,
+            RecordAction::Stop { .. } | RecordAction::Cancel => None,
         }
     }
 
@@ -448,7 +396,7 @@ impl RecordAction {
                 no_auto_submit,
                 ..
             } => override_from_flags(*auto_submit, *no_auto_submit),
-            RecordAction::Stop { .. } | RecordAction::Cancel | RecordAction::Recover { .. } => None,
+            RecordAction::Stop { .. } | RecordAction::Cancel => None,
         }
     }
 
@@ -460,9 +408,7 @@ impl RecordAction {
     pub fn suppress_osd(&self) -> bool {
         match self {
             RecordAction::Start { no_osd, .. } | RecordAction::Toggle { no_osd, .. } => *no_osd,
-            RecordAction::Stop { .. } | RecordAction::Cancel | RecordAction::Recover { .. } => {
-                false
-            }
+            RecordAction::Stop { .. } | RecordAction::Cancel => false,
         }
     }
 
@@ -472,9 +418,7 @@ impl RecordAction {
             RecordAction::Start { no_feedback, .. } | RecordAction::Toggle { no_feedback, .. } => {
                 *no_feedback
             }
-            RecordAction::Stop { .. } | RecordAction::Cancel | RecordAction::Recover { .. } => {
-                false
-            }
+            RecordAction::Stop { .. } | RecordAction::Cancel => false,
         }
     }
 
@@ -492,7 +436,7 @@ impl RecordAction {
                 no_shift_enter_newlines,
                 ..
             } => override_from_flags(*shift_enter_newlines, *no_shift_enter_newlines),
-            RecordAction::Stop { .. } | RecordAction::Cancel | RecordAction::Recover { .. } => None,
+            RecordAction::Stop { .. } | RecordAction::Cancel => None,
         }
     }
 
@@ -510,28 +454,7 @@ impl RecordAction {
                 no_smart_auto_submit,
                 ..
             } => override_from_flags(*smart_auto_submit, *no_smart_auto_submit),
-            RecordAction::Stop { .. } | RecordAction::Cancel | RecordAction::Recover { .. } => None,
-        }
-    }
-
-    /// Get the post-process override from --post-process / --no-post-process flags.
-    /// Returns Some(true) to force-enable, Some(false) to skip/disable, None if unset.
-    pub fn post_process_override(&self) -> Option<bool> {
-        match self {
-            RecordAction::Start {
-                post_process,
-                no_post_process,
-                ..
-            }
-            | RecordAction::Toggle {
-                post_process,
-                no_post_process,
-                ..
-            } => override_from_flags(*post_process, *no_post_process),
-            RecordAction::Stop {
-                no_post_process, ..
-            } => (*no_post_process).then_some(false),
-            RecordAction::Cancel | RecordAction::Recover { .. } => None,
+            RecordAction::Stop { .. } | RecordAction::Cancel => None,
         }
     }
 }
@@ -553,59 +476,6 @@ mod tests {
             }
             _ => panic!("Expected Record Cancel command"),
         }
-    }
-
-    #[test]
-    fn test_record_recover_defaults_and_flags() {
-        let cli = Cli::parse_from(["voxtype", "record", "recover"]);
-        match cli.command {
-            Some(Commands::Record {
-                action:
-                    RecordAction::Recover {
-                        wait,
-                        json,
-                        timeout,
-                        quiet,
-                    },
-            }) => {
-                assert!(!wait);
-                assert!(!json);
-                assert_eq!(timeout, 120);
-                assert!(!quiet);
-            }
-            _ => panic!("Expected Record Recover command"),
-        }
-
-        let cli = Cli::parse_from([
-            "voxtype",
-            "record",
-            "recover",
-            "--wait",
-            "--json",
-            "--timeout",
-            "45",
-            "--quiet",
-        ]);
-        match cli.command {
-            Some(Commands::Record {
-                action:
-                    RecordAction::Recover {
-                        wait,
-                        json,
-                        timeout,
-                        quiet,
-                    },
-            }) => {
-                assert!(wait);
-                assert!(json);
-                assert_eq!(timeout, 45);
-                assert!(quiet);
-            }
-            _ => panic!("Expected Record Recover command"),
-        }
-
-        assert!(Cli::try_parse_from(["voxtype", "record", "recover", "--json"]).is_err());
-        assert!(Cli::try_parse_from(["voxtype", "record", "recover", "--timeout", "10"]).is_err());
     }
 
     #[test]
@@ -1351,57 +1221,5 @@ mod tests {
             }
             _ => panic!("Expected Record command"),
         }
-    }
-
-    #[test]
-    fn record_post_process_flags_parse_across_start_toggle_and_stop() {
-        for verb in ["start", "toggle"] {
-            let cli = Cli::parse_from(["voxtype", "record", verb, "--post-process"]);
-            match cli.command {
-                Some(Commands::Record { action }) => {
-                    assert_eq!(action.post_process_override(), Some(true), "{verb}");
-                }
-                _ => panic!("Expected Record command"),
-            }
-            let cli = Cli::parse_from(["voxtype", "record", verb, "--no-post-process"]);
-            match cli.command {
-                Some(Commands::Record { action }) => {
-                    assert_eq!(action.post_process_override(), Some(false), "{verb}");
-                }
-                _ => panic!("Expected Record command"),
-            }
-            assert!(
-                Cli::try_parse_from([
-                    "voxtype",
-                    "record",
-                    verb,
-                    "--post-process",
-                    "--no-post-process"
-                ])
-                .is_err(),
-                "{verb}: conflicting post-process flags must fail"
-            );
-        }
-
-        let cli = Cli::parse_from(["voxtype", "record", "stop", "--no-post-process", "--wait"]);
-        match cli.command {
-            Some(Commands::Record { action }) => {
-                assert_eq!(action.post_process_override(), Some(false));
-            }
-            _ => panic!("Expected Record command"),
-        }
-
-        let cli = Cli::parse_from(["voxtype", "record", "stop"]);
-        match cli.command {
-            Some(Commands::Record { action }) => {
-                assert_eq!(action.post_process_override(), None);
-            }
-            _ => panic!("Expected Record command"),
-        }
-
-        assert!(
-            Cli::try_parse_from(["voxtype", "record", "stop", "--post-process"]).is_err(),
-            "stop only supports --no-post-process"
-        );
     }
 }

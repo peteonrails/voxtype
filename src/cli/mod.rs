@@ -21,7 +21,7 @@ mod setup;
 
 pub use advise::AdviseAction;
 pub use cloud::{CloudAction, CLOUD_AFTER_HELP};
-pub use commands::{Commands, TranscribeFormat};
+pub use commands::Commands;
 pub use config::ConfigAction;
 pub use dictate::{DictateAction, DictateOutputMode, DictateStartArgs, DICTATE_AFTER_HELP};
 pub use history::{HistoryAction, HISTORY_AFTER_HELP};

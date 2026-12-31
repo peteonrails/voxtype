@@ -47,19 +47,12 @@ Item {
   // The idle screen shows the sound check instead of the meetings list.
   property bool soundCheckOpen: false
   onHasMeetingChanged: {
-    if (root.hasMeeting) {
-      root.soundCheckOpen = false
-      rowMenu.visible = false
-    } else {
-      root.editingTitle = false
-      root.disarmHeaderDelete()
-    }
+    if (root.hasMeeting) root.soundCheckOpen = false
+    else root.editingTitle = false
   }
-  onVisibleChanged: if (!root.visible) root.disarmHeaderDelete()
 
   function openSoundCheck() {
     if (!root.soundcheck) return
-    rowMenu.visible = false
     root.soundCheckOpen = true
     if (!root.soundcheck.running) root.soundcheck.start()
   }
@@ -124,7 +117,7 @@ Item {
   // the background's alpha changes: text and the theme's colours do not.
   property real restingOpacity: 0.8
   readonly property bool engaged: cardHover.hovered || pillHover.hovered || root.theme.inputDemand > 0
-    || reassignPopup.visible || noteEditor.visible || agentMenu.visible || moreMenu.visible || rowMenu.visible || consent.visible
+    || reassignPopup.visible || noteEditor.visible || agentMenu.visible || moreMenu.visible || consent.visible
   property bool lingering: false
   readonly property real cardAlpha: root.engaged || root.lingering ? 1.0 : Math.max(0.3, Math.min(1.0, root.restingOpacity))
   onEngagedChanged: {
@@ -147,7 +140,6 @@ Item {
     noteEditor.visible = false
     agentMenu.visible = false
     moreMenu.visible = false
-    rowMenu.visible = false
     shareSheet.visible = false
   }
 
@@ -248,8 +240,6 @@ Item {
   signal annotateRequested(int segId, string text, bool highlight)
   signal settingsRequested()
   signal openMeetingRequested(string meetingId)
-  signal renameMeetingRequested(string meetingId, string title)
-  signal deleteMeetingRequested(string meetingId)
   signal moreMeetingsRequested()
   // From an ended or past meeting back to the list.
   signal backRequested()
@@ -287,36 +277,6 @@ Item {
   readonly property bool ended: feed ? feed.ended : false
   // Something to show: a meeting running, or one that ended and is kept.
   readonly property bool hasMeeting: live || ended
-  readonly property bool summarizingHere: root.ended && root.assistant !== null
-    && root.assistant.summaryState === "summarizing"
-    && root.assistant.summaryMeeting === (root.feed ? root.feed.meetingId : "")
-  readonly property bool canDeleteMeeting: root.ended && !root.summarizingHere
-    && root.feed !== null && root.feed.meetingId !== ""
-
-  // Two-click delete confirmation for the open ended meeting header.
-  property bool deleteArmed: false
-  property int deleteArmMs: 4000
-  onCanDeleteMeetingChanged: if (!root.canDeleteMeeting) root.disarmHeaderDelete()
-
-  Timer {
-    id: headerDeleteArmTimer
-    interval: root.deleteArmMs
-    onTriggered: root.deleteArmed = false
-  }
-  function disarmHeaderDelete() {
-    headerDeleteArmTimer.stop()
-    root.deleteArmed = false
-  }
-  function handleHeaderDeleteClick() {
-    if (!root.canDeleteMeeting || root.busy === "delete") return
-    if (root.deleteArmed) {
-      root.disarmHeaderDelete()
-      root.deleteMeetingRequested(root.feed.meetingId)
-    } else {
-      root.deleteArmed = true
-      headerDeleteArmTimer.restart()
-    }
-  }
 
   // ------------------------------------------------------------- tabs
 
@@ -353,7 +313,6 @@ Item {
   focus: true
   Keys.onEscapePressed: {
     if (consent.visible) consent.dismiss()
-    else if (rowMenu.visible) rowMenu.close()
     else if (moreMenu.visible) moreMenu.close()
     else if (agentMenu.visible) agentMenu.close()
     else if (reassignPopup.visible) reassignPopup.close()
@@ -372,7 +331,6 @@ Item {
 
   Connections {
     target: root.feed
-    function onMeetingIdChanged() { root.disarmHeaderDelete() }
     function onTransitioned(from, to) {
       root.now = Date.now()
       // A new meeting opens on its transcript.
@@ -834,30 +792,15 @@ Item {
         }
 
         Text {
-          id: meetingEndedAt
           objectName: "meetingEndedAt"
-          Layout.fillWidth: true
           text: root.endedAtText
           visible: text !== ""
           color: root.theme.dim
           font.family: root.theme.fontFamily
           font.pixelSize: root.theme.body
-          elide: Text.ElideRight
         }
 
-        Item { Layout.fillWidth: true; visible: !meetingEndedAt.visible }
-
-        MeetingButton {
-          id: deleteMeetingButton
-          objectName: "deleteMeetingButton"
-          theme: root.theme
-          visible: root.canDeleteMeeting
-          text: root.deleteArmed ? "Confirm delete" : "Delete"
-          bordered: true
-          danger: root.deleteArmed
-          enabled: root.busy !== "delete"
-          onClicked: root.handleHeaderDeleteClick()
-        }
+        Item { Layout.fillWidth: true }
 
         MeetingButton {
           objectName: "pauseButton"
@@ -1465,7 +1408,6 @@ Item {
         }
 
         MeetingList {
-          id: meetingListPane
           objectName: "meetingListPane"
           Layout.fillWidth: true
           Layout.fillHeight: true
@@ -1475,15 +1417,8 @@ Item {
           loading: root.listLoading
           error: root.listError
           hasMore: root.listHasMore
-          busy: root.busy
-          summarizingMeetingId: root.assistant && root.assistant.summaryState === "summarizing" ? root.assistant.summaryMeeting : ""
           search: root.search
           onOpenRequested: function(meetingId) { root.openMeetingRequested(meetingId) }
-          onDeleteRequested: function(meetingId) { root.deleteMeetingRequested(meetingId) }
-          onRenameRequested: function(meetingId, title) { root.renameMeetingRequested(meetingId, title) }
-          onContextMenuRequested: function(meetingId, title, canDelete, anchor, clickX, clickY) {
-            rowMenu.openAt(meetingId, title, canDelete, anchor, clickX, clickY)
-          }
           onResultRequested: function(meetingId, segmentId, startMs) { root.searchResultRequested(meetingId, segmentId, startMs) }
           onMoreRequested: root.moreMeetingsRequested()
         }
@@ -1497,9 +1432,8 @@ Item {
   MouseArea {
     objectName: "overlayScrim"
     anchors.fill: parent
-    visible: reassignPopup.visible || noteEditor.visible || agentMenu.visible || moreMenu.visible || rowMenu.visible || consent.visible
+    visible: reassignPopup.visible || noteEditor.visible || agentMenu.visible || moreMenu.visible || consent.visible
       || shareSheet.visible
-    acceptedButtons: Qt.LeftButton | Qt.RightButton
     z: 9
     onClicked: {
       if (consent.visible) return
@@ -1507,111 +1441,7 @@ Item {
       noteEditor.close()
       agentMenu.close()
       moreMenu.close()
-      rowMenu.close()
       if (shareSheet.visible) root.closeShare()
-    }
-  }
-
-  // Right-click menu on an ended row in the recent meetings list.
-  MeetingSurface {
-    id: rowMenu
-    objectName: "meetingRowMenu"
-    theme: root.theme
-    visible: false
-    z: 10
-    width: Math.max(180, rowMenuColumn.implicitWidth + root.theme.padX * 2)
-    height: rowMenuColumn.implicitHeight + root.theme.padX * 2
-    x: Math.max(root.theme.lg, Math.min(anchorX, root.width - width - root.theme.lg))
-    y: anchorY + root.theme.xs + height <= root.height - root.theme.lg
-      ? anchorY + root.theme.xs
-      : Math.max(root.theme.lg, anchorY - root.theme.xs - height)
-
-    property string meetingId: ""
-    property string meetingTitle: ""
-    property bool canDelete: true
-    property real anchorX: 0
-    property real anchorY: 0
-    readonly property bool deleteArmed: rowMenu.meetingId !== "" && meetingListPane.armedDeleteId === rowMenu.meetingId
-
-    function openAt(meetingId, title, canDelete, anchor, clickX, clickY) {
-      var p = anchor.mapToItem(root, clickX, clickY)
-      rowMenu.meetingId = String(meetingId || "")
-      rowMenu.meetingTitle = String(title || "")
-      rowMenu.canDelete = canDelete === true
-      rowMenu.anchorX = p.x
-      rowMenu.anchorY = p.y
-      rowMenu.visible = true
-      rowMenu.forceActiveFocus()
-    }
-    function close() {
-      if (!rowMenu.visible) return
-      if (rowMenu.deleteArmed) meetingListPane.disarmDelete()
-      rowMenu.visible = false
-      root.forceActiveFocus()
-    }
-    Keys.onEscapePressed: rowMenu.close()
-
-    MouseArea { anchors.fill: parent; acceptedButtons: Qt.LeftButton | Qt.RightButton; onClicked: {} }
-
-    Column {
-      id: rowMenuColumn
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.top: parent.top
-      anchors.margins: root.theme.padX
-      spacing: root.theme.xxs
-
-      MeetingButton {
-        objectName: "rowMenuOpen"
-        theme: root.theme
-        width: rowMenuColumn.width
-        text: "Open"
-        onClicked: {
-          var id = rowMenu.meetingId
-          rowMenu.close()
-          root.openMeetingRequested(id)
-        }
-      }
-
-      MeetingButton {
-        objectName: "rowMenuRename"
-        theme: root.theme
-        width: rowMenuColumn.width
-        text: "Rename"
-        onClicked: {
-          var id = rowMenu.meetingId
-          rowMenu.visible = false
-          meetingListPane.beginRename(id)
-        }
-      }
-
-      Rectangle {
-        width: parent.width
-        height: 1
-        visible: rowMenu.canDelete
-        color: root.theme.alpha(root.theme.fg, 0.12)
-      }
-
-      MeetingButton {
-        objectName: "rowMenuDelete"
-        theme: root.theme
-        visible: rowMenu.canDelete
-        width: rowMenuColumn.width
-        text: rowMenu.deleteArmed ? "Confirm delete" : "Delete"
-        bordered: rowMenu.deleteArmed
-        danger: rowMenu.deleteArmed
-        enabled: root.busy !== "delete"
-        onClicked: {
-          var id = rowMenu.meetingId
-          if (rowMenu.deleteArmed) {
-            meetingListPane.disarmDelete()
-            rowMenu.close()
-            root.deleteMeetingRequested(id)
-          } else {
-            meetingListPane.armDelete(id)
-          }
-        }
-      }
     }
   }
 

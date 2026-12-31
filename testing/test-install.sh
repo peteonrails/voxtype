@@ -101,9 +101,6 @@ install_package() {
                 dnf install -y "$pkg_file" 2>&1
             elif command -v zypper >/dev/null 2>&1; then
                 zypper --non-interactive --no-gpg-checks install "$pkg_file" 2>&1
-            elif command -v apt-get >/dev/null 2>&1; then
-                # ALT Linux: apt-rpm
-                apt-get update 2>&1 && apt-get install -y "$pkg_file" 2>&1
             else
                 rpm -i "$pkg_file" 2>&1
             fi

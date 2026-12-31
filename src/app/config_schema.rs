@@ -81,14 +81,6 @@ pub(crate) fn run_config_schema(
         println!();
     }
 
-    if !config.whisper.language_weights.is_empty() {
-        println!("Language weights ({})", schema::LANGUAGE_WEIGHTS_TABLE);
-        for (lang, weight) in &config.whisper.language_weights {
-            println!("  {} = {}", lang, weight);
-        }
-        println!();
-    }
-
     println!("Set a value with: voxtype config set <KEY> <VALUE>");
     Ok(())
 }
@@ -112,6 +104,5 @@ fn describe_type(ty: KeyType) -> String {
             format!("string (see `voxtype info {} --json`)", source)
         }
         KeyType::MapString => "map of string to string".to_string(),
-        KeyType::MapFloat => "map of string to non-negative float".to_string(),
     }
 }

@@ -168,19 +168,6 @@ fn apply_general_overrides(config: &mut config::Config, cli: &Cli) {
     if let Some(enabled) = cli.streaming_final_pass {
         config.output.streaming_final_pass = enabled;
     }
-    if let Some(enabled) = cli.cohere_streaming {
-        config.cohere.get_or_insert_with(Default::default).streaming = enabled;
-    }
-    if let Some(mode) = cli
-        .parakeet_streaming
-        .as_deref()
-        .and_then(config::ParakeetStreamingMode::parse)
-    {
-        config
-            .parakeet
-            .get_or_insert_with(Default::default)
-            .streaming = mode;
-    }
 
     let history = config::HistoryOverrides {
         enabled: cli.history,
@@ -223,9 +210,6 @@ fn apply_output_mode_overrides(config: &mut config::Config, cli: &Cli) {
     }
     if let Some(delay) = cli.restore_clipboard_delay_ms {
         config.output.restore_clipboard_delay_ms = delay;
-    }
-    if cli.hyprland_require_original_window {
-        config.output.hyprland_require_original_window = true;
     }
 }
 
@@ -354,14 +338,6 @@ fn apply_hotkey_overrides(config: &mut config::Config, cli: &Cli) {
     if let Some(ref hotkey) = cli.hotkey {
         config.hotkey.key = hotkey.clone();
     }
-    if let Some(ref additional_hotkeys) = cli.additional_hotkey {
-        config.hotkey.additional_keys = additional_hotkeys
-            .iter()
-            .map(|k| k.trim())
-            .filter(|k| !k.is_empty())
-            .map(str::to_string)
-            .collect();
-    }
     if cli.toggle {
         config.hotkey.mode = config::ActivationMode::Toggle;
     }
@@ -400,31 +376,14 @@ fn apply_whisper_overrides(
     }
     if let Some(ref prompt) = cli.initial_prompt {
         config.whisper.initial_prompt = Some(prompt.clone());
-        config.whisper.clear_override_initial_prompt();
     }
     apply_language(config, cli, engine_from_env);
-    if let Some(ref raw_weights) = cli.language_weights {
-        let mut merged = std::collections::BTreeMap::new();
-        for entry in raw_weights {
-            match config::parse_language_weights(entry) {
-                Ok(parsed) => merged.extend(parsed),
-                Err(err) => {
-                    eprintln!("Error: Invalid --language-weights: {err}");
-                    std::process::exit(2);
-                }
-            }
-        }
-        config.whisper.language_weights = merged;
-    }
     if cli.translate {
         config.whisper.translate = true;
-        config.whisper.clear_override_translate();
     }
     if let Some(threads) = cli.threads {
         if config.engine == config::TranscriptionEngine::Gguf {
             config.gguf.get_or_insert_with(Default::default).threads = Some(threads);
-        } else if config.engine == config::TranscriptionEngine::TinyAsr {
-            config.tinyasr.get_or_insert_with(Default::default).threads = Some(threads);
         } else {
             config.whisper.threads = Some(threads);
         }
@@ -447,38 +406,21 @@ fn apply_whisper_overrides(
                 .gguf
                 .get_or_insert_with(Default::default)
                 .on_demand_loading = true;
-        } else if config.engine == config::TranscriptionEngine::TinyAsr {
-            config
-                .tinyasr
-                .get_or_insert_with(Default::default)
-                .on_demand_loading = true;
         } else {
             config.whisper.on_demand_loading = true;
         }
-    }
-    if let Some(secs) = cli.unload_after_idle_secs {
-        config.set_unload_after_idle_secs(secs);
     }
     if let Some(ref model) = cli.secondary_model {
         config.whisper.secondary_model = Some(model.clone());
     }
     if cli.eager_processing {
-        config.eager_mut_seeded().enabled = true;
-    }
-    if let Some(chunk_secs) = cli.eager_chunk_secs {
-        config.eager_mut_seeded().chunk_secs = chunk_secs;
+        config.whisper.eager_processing = true;
     }
     if let Some(ref endpoint) = cli.remote_endpoint {
         config.whisper.remote_endpoint = Some(endpoint.clone());
     }
     if let Some(ref model) = cli.remote_model {
         config.whisper.remote_model = Some(model.clone());
-    }
-    if let Some(ref raw_keywords) = cli.remote_keywords {
-        config.whisper.remote_keywords = raw_keywords
-            .iter()
-            .flat_map(|entry| config::parse_remote_keywords(entry))
-            .collect();
     }
     if let Some(ref provider) = cli.remote_provider {
         config.whisper.remote_provider = Some(provider.clone());
@@ -727,12 +669,6 @@ fn apply_audio_overrides(config: &mut config::Config, cli: &Cli) {
         cli.wait_for_device,
         cli.no_wait_for_device,
     );
-    if let Some(secs) = cli.warm_mic_secs {
-        config.audio.warm_mic_secs = secs.min(config::MAX_WARM_MIC_SECS);
-    }
-    if let Some(ms) = cli.pre_roll_ms {
-        config.audio.pre_roll_ms = ms.min(config::MAX_PRE_ROLL_MS);
-    }
 }
 
 /// Output overrides, including the `[text]` processing flags.
@@ -892,9 +828,6 @@ fn apply_output_overrides(config: &mut config::Config, cli: &Cli) {
     if let Some(ms) = cli.modifier_release_timeout_ms {
         config.output.modifier_release_timeout_ms = ms;
     }
-    if let Some(ms) = cli.wl_ime_type_timeout_ms {
-        config.output.wl_ime_type_timeout_ms = ms;
-    }
 }
 
 /// VAD overrides.
@@ -921,18 +854,10 @@ fn apply_vad_overrides(config: &mut config::Config, cli: &Cli) {
     if let Some(min_speech) = cli.vad_min_speech_ms {
         config.vad.min_speech_duration_ms = min_speech;
     }
-    if cli.vad_streaming_check {
-        config.vad.streaming_check = true;
-    }
 }
 
 /// `--post-process-*` and `--summary-*` (and their VOXTYPE_ variables).
 fn apply_llm_overrides(config: &mut config::Config, cli: &Cli) {
-    apply_bool_override(
-        &mut config.output.post_process_enabled,
-        cli.post_process,
-        cli.no_post_process,
-    );
     let any_post_process = cli.post_process_backend.is_some()
         || cli.post_process_model.is_some()
         || cli.post_process_url.is_some()
@@ -1384,210 +1309,5 @@ mod dictation_flag_tests {
             config::RemoteAudioFormat::Opus
         );
         assert_eq!(config.whisper.remote_opus_bitrate_kbps, 48);
-    }
-
-    #[test]
-    fn remote_keywords_flag_overrides_config_with_csv_repeatable_and_empty() {
-        let mut config = config::Config::default();
-        config.whisper.remote_keywords = vec!["Old".into()];
-
-        // Absent flag preserves existing config.
-        let cli = Cli::parse_from(["voxtype"]);
-        apply_cli_overrides(&mut config, &cli);
-        assert_eq!(config.whisper.remote_keywords, vec!["Old"]);
-
-        // Comma-separated and repeated flags merge and trim.
-        let cli = Cli::parse_from([
-            "voxtype",
-            "--remote-keywords",
-            " Voxtype , , PipeWire ",
-            "--remote-keywords",
-            "Hyprland",
-        ]);
-        apply_cli_overrides(&mut config, &cli);
-        assert_eq!(
-            config.whisper.remote_keywords,
-            vec!["Voxtype", "PipeWire", "Hyprland"]
-        );
-
-        // Explicit empty flag clears configured keywords.
-        let cli = Cli::parse_from(["voxtype", "--remote-keywords", ""]);
-        apply_cli_overrides(&mut config, &cli);
-        assert!(config.whisper.remote_keywords.is_empty());
-    }
-
-    #[test]
-    fn language_weights_flag_overrides_config_with_csv_repeatable_and_empty() {
-        let mut config = config::Config::default();
-        config.whisper.language_weights.insert("fr".into(), 0.25);
-
-        // Absent flag preserves existing config.
-        let cli = Cli::parse_from(["voxtype"]);
-        apply_cli_overrides(&mut config, &cli);
-        assert_eq!(config.whisper.language_weights.get("fr"), Some(&0.25));
-
-        // Comma-separated and repeated flags merge and normalize keys.
-        let cli = Cli::parse_from([
-            "voxtype",
-            "--language-weights",
-            "EN=1.0,pl=0.5",
-            "--language-weights",
-            "de=0.0",
-        ]);
-        apply_cli_overrides(&mut config, &cli);
-        assert_eq!(
-            config.whisper.language_weights,
-            std::collections::BTreeMap::from([
-                ("de".to_string(), 0.0),
-                ("en".to_string(), 1.0),
-                ("pl".to_string(), 0.5),
-            ])
-        );
-
-        // Explicit empty flag clears configured weights.
-        let cli = Cli::parse_from(["voxtype", "--language-weights", ""]);
-        apply_cli_overrides(&mut config, &cli);
-        assert!(config.whisper.language_weights.is_empty());
-    }
-
-    #[test]
-    fn hotkey_flag_overrides_only_primary_key_preserving_additional_keys() {
-        let mut config = config::Config::default();
-        config.hotkey.key = "INSERT".to_string();
-        config.hotkey.additional_keys = vec!["RIGHTALT".to_string()];
-
-        let cli = Cli::parse_from(["voxtype", "--hotkey", "F13"]);
-        apply_cli_overrides(&mut config, &cli);
-
-        assert_eq!(config.hotkey.key, "F13");
-        assert_eq!(config.hotkey.additional_keys, vec!["RIGHTALT"]);
-        assert_eq!(config.hotkey.all_keys(), vec!["F13", "RIGHTALT"]);
-    }
-
-    #[test]
-    fn additional_hotkey_flag_accepts_repeatable_comma_separated_and_empty() {
-        let mut config = config::Config::default();
-        config.hotkey.key = "INSERT".to_string();
-        config.hotkey.additional_keys = vec!["PAUSE".to_string()];
-
-        // Absent flag leaves existing additional_keys intact
-        let cli = Cli::parse_from(["voxtype"]);
-        apply_cli_overrides(&mut config, &cli);
-        assert_eq!(config.hotkey.additional_keys, vec!["PAUSE"]);
-
-        // Repeatable flags
-        let cli = Cli::parse_from([
-            "voxtype",
-            "--additional-hotkey",
-            "RIGHTALT",
-            "--additional-hotkey",
-            "F13",
-        ]);
-        apply_cli_overrides(&mut config, &cli);
-        assert_eq!(config.hotkey.key, "INSERT");
-        assert_eq!(config.hotkey.additional_keys, vec!["RIGHTALT", "F13"]);
-
-        // Comma-separated values
-        let cli = Cli::parse_from(["voxtype", "--additional-hotkey", " RIGHTALT , F14 "]);
-        apply_cli_overrides(&mut config, &cli);
-        assert_eq!(config.hotkey.additional_keys, vec!["RIGHTALT", "F14"]);
-
-        // Empty string clears additional_keys
-        let cli = Cli::parse_from(["voxtype", "--additional-hotkey", ""]);
-        apply_cli_overrides(&mut config, &cli);
-        assert!(config.hotkey.additional_keys.is_empty());
-    }
-
-    #[test]
-    fn vad_streaming_check_flag_enables_incremental_vad() {
-        let mut config = config::Config::default();
-        assert!(!config.vad.streaming_check);
-
-        let cli = Cli::parse_from(["voxtype"]);
-        apply_cli_overrides(&mut config, &cli);
-        assert!(!config.vad.streaming_check);
-
-        let cli = Cli::parse_from(["voxtype", "--vad-streaming-check"]);
-        apply_cli_overrides(&mut config, &cli);
-        assert!(config.vad.streaming_check);
-    }
-
-    #[test]
-    fn post_process_flags_override_global_switch() {
-        let mut config = config::Config::default();
-        assert!(config.output.post_process_enabled);
-
-        let cli = Cli::parse_from(["voxtype", "--no-post-process"]);
-        apply_cli_overrides(&mut config, &cli);
-        assert!(!config.output.post_process_enabled);
-
-        let cli = Cli::parse_from(["voxtype", "--post-process"]);
-        apply_cli_overrides(&mut config, &cli);
-        assert!(config.output.post_process_enabled);
-
-        assert!(Cli::try_parse_from(["voxtype", "--post-process", "--no-post-process"]).is_err());
-    }
-
-    #[test]
-    fn warm_mic_and_pre_roll_cli_overrides_apply() {
-        let mut config = config::Config::default();
-        assert_eq!(config.audio.warm_mic_secs, 0);
-        assert_eq!(config.audio.pre_roll_ms, 250);
-
-        let cli = Cli::parse_from(["voxtype", "--warm-mic-secs", "45", "--pre-roll-ms", "500"]);
-        apply_cli_overrides(&mut config, &cli);
-        assert_eq!(config.audio.warm_mic_secs, 45);
-        assert_eq!(config.audio.pre_roll_ms, 500);
-    }
-
-    #[test]
-    fn cli_flags_win_over_whisper_per_model_overrides() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let breeze = dir.path().join("ggml-breeze-asr-25-q8_0.bin");
-        std::fs::write(&breeze, b"stub").unwrap();
-        let breeze_str = breeze.to_string_lossy().into_owned();
-
-        let base_toml = r#"
-[whisper]
-model = "large-v3-turbo"
-language = "en"
-
-[whisper.overrides."ggml-breeze-asr-25-q8_0.bin"]
-language = "zh"
-initial_prompt = "以下是繁體中文的句子。"
-translate = false
-"#;
-
-        // `voxtype --model <breeze> transcribe audio.wav` inherits per-model overrides.
-        let mut cfg: config::Config = toml::from_str(base_toml).unwrap();
-        let cli = Cli::parse_from(["voxtype", "--model", &breeze_str, "transcribe", "a.wav"]);
-        apply_cli_overrides(&mut cfg, &cli);
-        let eff = cfg.whisper.effective_for_model(&cfg.whisper.model);
-        assert_eq!(eff.language, config::LanguageConfig::Single("zh".into()));
-        assert_eq!(
-            eff.initial_prompt.as_deref(),
-            Some("以下是繁體中文的句子。")
-        );
-        assert!(!eff.translate);
-
-        // Explicit CLI --language, --initial-prompt, and --translate win over [whisper.overrides].
-        let mut cfg: config::Config = toml::from_str(base_toml).unwrap();
-        let cli = Cli::parse_from([
-            "voxtype",
-            "--model",
-            &breeze_str,
-            "--language",
-            "ja",
-            "--initial-prompt",
-            "CLI prompt",
-            "--translate",
-            "transcribe",
-            "a.wav",
-        ]);
-        apply_cli_overrides(&mut cfg, &cli);
-        let eff = cfg.whisper.effective_for_model(&cfg.whisper.model);
-        assert_eq!(eff.language, config::LanguageConfig::Single("ja".into()));
-        assert_eq!(eff.initial_prompt.as_deref(), Some("CLI prompt"));
-        assert!(eff.translate);
     }
 }

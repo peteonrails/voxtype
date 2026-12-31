@@ -17,10 +17,6 @@ fn default_focus_restore_delay_ms() -> u32 {
     50 // 50ms - settle time after re-focusing the start window
 }
 
-fn default_wl_ime_type_timeout_ms() -> u64 {
-    2000 // 2s - bound wait for text-input-v3 activation before falling back
-}
-
 /// Text output configuration
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct OutputConfig {
@@ -149,14 +145,6 @@ pub struct OutputConfig {
     #[serde(default)]
     pub post_output_command: Option<String>,
 
-    /// Global switch for post-processing (default: true).
-    /// Set to `false` to disable `[output.post_process]`, profile
-    /// `post_process_command`, and meeting post-processing without removing
-    /// their config entries. Can still be overridden for one recording via
-    /// `voxtype record start --post-process`.
-    #[serde(default = "default_true")]
-    pub post_process_enabled: bool,
-
     /// Optional post-processing command configuration
     /// Pipes transcribed text through an external command before output
     #[serde(default)]
@@ -279,16 +267,6 @@ pub struct OutputConfig {
     #[serde(default = "default_focus_restore_delay_ms")]
     pub focus_restore_delay_ms: u32,
 
-    /// Opt-in original-window guard for Hyprland paste (#1153). When enabled,
-    /// recording start snapshots the active Hyprland window address; at paste
-    /// delivery, Hyprland's native shortcut path only runs if that same
-    /// eligible window is still active (rechecked right before dispatching)
-    /// and physical modifiers are released. Otherwise the transcript stays on
-    /// the clipboard with a copied outcome, focus is left untouched, and
-    /// alternate keystroke injection is skipped.
-    #[serde(default)]
-    pub hyprland_require_original_window: bool,
-
     /// Wait for modifier keys (Ctrl/Alt/Shift/Super) to be released before
     /// typing transcribed text. Prevents the typed letters from combining
     /// with held modifiers and triggering compositor or application
@@ -305,14 +283,6 @@ pub struct OutputConfig {
     /// indefinitely blocking transcription delivery.
     #[serde(default = "default_modifier_release_timeout_ms")]
     pub modifier_release_timeout_ms: u64,
-
-    /// Maximum time (milliseconds) to wait for `wl-ime-type` to commit each
-    /// chunk before treating focus as missing (`NoTextField`) and advancing
-    /// the fallback chain. Without a focused `text-input-v3` field (such as
-    /// on XWayland windows), `wl-ime-type` otherwise waits indefinitely for
-    /// compositor activation.
-    #[serde(default = "default_wl_ime_type_timeout_ms")]
-    pub wl_ime_type_timeout_ms: u64,
 }
 
 impl Default for OutputConfig {
@@ -338,7 +308,6 @@ impl Default for OutputConfig {
             pre_recording_command: None,
             pre_output_command: None,
             post_output_command: None,
-            post_process_enabled: true,
             post_process: None,
             paste_keys: None,
             paste_keys_terminal: None,
@@ -357,10 +326,8 @@ impl Default for OutputConfig {
             restore_clipboard_delay_ms: default_restore_clipboard_delay(),
             return_to_start_window: false,
             focus_restore_delay_ms: default_focus_restore_delay_ms(),
-            hyprland_require_original_window: false,
             wait_for_modifier_release: true,
             modifier_release_timeout_ms: default_modifier_release_timeout_ms(),
-            wl_ime_type_timeout_ms: default_wl_ime_type_timeout_ms(),
         }
     }
 }
@@ -399,20 +366,10 @@ impl OutputConfig {
             .map(|(_, _, submit)| submit)
     }
 
-    /// The post-process table, when post-processing is enabled and it names a
-    /// command to run or a model backend. A table with an empty command and the
-    /// default backend is only holding options, and post-processing is off.
+    /// The post-process table, when it names a command to run or a model
+    /// backend. A table with an empty command and the default backend is
+    /// only holding options, and post-processing is off.
     pub fn active_post_process(&self) -> Option<&PostProcessConfig> {
-        if !self.post_process_enabled {
-            return None;
-        }
-        self.configured_post_process()
-    }
-
-    /// The configured post-process table whenever it names a command or model
-    /// backend, ignoring `post_process_enabled`. Used when a single recording
-    /// explicitly enables post-processing via `--post-process`.
-    pub fn configured_post_process(&self) -> Option<&PostProcessConfig> {
         self.post_process.as_ref().filter(|p| p.is_active())
     }
 
@@ -503,10 +460,6 @@ pub enum OutputDriver {
     /// fcitx5 input method via the fcitx5-dictation add-on (D-Bus); commits text
     /// without key presses. Opt-in: not in the default order.
     Fcitx5,
-    /// wl-ime-type - Wayland input-method-v2 text commitment without an IME
-    /// or clipboard. Opt-in: not in the default order.
-    #[serde(rename = "wl-ime-type")]
-    WlImeType,
 }
 
 impl OutputDriver {
@@ -533,7 +486,6 @@ impl std::fmt::Display for OutputDriver {
             OutputDriver::Xclip => write!(f, "xclip"),
             OutputDriver::Hyprland => write!(f, "hyprland"),
             OutputDriver::Fcitx5 => write!(f, "fcitx5"),
-            OutputDriver::WlImeType => write!(f, "wl-ime-type"),
         }
     }
 }
@@ -557,9 +509,8 @@ impl std::str::FromStr for OutputDriver {
             "xclip" => Ok(OutputDriver::Xclip),
             "hyprland" => Ok(OutputDriver::Hyprland),
             "fcitx5" => Ok(OutputDriver::Fcitx5),
-            "wl-ime-type" | "wlimetype" => Ok(OutputDriver::WlImeType),
             _ => Err(format!(
-                "Unknown driver '{}'. Valid options: uinput, wtype, eitype, portal, dotool, xdotool, kwtype, kwin-type, ydotool, clipboard, xclip, hyprland, fcitx5, wl-ime-type",
+                "Unknown driver '{}'. Valid options: uinput, wtype, eitype, portal, dotool, xdotool, kwtype, kwin-type, ydotool, clipboard, xclip, hyprland, fcitx5",
                 s
             )),
         }
@@ -729,17 +680,6 @@ impl OutputConfig {
                 self.restore_clipboard_delay_ms = ms;
             }
         }
-        if let Some(val) = env.var("VOXTYPE_WL_IME_TYPE_TIMEOUT_MS") {
-            if let Ok(ms) = val.parse::<u64>() {
-                self.wl_ime_type_timeout_ms = ms;
-            }
-        }
-        if let Some(val) = env.var("VOXTYPE_HYPRLAND_REQUIRE_ORIGINAL_WINDOW") {
-            self.hyprland_require_original_window = crate::config::load::parse_bool_env(&val);
-        }
-        if let Some(val) = env.var("VOXTYPE_POST_PROCESS") {
-            self.post_process_enabled = crate::config::load::parse_bool_env(&val);
-        }
     }
 }
 
@@ -819,18 +759,6 @@ mod tests {
         let cfg: Config =
             toml::from_str("[output.post_process]\ncommand = \"cat\"\ntrim = false\n").unwrap();
         assert_eq!(cfg.output.active_post_process().unwrap().command, "cat");
-        assert!(cfg.output.post_process_enabled);
-    }
-
-    #[test]
-    fn post_process_enabled_false_disables_active_while_preserving_config() {
-        let cfg: Config = toml::from_str(
-            "[output]\npost_process_enabled = false\n[output.post_process]\ncommand = \"cat\"\n",
-        )
-        .unwrap();
-        assert!(!cfg.output.post_process_enabled);
-        assert!(cfg.output.active_post_process().is_none());
-        assert_eq!(cfg.output.configured_post_process().unwrap().command, "cat");
     }
 
     #[test]
@@ -1018,14 +946,6 @@ mod tests {
             OutputDriver::KwinType
         );
         assert_eq!(
-            "wl-ime-type".parse::<OutputDriver>().unwrap(),
-            OutputDriver::WlImeType
-        );
-        assert_eq!(
-            "WlImeType".parse::<OutputDriver>().unwrap(),
-            OutputDriver::WlImeType
-        );
-        assert_eq!(
             "ydotool".parse::<OutputDriver>().unwrap(),
             OutputDriver::Ydotool
         );
@@ -1061,7 +981,6 @@ mod tests {
         assert_eq!(OutputDriver::Xdotool.to_string(), "xdotool");
         assert_eq!(OutputDriver::Kwtype.to_string(), "kwtype");
         assert_eq!(OutputDriver::KwinType.to_string(), "kwin-type");
-        assert_eq!(OutputDriver::WlImeType.to_string(), "wl-ime-type");
         assert_eq!(OutputDriver::Ydotool.to_string(), "ydotool");
         assert_eq!(OutputDriver::Clipboard.to_string(), "clipboard");
         assert_eq!(OutputDriver::Xclip.to_string(), "xclip");
@@ -1107,39 +1026,6 @@ mod tests {
         let config = Config::default();
         assert!(!config.output.return_to_start_window);
         assert_eq!(config.output.focus_restore_delay_ms, 50);
-    }
-
-    #[test]
-    fn test_wl_ime_type_config_defaults_and_deserialization() {
-        let default_cfg = Config::default();
-        assert_eq!(default_cfg.output.wl_ime_type_timeout_ms, 2000);
-
-        let toml_str = r#"
-            [output]
-            mode = "type"
-            driver_order = ["wl-ime-type", "clipboard"]
-            wl_ime_type_timeout_ms = 1250
-        "#;
-        let cfg: Config = toml::from_str(toml_str).unwrap();
-        assert_eq!(
-            cfg.output.driver_order,
-            Some(vec![OutputDriver::WlImeType, OutputDriver::Clipboard])
-        );
-        assert_eq!(cfg.output.wl_ime_type_timeout_ms, 1250);
-    }
-
-    #[test]
-    fn test_hyprland_require_original_window_defaults_and_deserialization() {
-        let default_cfg = Config::default();
-        assert!(!default_cfg.output.hyprland_require_original_window);
-
-        let toml_str = r#"
-            [output]
-            mode = "paste"
-            hyprland_require_original_window = true
-        "#;
-        let cfg: Config = toml::from_str(toml_str).unwrap();
-        assert!(cfg.output.hyprland_require_original_window);
     }
 
     #[test]

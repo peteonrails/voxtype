@@ -551,7 +551,7 @@ fn guidance_for_field(state: &OutputState) -> Vec<Line<'_>> {
             ),
             dim(
                 "Drivers: kwin-type, wtype, dotool, ydotool, eitype, uinput, portal, \
-                 fcitx5, wl-ime-type, kwtype, xdotool, clipboard, xclip. ←→ cycles presets; Enter edits \
+                 fcitx5, kwtype, xdotool, clipboard, xclip. ←→ cycles presets; Enter edits \
                  (empty restores default).",
             ),
         ],
