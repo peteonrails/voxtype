@@ -477,83 +477,37 @@ pub async fn run() -> anyhow::Result<()> {
 
     let config = crate::config::load_config(None).unwrap_or_default();
     let models_dir = crate::Config::models_dir();
-
-    #[cfg(feature = "parakeet")]
-    let has_parakeet = true;
-    #[cfg(not(feature = "parakeet"))]
-    let has_parakeet = false;
-
     let is_english = is_system_language_english().await;
 
-    let (use_parakeet, model) = if has_parakeet {
-        println!("Voxtype supports two speech recognition engines:\n");
+    println!("Voxtype supports native GGUF models through VoxASR:\n");
+    println!("  1. Parakeet Ultra (Recommended) - 25 European languages, fast on CPU");
+    println!("     - parakeet-ultra-Q4_K_M.gguf (486 MB, default)");
+    println!("     - parakeet-ultra-Q8_0.gguf (754 MB, higher precision)");
+    println!();
+    println!("  2. Whisper - 99 languages");
+    println!("     - Broadest language coverage and model size options");
+    println!();
 
-        if is_english {
-            println!("  1. Parakeet (Recommended) - NVIDIA's FastConformer via CoreML");
-            println!("     - ~8x faster than Whisper on Apple Silicon");
-            println!("     - Optimized for macOS Neural Engine");
-            println!("     - English only");
-            println!();
-            println!("  2. Whisper - OpenAI's Whisper via whisper.cpp");
-            println!("     - Broader language support");
-            println!("     - More model size options");
-        } else {
-            println!("  1. Whisper (Recommended) - OpenAI's Whisper via whisper.cpp");
-            println!("     - Supports your system language");
-            println!("     - Multiple model sizes available");
-            println!();
-            println!("  2. Parakeet - NVIDIA's FastConformer via CoreML");
-            println!("     - ~8x faster on Apple Silicon");
-            println!("     - English only");
-            print_warning("Your system language is not English. Parakeet only supports English.");
-        }
+    let use_parakeet = prompt_yn("Use Parakeet Ultra?", true);
+
+    let (use_parakeet, model) = if use_parakeet {
+        println!();
+        println!("Available Parakeet Ultra models:");
+        println!("  parakeet-ultra-Q4_K_M.gguf - Default, compact and fast (~486 MB)");
+        println!("  parakeet-ultra-Q8_0.gguf   - Higher precision (~754 MB)");
         println!();
 
-        let use_parakeet = prompt_yn("Use Parakeet?", is_english);
-
-        if use_parakeet {
-            println!();
-            println!("Available Parakeet models:");
-            println!("  parakeet-tdt-0.6b-v3      - Full precision (~1.2 GB)");
-            println!("  parakeet-tdt-0.6b-v3-int8 - Quantized, faster (~670 MB)");
-            println!();
-
-            let current = config
-                .parakeet
-                .as_ref()
-                .map(|p| p.model.as_str())
-                .unwrap_or("parakeet-tdt-0.6b-v3-int8");
-            let model = prompt("Model to use", current);
-            (true, model)
-        } else {
-            println!();
-            println!("Available Whisper models (from fastest to most accurate):");
-            if is_english {
-                println!("  tiny.en        - Fastest, English only (~75 MB)");
-                println!("  base.en        - Fast, English only (~145 MB)");
-                println!("  small.en       - Balanced, English only (~500 MB)");
-                println!("  medium.en      - Accurate, English only (~1.5 GB)");
-                println!("  large-v3-turbo - Most accurate, all languages (~1.6 GB)");
-            } else {
-                println!("  tiny             - Fastest, multilingual (~75 MB)");
-                println!("  base             - Fast, multilingual (~145 MB)");
-                println!("  small            - Balanced, multilingual (~500 MB)");
-                println!("  medium           - Accurate, multilingual (~1.5 GB)");
-                println!("  large-v3-turbo   - Most accurate, all languages (~1.6 GB)");
-            }
-            println!();
-
-            let default_model = if is_english {
-                config.whisper.model.as_str()
-            } else {
-                "large-v3-turbo"
-            };
-            let model = prompt("Model to use", default_model);
-            (false, model)
-        }
+        let current = config
+            .parakeet
+            .as_ref()
+            .map(|p| p.model.as_str())
+            .filter(|m| m.ends_with(".gguf"))
+            .unwrap_or("parakeet-ultra-Q4_K_M.gguf");
+        let model = prompt("Model to use", current);
+        (true, model)
     } else {
-        println!("Voxtype uses Whisper for speech recognition.\n");
-        println!("Available models (from fastest to most accurate):");
+        println!();
+        println!("Available Whisper models (from fastest to most accurate):");
         if is_english {
             println!("  tiny.en        - Fastest, English only (~75 MB)");
             println!("  base.en        - Fast, English only (~145 MB)");
@@ -581,17 +535,15 @@ pub async fn run() -> anyhow::Result<()> {
     // Download and configure the selected model
     if use_parakeet {
         let model_path = models_dir.join(&model);
-        let model_valid =
-            model_path.exists() && super::model::validate_parakeet_model(&model_path).is_ok();
 
-        if model_valid {
+        if model_path.exists() {
             print_success(&format!("Model '{}' is already downloaded", model));
         } else {
             let download = prompt_yn(&format!("Download model '{}'?", model), true);
             if download {
                 println!();
                 println!("Downloading model... (this may take a while)");
-                if let Err(e) = super::model::download_parakeet_model(&model) {
+                if let Err(e) = super::model::download_gguf_model(&model) {
                     print_failure(&format!("Download failed: {}", e));
                 } else {
                     print_success("Model downloaded successfully");

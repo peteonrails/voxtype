@@ -1957,7 +1957,7 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
             checks.extend(macos_accessibility_check(
                 crate::output::macos_paste::is_accessibility_trusted(),
                 exe.as_deref(),
-                config.output.mode,
+                config.output.mode.clone(),
                 config.hotkey.enabled,
             ));
         }
