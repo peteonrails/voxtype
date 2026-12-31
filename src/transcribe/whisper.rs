@@ -18,6 +18,27 @@ use std::sync::Mutex;
 /// `hotkey.language_modifiers`. Takes precedence over the configured language.
 pub static LANGUAGE_OVERRIDE: Mutex<Option<String>> = Mutex::new(None);
 
+/// Whisper's native encoder window is 30 seconds at 16 kHz. Clips up to this
+/// duration decode untouched in a single pass; longer clips are split at quiet
+/// boundaries so each chunk starts with fresh decoder context instead of
+/// carrying runaway repetition state across long recordings (#1052, #826).
+const WHISPER_SAMPLE_RATE: usize = 16_000;
+const WHISPER_MAX_CHUNK_SECS: u32 = 30;
+const WHISPER_BOUNDARY_SEARCH_SECS: f32 = 3.0;
+const WHISPER_MAX_SINGLE_PASS_SAMPLES: usize =
+    WHISPER_MAX_CHUNK_SECS as usize * WHISPER_SAMPLE_RATE;
+
+/// Split long audio (> 30 s) at quiet boundaries and drop pure-silence chunks
+/// while preserving each kept chunk's sample offset in `samples`. Clips up to
+/// 30 s are returned untouched as a single full-length range.
+fn whisper_chunk_ranges(samples: &[f32]) -> Vec<std::ops::Range<usize>> {
+    super::cohere_chunking::CohereChunking::with_limits(
+        WHISPER_MAX_CHUNK_SECS,
+        WHISPER_BOUNDARY_SEARCH_SECS,
+    )
+    .active_ranges(samples)
+}
+
 /// What one Whisper decode asks for, as voxtype sets whisper.cpp's
 /// parameters: built once by [`WhisperFlow`] and mapped one to one onto
 /// each implementation's own parameters, so whisper-rs and the native
@@ -104,6 +125,7 @@ impl WhisperFlow {
         Self::try_new(config, threads).expect("valid WhisperConfig in test")
     }
 
+    #[cfg(test)]
     fn spec(
         &self,
         selected_language: Option<&str>,
@@ -113,13 +135,35 @@ impl WhisperFlow {
         prompt: Option<&str>,
         request: Option<&RequestHints>,
     ) -> DecodeSpec {
+        self.spec_for_decode(
+            selected_language,
+            duration_secs,
+            retry,
+            timed,
+            false,
+            prompt,
+            request,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spec_for_decode(
+        &self,
+        selected_language: Option<&str>,
+        duration_secs: f32,
+        retry: bool,
+        timed: bool,
+        chunked: bool,
+        prompt: Option<&str>,
+        request: Option<&RequestHints>,
+    ) -> DecodeSpec {
         if let Some(prompt) = prompt {
             tracing::debug!("Using initial prompt: {:?}", prompt);
         }
-        // Context-window reduction speeds up the normal path. Keep retries at
-        // the model's default context so a too-small window cannot repeat the
-        // same degenerate output.
-        let audio_ctx = if self.context_window_optimization && !retry {
+        // Context-window reduction speeds up the normal path. Keep retries and
+        // multi-chunk long-file passes at the model's default context so a
+        // reduced window cannot trigger degenerate or truncated output.
+        let audio_ctx = if self.context_window_optimization && !retry && !chunked {
             calculate_audio_ctx(duration_secs)
         } else {
             None
@@ -137,10 +181,9 @@ impl WhisperFlow {
             translate: self.translate && request.is_none(),
             threads: self.threads,
             // Single-segment mode is faster for normal short dictation, but
-            // when retrying a degenerate decode, let Whisper segment normally.
-            // A timed decode wants Whisper's own segments, so it never merges
-            // them.
-            single_segment: duration_secs < 30.0 && !retry && !timed,
+            // when retrying a degenerate decode, decoding a chunk of a long
+            // file, or producing timed segments, let Whisper segment normally.
+            single_segment: duration_secs < 30.0 && !retry && !timed && !chunked,
             audio_ctx,
             initial_prompt: prompt.map(str::to_string),
             temperature: request.and_then(|r| r.temperature),
@@ -149,6 +192,7 @@ impl WhisperFlow {
 
     /// One decode as text, and whether the no-speech rule dropped any of
     /// its windows (see [`Decoded::no_speech`]).
+    #[allow(clippy::too_many_arguments)]
     fn run_full(
         &self,
         backend: &dyn WhisperBackend,
@@ -156,6 +200,7 @@ impl WhisperFlow {
         selected_language: Option<&str>,
         duration_secs: f32,
         retry: bool,
+        chunked: bool,
         request: Option<&RequestHints>,
     ) -> Result<(String, bool), TranscribeError> {
         let decoded = self.run_full_segments(
@@ -165,6 +210,7 @@ impl WhisperFlow {
             duration_secs,
             retry,
             false,
+            chunked,
             request,
         )?;
         let text: String = decoded.segments.iter().map(|s| s.text.as_str()).collect();
@@ -183,6 +229,7 @@ impl WhisperFlow {
         duration_secs: f32,
         retry: bool,
         timed: bool,
+        chunked: bool,
         request: Option<&RequestHints>,
     ) -> Result<Decoded, TranscribeError> {
         let vocabulary = self
@@ -194,11 +241,12 @@ impl WhisperFlow {
             .and_then(|r| r.prompt.as_deref())
             .or(self.initial_prompt.as_deref());
         let prompt = super::prompt_with_vocabulary(base_prompt, &vocabulary);
-        let spec = self.spec(
+        let spec = self.spec_for_decode(
             selected_language,
             duration_secs,
             retry,
             timed,
+            chunked,
             prompt.as_deref(),
             request,
         );
@@ -448,7 +496,7 @@ impl WhisperFlow {
             ));
         }
 
-        let duration_secs = samples.len() as f32 / 16000.0;
+        let duration_secs = samples.len() as f32 / WHISPER_SAMPLE_RATE as f32;
         tracing::debug!(
             "Transcribing {:.2}s of audio ({} samples)",
             duration_secs,
@@ -456,19 +504,80 @@ impl WhisperFlow {
         );
 
         let start = std::time::Instant::now();
+        let chunked = samples.len() > WHISPER_MAX_SINGLE_PASS_SAMPLES;
 
-        let selected_language = self.select_language(backend, samples, request)?;
+        let result = if !chunked {
+            let selected_language = self.select_language(backend, samples, request)?;
+            self.decode_chunk_text(
+                backend,
+                samples,
+                selected_language.as_deref(),
+                request,
+                false,
+            )?
+        } else {
+            let ranges = whisper_chunk_ranges(samples);
+            if ranges.is_empty() {
+                tracing::info!(
+                    "Whisper: {:.1}s recording contains only silence; skipping transcription",
+                    duration_secs
+                );
+                String::new()
+            } else {
+                tracing::info!(
+                    "Whisper: {:.1}s exceeds {}s window; transcribing in {} quiet-boundary chunk(s)",
+                    duration_secs,
+                    WHISPER_MAX_CHUNK_SECS,
+                    ranges.len()
+                );
+                let selected_language =
+                    self.select_language(backend, &samples[ranges[0].clone()], request)?;
+                let mut parts = Vec::with_capacity(ranges.len());
+                for range in ranges {
+                    let chunk_text = self.decode_chunk_text(
+                        backend,
+                        &samples[range],
+                        selected_language.as_deref(),
+                        request,
+                        true,
+                    )?;
+                    let trimmed = chunk_text.trim();
+                    if !trimmed.is_empty() {
+                        parts.push(trimmed.to_string());
+                    }
+                }
+                parts.join(" ")
+            }
+        };
 
+        super::log_transcription("Transcription", start, &result);
+
+        Ok(result)
+    }
+
+    fn decode_chunk_text(
+        &self,
+        backend: &dyn WhisperBackend,
+        samples: &[f32],
+        selected_language: Option<&str>,
+        request: Option<&RequestHints>,
+        chunked: bool,
+    ) -> Result<String, TranscribeError> {
+        let duration_secs = samples.len() as f32 / WHISPER_SAMPLE_RATE as f32;
         let (mut result, judged_silent) = self.run_full(
             backend,
             samples,
-            selected_language.as_deref(),
+            selected_language,
             duration_secs,
             false,
+            chunked,
             request,
         )?;
 
-        if self.context_window_optimization && calculate_audio_ctx(duration_secs).is_some() {
+        if !chunked
+            && self.context_window_optimization
+            && calculate_audio_ctx(duration_secs).is_some()
+        {
             if let Some(trimmed) = drop_restarted_copy(&result) {
                 tracing::warn!(
                     "Whisper repeated the transcript for {:.2}s audio; keeping the first copy",
@@ -486,24 +595,30 @@ impl WhisperFlow {
             let (retry_result, _) = self.run_full(
                 backend,
                 samples,
-                selected_language.as_deref(),
+                selected_language,
                 duration_secs,
                 true,
+                chunked,
                 request,
             )?;
             if !is_degenerate_transcript(&retry_result) {
                 result = retry_result;
+            } else if !is_empty_or_punctuation(&retry_result) {
+                let collapsed_retry = collapse_repetition_loops(&retry_result);
+                if !is_empty_or_punctuation(&collapsed_retry) {
+                    result = collapsed_retry;
+                }
             }
             result = collapse_repetition_loops(&result);
         } else if duration_secs >= 1.0
-            && is_degenerate_transcript(&result)
+            && is_empty_or_punctuation(&result)
             && !retries_degenerate(&result, judged_silent)
         {
             tracing::info!(
                 "Whisper judged {:.2}s of audio to be no speech; not retrying with beam search",
                 duration_secs
             );
-        } else if duration_secs >= 1.0 && is_degenerate_transcript(&result) {
+        } else if duration_secs >= 1.0 && is_empty_or_punctuation(&result) {
             tracing::warn!(
                 "Whisper returned degenerate transcript {:?} for {:.2}s audio; retrying with beam search",
                 result,
@@ -512,24 +627,29 @@ impl WhisperFlow {
             let (retry_result, _) = self.run_full(
                 backend,
                 samples,
-                selected_language.as_deref(),
+                selected_language,
                 duration_secs,
                 true,
+                chunked,
                 request,
             )?;
-            if is_degenerate_transcript(&retry_result) {
+            if is_empty_or_punctuation(&retry_result) {
                 tracing::warn!(
                     "Whisper retry also returned degenerate transcript {:?}; treating as empty",
                     retry_result
                 );
                 result.clear();
+            } else if has_repetition_loop(&retry_result) {
+                tracing::warn!(
+                    "Whisper retry returned a repetition loop for {:.2}s audio; collapsing repeats",
+                    duration_secs
+                );
+                result = collapse_repetition_loops(&retry_result);
             } else {
                 tracing::info!("Whisper retry recovered transcript");
                 result = retry_result;
             }
         }
-
-        super::log_transcription("Transcription", start, &result);
 
         Ok(result)
     }
@@ -571,40 +691,49 @@ impl WhisperFlow {
                 "Empty audio buffer".to_string(),
             ));
         }
-        let duration_secs = samples.len() as f32 / 16000.0;
+        let duration_secs = samples.len() as f32 / WHISPER_SAMPLE_RATE as f32;
         let start = std::time::Instant::now();
-        let language = self.select_language(backend, samples, request)?;
+        let chunked = samples.len() > WHISPER_MAX_SINGLE_PASS_SAMPLES;
 
-        let raw = self
-            .run_full_segments(
-                backend,
-                samples,
-                language.as_deref(),
-                duration_secs,
-                false,
-                true,
-                request,
-            )?
-            .segments;
-        let mut segments = timed_segments(&raw, duration_secs);
-        if segments.is_empty() && duration_secs >= 1.0 && !raw.is_empty() {
-            tracing::warn!(
-                "Whisper returned only degenerate segments for {:.2}s audio; retrying with beam search",
-                duration_secs
-            );
-            let raw = self
-                .run_full_segments(
-                    backend,
-                    samples,
-                    language.as_deref(),
+        let segments = if !chunked {
+            let language = self.select_language(backend, samples, request)?;
+            self.decode_chunk_timed(backend, samples, language.as_deref(), request, false)?
+        } else {
+            let ranges = whisper_chunk_ranges(samples);
+            if ranges.is_empty() {
+                tracing::info!(
+                    "Whisper: {:.1}s recording contains only silence; skipping timed transcription",
+                    duration_secs
+                );
+                Vec::new()
+            } else {
+                tracing::info!(
+                    "Whisper: {:.1}s exceeds {}s window; transcribing timed in {} quiet-boundary chunk(s)",
                     duration_secs,
-                    true,
-                    true,
-                    request,
-                )?
-                .segments;
-            segments = timed_segments(&raw, duration_secs);
-        }
+                    WHISPER_MAX_CHUNK_SECS,
+                    ranges.len()
+                );
+                let language =
+                    self.select_language(backend, &samples[ranges[0].clone()], request)?;
+                let mut all_segments = Vec::new();
+                for range in ranges {
+                    let chunk_start_secs = range.start as f32 / WHISPER_SAMPLE_RATE as f32;
+                    let chunk_segments = self.decode_chunk_timed(
+                        backend,
+                        &samples[range],
+                        language.as_deref(),
+                        request,
+                        true,
+                    )?;
+                    for mut seg in chunk_segments {
+                        seg.start_secs += chunk_start_secs;
+                        seg.end_secs += chunk_start_secs;
+                        all_segments.push(seg);
+                    }
+                }
+                all_segments
+            }
+        };
 
         tracing::info!(
             "Timed transcription of {:.2}s completed in {:.2}s: {} segment(s)",
@@ -612,6 +741,80 @@ impl WhisperFlow {
             start.elapsed().as_secs_f32(),
             segments.len()
         );
+        Ok(segments)
+    }
+
+    fn decode_chunk_timed(
+        &self,
+        backend: &dyn WhisperBackend,
+        samples: &[f32],
+        language: Option<&str>,
+        request: Option<&RequestHints>,
+        chunked: bool,
+    ) -> Result<Vec<TimedSegment>, TranscribeError> {
+        let duration_secs = samples.len() as f32 / WHISPER_SAMPLE_RATE as f32;
+        let decoded = self.run_full_segments(
+            backend,
+            samples,
+            language,
+            duration_secs,
+            false,
+            true,
+            chunked,
+            request,
+        )?;
+        let mut segments = timed_segments(&decoded.segments, duration_secs);
+        if duration_secs >= 1.0 && segments_have_repetition_loop(&segments) {
+            tracing::warn!(
+                "Whisper looped on a phrase in timed decode for {:.2}s audio; retrying with beam search",
+                duration_secs
+            );
+            let retry_raw = self
+                .run_full_segments(
+                    backend,
+                    samples,
+                    language,
+                    duration_secs,
+                    true,
+                    true,
+                    chunked,
+                    request,
+                )?
+                .segments;
+            let retry_segments = timed_segments(&retry_raw, duration_secs);
+            if !retry_segments.is_empty() && !segments_have_repetition_loop(&retry_segments) {
+                segments = retry_segments;
+            } else if !retry_segments.is_empty() {
+                segments = collapse_segment_repetition_loops(retry_segments);
+            } else {
+                segments = collapse_segment_repetition_loops(segments);
+            }
+        } else if segments.is_empty()
+            && duration_secs >= 1.0
+            && !decoded.segments.is_empty()
+            && retries_degenerate("", decoded.no_speech)
+        {
+            tracing::warn!(
+                "Whisper returned only degenerate segments for {:.2}s audio; retrying with beam search",
+                duration_secs
+            );
+            let retry_raw = self
+                .run_full_segments(
+                    backend,
+                    samples,
+                    language,
+                    duration_secs,
+                    true,
+                    true,
+                    chunked,
+                    request,
+                )?
+                .segments;
+            segments = timed_segments(&retry_raw, duration_secs);
+            if segments_have_repetition_loop(&segments) {
+                segments = collapse_segment_repetition_loops(segments);
+            }
+        }
         Ok(segments)
     }
 }
@@ -673,12 +876,12 @@ pub(crate) struct RawSegment {
 }
 
 /// Whisper's segments as [`TimedSegment`]s: text trimmed, times clamped to
-/// the audio, and segments with no words (degenerate decodes) dropped.
+/// the audio, and segments with no words (empty or punctuation-only) dropped.
 pub(super) fn timed_segments(raw: &[RawSegment], duration_secs: f32) -> Vec<TimedSegment> {
     raw.iter()
         .filter_map(|r| {
             let text = r.text.trim();
-            if is_degenerate_transcript(text) {
+            if is_empty_or_punctuation(text) {
                 return None;
             }
             let start = (r.start_cs.max(0) as f32 / 100.0).min(duration_secs);
@@ -725,9 +928,24 @@ fn with_cached<T, R>(
     result
 }
 
-/// Shortest phrase, in words, whose back-to-back repeats count as a decoder loop.
-/// Shorter repeats ("no no no") are often what was said.
-const LOOP_MIN_WORDS: usize = 3;
+/// Minimum consecutive repeats required to flag a decoder loop, scaled by
+/// phrase length so natural speech ("that that", "very very", "no no no",
+/// "go on. Go on. Go on. Go on.") is never falsely flagged while runaway
+/// single-word, bigram, and phrase loops are caught (#1052, #826).
+const LOOP_SINGLE_WORD_MIN_COPIES: usize = 6;
+const LOOP_BIGRAM_MIN_COPIES: usize = 5;
+const LOOP_PHRASE_MIN_COPIES: usize = 3;
+/// N-gram size used to detect non-adjacent / interspersed hallucination loops
+/// that dominate a chunk even when occasional filler words drift between copies.
+const DOMINANT_NGRAM_LEN: usize = 4;
+
+fn loop_min_copies(phrase_len: usize) -> usize {
+    match phrase_len {
+        1 => LOOP_SINGLE_WORD_MIN_COPIES,
+        2 => LOOP_BIGRAM_MIN_COPIES,
+        _ => LOOP_PHRASE_MIN_COPIES,
+    }
+}
 
 fn loop_key(word: &str) -> String {
     word.chars()
@@ -736,12 +954,21 @@ fn loop_key(word: &str) -> String {
         .collect()
 }
 
-/// Finds a phrase of at least LOOP_MIN_WORDS words repeated three or more
-/// times in a row. Returns (start, phrase length, copies) in words.
+/// Finds a repeated back-to-back phrase that exceeds the length-scaled loop
+/// threshold: 6+ copies for 1 word, 5+ for 2 words, 3+ for 3+ words.
+/// Returns `(start, phrase_len, copies)` in words.
 fn find_repetition_loop(words: &[&str]) -> Option<(usize, usize, usize)> {
     let keys: Vec<String> = words.iter().map(|w| loop_key(w)).collect();
-    for len in LOOP_MIN_WORDS..=keys.len() / 3 {
-        for start in 0..=keys.len() - 3 * len {
+    for len in 1..=keys.len() / LOOP_PHRASE_MIN_COPIES {
+        let min_copies = loop_min_copies(len);
+        if keys.len() < min_copies * len {
+            continue;
+        }
+        for start in 0..=keys.len() - min_copies * len {
+            // Pure punctuation runs are not lexical phrase loops.
+            if keys[start..start + len].iter().all(String::is_empty) {
+                continue;
+            }
             let mut copies = 1;
             while start + (copies + 1) * len <= keys.len()
                 && keys[start..start + len]
@@ -749,12 +976,72 @@ fn find_repetition_loop(words: &[&str]) -> Option<(usize, usize, usize)> {
             {
                 copies += 1;
             }
-            if copies >= 3 {
+            if copies >= min_copies {
                 return Some((start, len, copies));
             }
         }
     }
     None
+}
+
+/// Find a 4-gram whose non-overlapping repeats dominate `words` (at least 4
+/// repeats covering >= 45% of all words, or 8+ repeats in a single chunk).
+/// Catches interspersed hallucination loops where Whisper injects a stray
+/// filler word between copies of the same sentence.
+fn find_dominant_ngram(words: &[&str]) -> Option<Vec<String>> {
+    let keys: Vec<String> = words
+        .iter()
+        .map(|w| loop_key(w))
+        .filter(|k| !k.is_empty())
+        .collect();
+    if keys.len() < DOMINANT_NGRAM_LEN * 4 {
+        return None;
+    }
+    let mut counts: std::collections::HashMap<&[String], (usize, usize)> =
+        std::collections::HashMap::new();
+    for start in 0..=keys.len() - DOMINANT_NGRAM_LEN {
+        let gram = &keys[start..start + DOMINANT_NGRAM_LEN];
+        let entry = counts.entry(gram).or_insert((0, 0));
+        if start >= entry.1 {
+            entry.0 += 1;
+            entry.1 = start + DOMINANT_NGRAM_LEN;
+            if entry.0 >= 8
+                || (entry.0 >= 4 && entry.0 * DOMINANT_NGRAM_LEN * 100 >= keys.len() * 45)
+            {
+                return Some(gram.to_vec());
+            }
+        }
+    }
+    None
+}
+
+fn contains_ngram_keys(text: &str, gram: &[String]) -> bool {
+    let keys: Vec<String> = text
+        .split_whitespace()
+        .map(loop_key)
+        .filter(|k| !k.is_empty())
+        .collect();
+    keys.windows(gram.len()).any(|w| w == gram)
+}
+
+/// Split text into sentence-like clauses ending at `.`, `?`, or `!` while
+/// keeping punctuation attached.
+fn split_sentences(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(word);
+        if word.ends_with(['.', '?', '!']) {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
 }
 
 /// How many opening words a copy at the end must repeat to count as a restart
@@ -776,25 +1063,159 @@ fn drop_restarted_copy(text: &str) -> Option<String> {
 
 fn has_repetition_loop(text: &str) -> bool {
     let words: Vec<&str> = text.split_whitespace().collect();
-    find_repetition_loop(&words).is_some()
+    find_repetition_loop(&words).is_some() || find_dominant_ngram(&words).is_some()
 }
 
-/// Keeps one copy of each phrase Whisper looped on
+/// Keeps one copy of each phrase Whisper looped on, including residual
+/// interspersed sentence loops when a retry could not escape them.
 fn collapse_repetition_loops(text: &str) -> String {
     let mut words: Vec<&str> = text.split_whitespace().collect();
     while let Some((start, len, copies)) = find_repetition_loop(&words) {
         words.drain(start + len..start + copies * len);
     }
-    words.join(" ")
+    let mut joined = words.join(" ");
+    // If an interspersed sentence-level loop remains, keep the first sentence
+    // carrying the dominant n-gram and drop the trailing hallucinated repeats.
+    for _ in 0..4 {
+        let cur_words: Vec<&str> = joined.split_whitespace().collect();
+        let Some(gram) = find_dominant_ngram(&cur_words) else {
+            break;
+        };
+        let sentences = split_sentences(&joined);
+        let matching = sentences
+            .iter()
+            .filter(|s| contains_ngram_keys(s, &gram))
+            .count();
+        if sentences.len() < 4 || matching < 3 {
+            break;
+        }
+        let mut kept_first = false;
+        let filtered: Vec<String> = sentences
+            .into_iter()
+            .filter(|s| {
+                if contains_ngram_keys(s, &gram) {
+                    if !kept_first {
+                        kept_first = true;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    true
+                }
+            })
+            .collect();
+        let next = filtered.join(" ");
+        if next == joined {
+            break;
+        }
+        joined = next;
+    }
+    joined
 }
 
-fn is_degenerate_transcript(text: &str) -> bool {
+fn segments_have_repetition_loop(segments: &[TimedSegment]) -> bool {
+    if segments.iter().any(|s| has_repetition_loop(&s.text)) {
+        return true;
+    }
+    let joined = segments
+        .iter()
+        .map(|s| s.text.trim())
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    has_repetition_loop(&joined)
+}
+
+fn normalized_segment_keys(seg: &TimedSegment) -> Vec<String> {
+    seg.text
+        .split_whitespace()
+        .map(loop_key)
+        .filter(|k| !k.is_empty())
+        .collect()
+}
+
+/// Collapse intra-segment and cross-segment repetition loops while keeping the
+/// first occurrence's timestamps intact.
+fn collapse_segment_repetition_loops(segments: Vec<TimedSegment>) -> Vec<TimedSegment> {
+    let mut cleaned: Vec<TimedSegment> = segments
+        .into_iter()
+        .filter_map(|mut seg| {
+            seg.text = collapse_repetition_loops(&seg.text);
+            (!is_empty_or_punctuation(&seg.text)).then_some(seg)
+        })
+        .collect();
+
+    // Collapse runs of consecutive identical segments that exceed the loop
+    // threshold for their word count.
+    let mut deduped: Vec<TimedSegment> = Vec::with_capacity(cleaned.len());
+    let mut i = 0;
+    while i < cleaned.len() {
+        let keys_i = normalized_segment_keys(&cleaned[i]);
+        let min_copies = loop_min_copies(keys_i.len().max(1));
+        let mut run = 1;
+        while i + run < cleaned.len() && normalized_segment_keys(&cleaned[i + run]) == keys_i {
+            run += 1;
+        }
+        if !keys_i.is_empty() && run >= min_copies {
+            deduped.push(cleaned[i].clone());
+        } else {
+            deduped.extend(cleaned[i..i + run].iter().cloned());
+        }
+        i += run;
+    }
+    cleaned = deduped;
+
+    // Collapse residual multi-segment or interspersed dominant n-gram loops.
+    for _ in 0..4 {
+        let joined = cleaned
+            .iter()
+            .map(|s| s.text.trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let words: Vec<&str> = joined.split_whitespace().collect();
+        let Some(gram) = find_dominant_ngram(&words) else {
+            break;
+        };
+        let matching = cleaned
+            .iter()
+            .filter(|s| contains_ngram_keys(&s.text, &gram))
+            .count();
+        if matching < 3 {
+            break;
+        }
+        let mut kept_first = false;
+        let next: Vec<TimedSegment> = cleaned
+            .into_iter()
+            .filter(|s| {
+                if contains_ngram_keys(&s.text, &gram) {
+                    if !kept_first {
+                        kept_first = true;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    true
+                }
+            })
+            .collect();
+        cleaned = next;
+    }
+    cleaned
+}
+
+fn is_empty_or_punctuation(text: &str) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return true;
     }
 
     !trimmed.chars().any(|c| c.is_alphanumeric())
+}
+
+fn is_degenerate_transcript(text: &str) -> bool {
+    is_empty_or_punctuation(text) || has_repetition_loop(text)
 }
 
 /// Supported ggml quantization suffixes accepted alongside base Whisper model
@@ -1749,5 +2170,366 @@ mod tests {
         assert_eq!(text, "hello");
         assert_eq!(backend.seen_language.lock().unwrap().as_deref(), Some("en"));
         assert_eq!(flow.last_detected_language().as_deref(), Some("en"));
+    }
+
+    fn synth_tone(duration_secs: usize, amplitude: f32) -> Vec<f32> {
+        let len = duration_secs * WHISPER_SAMPLE_RATE;
+        (0..len)
+            .map(|i| {
+                let phase = i as f32 * 220.0 * std::f32::consts::TAU / WHISPER_SAMPLE_RATE as f32;
+                phase.sin() * amplitude
+            })
+            .collect()
+    }
+
+    #[test]
+    fn whisper_chunking_keeps_short_clips_single_pass_and_splits_one_hour_audio() {
+        // <= 30s clips stay completely untouched as a single pass (even silence).
+        for secs in [1, 15, 30] {
+            let silence = vec![0.0f32; secs * WHISPER_SAMPLE_RATE];
+            let ranges = whisper_chunk_ranges(&silence);
+            assert_eq!(
+                ranges,
+                vec![0..silence.len()],
+                "{secs}s clip must stay single-pass"
+            );
+        }
+
+        // 1-hour continuous active audio splits cleanly into <= 30s chunks covering all samples.
+        let one_hour = synth_tone(3600, 0.2);
+        let ranges = whisper_chunk_ranges(&one_hour);
+        assert!(
+            ranges.len() >= 120,
+            "1-hour audio must split into at least 120 <=30s chunks, got {}",
+            ranges.len()
+        );
+        let mut cursor = 0;
+        for range in &ranges {
+            assert_eq!(range.start, cursor);
+            assert!(!range.is_empty() && range.len() <= WHISPER_MAX_SINGLE_PASS_SAMPLES);
+            cursor = range.end;
+        }
+        assert_eq!(cursor, one_hour.len());
+
+        // 1-hour audio with speech at start and end and a long silent middle skips silent chunks.
+        let mut sparse_hour = vec![0.0f32; 3600 * WHISPER_SAMPLE_RATE];
+        let burst = synth_tone(10, 0.2);
+        sparse_hour[5 * WHISPER_SAMPLE_RATE..15 * WHISPER_SAMPLE_RATE].copy_from_slice(&burst);
+        sparse_hour[3580 * WHISPER_SAMPLE_RATE..3590 * WHISPER_SAMPLE_RATE].copy_from_slice(&burst);
+        let sparse_ranges = whisper_chunk_ranges(&sparse_hour);
+        assert_eq!(
+            sparse_ranges.len(),
+            2,
+            "only the 2 active chunks should survive"
+        );
+        assert_eq!(sparse_ranges[0].start, 0);
+        assert!(sparse_ranges[1].start >= 3540 * WHISPER_SAMPLE_RATE);
+
+        // Pure-silence long audio skips Whisper entirely.
+        let all_silent = vec![0.0f32; 120 * WHISPER_SAMPLE_RATE];
+        assert!(whisper_chunk_ranges(&all_silent).is_empty());
+    }
+
+    #[test]
+    fn whisper_timed_chunking_preserves_cumulative_timestamps_across_chunks_and_silence() {
+        struct ChunkTrackingBackend {
+            calls: Mutex<Vec<(usize, bool, bool)>>,
+        }
+
+        impl WhisperBackend for ChunkTrackingBackend {
+            fn full(&self, samples: &[f32], spec: &DecodeSpec) -> Result<Decoded, TranscribeError> {
+                let mut calls = self.calls.lock().unwrap();
+                let idx = calls.len();
+                calls.push((samples.len(), spec.beam, spec.single_segment));
+                // Return two segments relative to this chunk's local 0.0s origin.
+                Ok(Decoded {
+                    segments: vec![
+                        raw(100, 350, &format!("Chunk {idx} part A.")),
+                        raw(400, 825, &format!("Chunk {idx} part B.")),
+                    ],
+                    no_speech: false,
+                })
+            }
+
+            fn lang_detect(
+                &self,
+                _samples: &[f32],
+                _threads: usize,
+            ) -> Result<(i32, Vec<f32>), TranscribeError> {
+                Ok((0, vec![1.0]))
+            }
+
+            fn lang_id(&self, code: &str) -> Option<i32> {
+                (code == "en").then_some(0)
+            }
+
+            fn lang_str(&self, id: i32) -> Option<&'static str> {
+                (id == 0).then_some("en")
+            }
+        }
+
+        // 90s clip: speech in [0..30s], digital silence in [30..60s], speech in [60..90s].
+        let mut samples = vec![0.0f32; 90 * WHISPER_SAMPLE_RATE];
+        let speech = synth_tone(12, 0.25);
+        samples[2 * WHISPER_SAMPLE_RATE..14 * WHISPER_SAMPLE_RATE].copy_from_slice(&speech);
+        samples[70 * WHISPER_SAMPLE_RATE..82 * WHISPER_SAMPLE_RATE].copy_from_slice(&speech);
+
+        let expected_ranges = whisper_chunk_ranges(&samples);
+        assert_eq!(expected_ranges.len(), 2);
+        let chunk0_start = expected_ranges[0].start as f32 / WHISPER_SAMPLE_RATE as f32;
+        let chunk1_start = expected_ranges[1].start as f32 / WHISPER_SAMPLE_RATE as f32;
+        assert!(
+            chunk1_start >= 55.0,
+            "second chunk must start past silent middle: {chunk1_start}"
+        );
+
+        let flow = WhisperFlow::new(&WhisperConfig::default(), 2);
+        let backend = ChunkTrackingBackend {
+            calls: Mutex::new(Vec::new()),
+        };
+
+        let segs = flow.transcribe_timed(&backend, &samples).unwrap();
+        assert_eq!(segs.len(), 4);
+        assert_eq!(segs[0].text, "Chunk 0 part A.");
+        assert!((segs[0].start_secs - (chunk0_start + 1.0)).abs() < 1e-3);
+        assert!((segs[0].end_secs - (chunk0_start + 3.5)).abs() < 1e-3);
+
+        assert_eq!(segs[1].text, "Chunk 0 part B.");
+        assert!((segs[1].start_secs - (chunk0_start + 4.0)).abs() < 1e-3);
+        assert!((segs[1].end_secs - (chunk0_start + 8.25)).abs() < 1e-3);
+
+        assert_eq!(segs[2].text, "Chunk 1 part A.");
+        assert!((segs[2].start_secs - (chunk1_start + 1.0)).abs() < 1e-3);
+        assert!((segs[2].end_secs - (chunk1_start + 3.5)).abs() < 1e-3);
+
+        assert_eq!(segs[3].text, "Chunk 1 part B.");
+        assert!((segs[3].start_secs - (chunk1_start + 4.0)).abs() < 1e-3);
+        assert!((segs[3].end_secs - (chunk1_start + 8.25)).abs() < 1e-3);
+
+        // Every chunk decoded <= 30s with single_segment = false and no retry needed.
+        let calls = backend.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls.iter().all(
+            |&(len, beam, single)| len <= WHISPER_MAX_SINGLE_PASS_SAMPLES && !beam && !single
+        ));
+    }
+
+    #[test]
+    fn repetition_loop_detection_catches_runaway_ngrams_without_false_positives() {
+        // 1-word runaway loop (6+ copies)
+        assert!(has_repetition_loop("you you you you you you"));
+        assert!(is_degenerate_transcript("the the the the the the the"));
+        assert_eq!(
+            collapse_repetition_loops("Wait. you you you you you you Okay."),
+            "Wait. you Okay."
+        );
+
+        // 2-word runaway loop (5+ copies)
+        assert!(has_repetition_loop(
+            "Thank you. Thank you. Thank you. Thank you. Thank you."
+        ));
+        assert!(is_degenerate_transcript(
+            "Thank you. Thank you. Thank you. Thank you. Thank you."
+        ));
+        assert_eq!(
+            collapse_repetition_loops(
+                "Good night. Thank you. Thank you. Thank you. Thank you. Thank you."
+            ),
+            "Good night. Thank you."
+        );
+
+        // 3+-word runaway loop (3+ copies)
+        let phrase_loop = "We should ship the update tomorrow. ".repeat(6);
+        assert!(has_repetition_loop(&phrase_loop));
+        assert!(is_degenerate_transcript(&phrase_loop));
+        assert_eq!(
+            collapse_repetition_loops(&phrase_loop),
+            "We should ship the update tomorrow."
+        );
+
+        // Non-adjacent / interspersed dominant 4-gram hallucination loop
+        let interspersed =
+            "Good morning. I think we should go now. Yeah, I think we should go now. \
+                            Um, I think we should go now. Well, I think we should go now.";
+        assert!(has_repetition_loop(interspersed));
+        assert!(is_degenerate_transcript(interspersed));
+        assert_eq!(
+            collapse_repetition_loops(interspersed),
+            "Good morning. I think we should go now."
+        );
+
+        // Legitimate natural speech with occasional repeated words MUST NEVER be flagged.
+        let natural_samples = [
+            "I think that that is very very important for the release.",
+            "No, no, no, that is not what I meant at all.",
+            "He said that that was a very very good idea, so we kept going.",
+            "Wait, wait, wait, let me check the logs first.",
+            "So, go on. Go on. Go on. Go on. Then stop.",
+            "We had to go to the store, and then we had to go back home to grab the keys.",
+            "The quick brown fox jumps over the lazy dog. Next we review the pull request and merge it.",
+            "One two three one two three",
+        ];
+        for sample in natural_samples {
+            assert!(
+                !has_repetition_loop(sample),
+                "natural speech falsely flagged as repetition loop: {sample:?}"
+            );
+            assert!(
+                !is_degenerate_transcript(sample),
+                "natural speech falsely flagged as degenerate: {sample:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn chunked_transcribe_and_timed_retry_only_looping_chunk_and_collapse_residuals() {
+        struct LoopingChunkBackend {
+            /// Per call log: (chunk_samples, beam)
+            calls: Mutex<Vec<(usize, bool)>>,
+            /// Chunk index -> (greedy segments, beam retry segments)
+            script: Vec<(Vec<RawSegment>, Vec<RawSegment>)>,
+            chunk_cursor: Mutex<usize>,
+        }
+
+        impl WhisperBackend for LoopingChunkBackend {
+            fn full(&self, samples: &[f32], spec: &DecodeSpec) -> Result<Decoded, TranscribeError> {
+                self.calls.lock().unwrap().push((samples.len(), spec.beam));
+                let mut cur = self.chunk_cursor.lock().unwrap();
+                let idx = if spec.beam {
+                    cur.saturating_sub(1)
+                } else {
+                    let i = *cur;
+                    *cur += 1;
+                    i
+                };
+                let (greedy, retry) = &self.script[idx];
+                Ok(Decoded {
+                    segments: if spec.beam {
+                        retry.clone()
+                    } else {
+                        greedy.clone()
+                    },
+                    no_speech: false,
+                })
+            }
+
+            fn lang_detect(
+                &self,
+                _samples: &[f32],
+                _threads: usize,
+            ) -> Result<(i32, Vec<f32>), TranscribeError> {
+                Ok((0, vec![1.0]))
+            }
+
+            fn lang_id(&self, code: &str) -> Option<i32> {
+                (code == "en").then_some(0)
+            }
+
+            fn lang_str(&self, id: i32) -> Option<&'static str> {
+                (id == 0).then_some("en")
+            }
+        }
+
+        // 75s continuous active audio -> 3 chunks (~25s each).
+        let audio = synth_tone(75, 0.2);
+        let ranges = whisper_chunk_ranges(&audio);
+        assert_eq!(ranges.len(), 3);
+
+        let flow = WhisperFlow::new(&WhisperConfig::default(), 2);
+
+        // Plain transcribe(): chunk 0 clean, chunk 1 loops on greedy and recovers on beam,
+        // chunk 2 loops on BOTH greedy and beam -> residual loop collapsed cleanly.
+        let text_backend = LoopingChunkBackend {
+            calls: Mutex::new(Vec::new()),
+            script: vec![
+                (vec![raw(0, 500, "First chunk clean.")], vec![]),
+                (
+                    vec![raw(
+                        0,
+                        1500,
+                        &"This sentence repeats forever. ".repeat(6),
+                    )],
+                    vec![raw(0, 1500, "Second chunk recovered cleanly.")],
+                ),
+                (
+                    vec![raw(0, 1500, &"Still stuck on this phrase. ".repeat(5))],
+                    vec![raw(
+                        0,
+                        1500,
+                        "Intro text. Still stuck on this phrase. Still stuck on this phrase. Still stuck on this phrase.",
+                    )],
+                ),
+            ],
+            chunk_cursor: Mutex::new(0),
+        };
+
+        let text = flow.transcribe(&text_backend, &audio).unwrap();
+        assert_eq!(
+            text,
+            "First chunk clean. Second chunk recovered cleanly. Intro text. Still stuck on this phrase."
+        );
+        // Chunk 0: 1 call (greedy); Chunk 1: 2 calls (greedy + beam); Chunk 2: 2 calls (greedy + beam).
+        let calls: Vec<bool> = text_backend
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|&(_, beam)| beam)
+            .collect();
+        assert_eq!(calls, vec![false, false, true, false, true]);
+
+        // Timed transcribe_timed(): chunk 1 emits 5 separate identical segments (cross-segment loop!)
+        // and beam retry recovers cleanly; chunk 2 still repeats segments -> collapsed with first
+        // timestamp preserved and offset by chunk start!
+        let timed_backend = LoopingChunkBackend {
+            calls: Mutex::new(Vec::new()),
+            script: vec![
+                (vec![raw(100, 400, "Opening remarks.")], vec![]),
+                (
+                    vec![
+                        raw(0, 200, "We have to check that."),
+                        raw(200, 400, "We have to check that."),
+                        raw(400, 600, "We have to check that."),
+                        raw(600, 800, "We have to check that."),
+                        raw(800, 1000, "We have to check that."),
+                    ],
+                    vec![raw(150, 650, "Recovered middle section.")],
+                ),
+                (
+                    vec![
+                        raw(100, 300, "Thank you for watching."),
+                        raw(300, 500, "Thank you for watching."),
+                        raw(500, 700, "Thank you for watching."),
+                        raw(700, 900, "Thank you for watching."),
+                    ],
+                    vec![
+                        raw(100, 300, "Final point."),
+                        raw(300, 500, "Thank you for watching."),
+                        raw(500, 700, "Thank you for watching."),
+                        raw(700, 900, "Thank you for watching."),
+                    ],
+                ),
+            ],
+            chunk_cursor: Mutex::new(0),
+        };
+
+        let segs = flow.transcribe_timed(&timed_backend, &audio).unwrap();
+        let texts: Vec<&str> = segs.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec![
+                "Opening remarks.",
+                "Recovered middle section.",
+                "Final point.",
+                "Thank you for watching.",
+            ]
+        );
+        let c1_start = ranges[1].start as f32 / WHISPER_SAMPLE_RATE as f32;
+        let c2_start = ranges[2].start as f32 / WHISPER_SAMPLE_RATE as f32;
+        assert!((segs[1].start_secs - (c1_start + 1.5)).abs() < 1e-3);
+        assert!((segs[1].end_secs - (c1_start + 6.5)).abs() < 1e-3);
+        assert!((segs[2].start_secs - (c2_start + 1.0)).abs() < 1e-3);
+        assert!((segs[3].start_secs - (c2_start + 3.0)).abs() < 1e-3);
+        assert!((segs[3].end_secs - (c2_start + 5.0)).abs() < 1e-3);
     }
 }
