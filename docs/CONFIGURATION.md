@@ -2453,12 +2453,12 @@ on_demand_loading = true  # Free memory when not transcribing
 ### max_window_secs
 
 **Type:** Float
-**Default:** `240`
+**Default:** `60`
 **Required:** No
 
-Longest stretch of audio sent to the model in one pass. Longer recordings are split into overlapping windows and the transcripts are stitched back together. With `streaming = true` this applies to the streaming model's batch mode too, which [streaming recovery](#streaming_recovery) and [`streaming_final_pass`](#streaming_final_pass) use.
+Longest stretch of audio sent to the model in one pass. Longer recordings are split into overlapping quiet-boundary windows and both the transcript and word timestamps are stitched back together. With `streaming = true` this applies to the streaming model's batch mode too, which [streaming recovery](#streaming_recovery) and [`streaming_final_pass`](#streaming_final_pass) use.
 
-The TDT ONNX exports carry a fixed-size attention bias, and exceeding it does not degrade gracefully: ONNX Runtime aborts the run with `Attempting to broadcast an axis by a dimension other than 1` and the whole transcription is lost. An 11-minute file produced 8691 encoder frames against a bias sized for 3691, which is roughly 295 seconds at the 80ms frame rate these models use. The default of 240 stays under that with margin while leaving ordinary dictation in one piece.
+Keeping windows at 60 seconds keeps per-window mel normalization and TDT decoder state stable across long silences and volume changes (avoiding dropped utterances on multi-minute files), caps peak encoder activation memory, and still leaves ordinary dictation in one piece.
 
 Set to `0` to send the whole buffer in one pass.
 

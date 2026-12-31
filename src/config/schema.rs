@@ -2806,9 +2806,9 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Float { min: 0.0, max: 3600.0 },
         "Advanced",
         "Max audio per pass",
-        "Longest stretch of audio sent to the model at once. Longer recordings are \
-         split into overlapping windows, because the TDT exports abort rather than \
-         degrade past their fixed attention size. 0 disables windowing.",
+        "Longest stretch of audio sent to the model at once (default 60s). \
+         Longer recordings are split into overlapping quiet-boundary windows \
+         to keep mel normalization, decoder state, and memory stable. 0 disables windowing.",
     )
     .for_engine("parakeet")
     .gated("parakeet"),

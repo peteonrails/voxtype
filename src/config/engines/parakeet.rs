@@ -151,20 +151,18 @@ pub struct ParakeetConfig {
     pub on_demand_loading: bool,
 
     /// Longest stretch of audio handed to the model in one pass, in seconds
-    /// (default: 240). Longer recordings are split into overlapping windows
-    /// and the transcripts are stitched back together.
+    /// (default: 60). Longer recordings are split into overlapping
+    /// quiet-boundary windows and both the transcript and word timestamps are
+    /// stitched back together.
     ///
-    /// The TDT ONNX exports carry a fixed-size attention bias, and exceeding
-    /// it does not degrade gracefully — ONNX Runtime aborts the run with
-    /// "Attempting to broadcast an axis by a dimension other than 1" and the
-    /// transcription is lost (#288). The reported failure was an 11-minute
-    /// file whose 8691 encoder frames met a bias sized for 3691, which is
-    /// about 295 seconds at the 80ms frame rate these models use. 240 leaves
-    /// margin under that without cutting ordinary dictation into pieces.
+    /// Keeping windows at 60 seconds keeps per-window mel normalization and
+    /// TDT transducer state stable across long silences and volume changes
+    /// (#1053), caps peak encoder activation memory, and leaves ordinary
+    /// dictations single-pass.
     ///
-    /// Set to 0 to disable windowing and send the whole buffer, which is the
-    /// pre-#288 behavior. Parakeet Ultra on the native engine ignores it: the
-    /// model cuts long audio at pauses into pieces of at most 30 seconds.
+    /// Set to 0 to disable windowing and send the whole buffer in one pass.
+    /// Parakeet Ultra on the native engine ignores it: the model cuts long
+    /// audio at pauses into pieces of at most 30 seconds.
     #[serde(default = "default_parakeet_max_window_secs")]
     pub max_window_secs: f32,
 
@@ -226,9 +224,11 @@ fn default_gguf_backend() -> String {
     "auto".to_string()
 }
 
-/// Under the ~295s ceiling inferred from the #288 report, with margin.
+/// Keeps per-window mel normalization and TDT decoder state stable across
+/// silences and volume shifts (#1053) while leaving ordinary dictations
+/// single-pass and capping activation memory.
 fn default_parakeet_max_window_secs() -> f32 {
-    240.0
+    60.0
 }
 
 /// Matches the overlap the Cohere checkpoint asks for; long enough to hold
@@ -455,6 +455,19 @@ mod tests {
         );
         assert!(config.model_type.is_none());
         assert!(!config.on_demand_loading);
+        assert_eq!(config.max_window_secs, 60.0);
+        assert_eq!(config.window_overlap_secs, 5.0);
+    }
+
+    #[test]
+    fn test_parakeet_explicit_max_window_secs_is_preserved() {
+        for (raw, expected) in [("240.0", 240.0), ("0", 0.0), ("120", 120.0)] {
+            let cfg: Config = toml::from_str(&format!(
+                "engine = \"parakeet\"\n[parakeet]\nmax_window_secs = {raw}\n"
+            ))
+            .unwrap();
+            assert_eq!(cfg.parakeet.unwrap().max_window_secs, expected);
+        }
     }
 
     #[test]

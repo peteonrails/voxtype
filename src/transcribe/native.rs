@@ -934,16 +934,17 @@ impl Inner {
         lock(&self.state).self_segments
     }
 
-    /// The transcript and, from a single pass, its words: a windowed pass
-    /// would need its words stitched across the overlap, so it is one line,
-    /// as the GGUF worker does.
+    /// The transcript and its timed words, stitching both text and word
+    /// timestamps across overlapping quiet-boundary windows for long audio
+    /// (#1053).
     fn run(&self, samples: &[f32]) -> Result<Pass, TranscribeError> {
         if samples.is_empty() {
             return Ok((String::new(), Vec::new()));
         }
         let started = Instant::now();
-        // Full attention: memory grows with the square of the length, so a
-        // long recording is windowed exactly as the other Parakeet paths do.
+        // Window long recordings at quiet boundaries so per-window mel
+        // normalization, TDT decoder state, and encoder memory stay bounded
+        // while preserving accurate word-level timestamps across every pass.
         let (text, words) = if let Some(chunking) = self.chunking {
             // Cohere: one pass per quiet-boundary chunk (at most
             // max_chunk_secs), joined; a single chunk keeps no words either,
@@ -951,7 +952,9 @@ impl Inner {
             let text = chunking.transcribe(samples, |chunk| Ok(self.pass(chunk)?.0))?;
             (text, Vec::new())
         } else if self.max_window > 0 && samples.len() > self.max_window && !self.self_segments() {
-            let spans = super::window::windows(samples.len(), self.max_window, self.window_overlap);
+            let search = (3 * SAMPLE_RATE).min(self.max_window / 4);
+            let spans =
+                super::window::quiet_windows(samples, self.max_window, self.window_overlap, search);
             tracing::info!(
                 "{}: {:.1}s exceeds the {:.0}s window; transcribing in {} overlapping passes",
                 self.name,
@@ -959,12 +962,16 @@ impl Inner {
                 self.max_window as f32 / SAMPLE_RATE as f32,
                 spans.len()
             );
-            let mut merged = String::new();
+            let mut passes = Vec::with_capacity(spans.len());
             for (begin, end) in spans {
-                let (pass, _) = self.pass(&samples[begin..end])?;
-                merged = super::window::merge_overlapping(&merged, &pass);
+                let slice = &samples[begin..end];
+                if super::window::is_digital_silence(slice) {
+                    continue;
+                }
+                let (pass_text, pass_words) = self.pass(slice)?;
+                passes.push(((begin, end), pass_text, pass_words));
             }
-            (merged, Vec::new())
+            super::window::stitch_window_passes(passes, SAMPLE_RATE)
         } else {
             self.pass(samples)?
         };
@@ -1000,8 +1007,8 @@ impl Transcriber for NativeTranscriber {
         Ok(self.inner.run(samples)?.0)
     }
 
-    /// A line per sentence from the engine's word times, through
-    /// [`lines_from_words`]; one line over the clip for a windowed pass.
+    /// A line per sentence/pause from the engine's word times, through
+    /// [`lines_from_words`], including stitched multi-window passes.
     fn transcribe_timed(&self, samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {
         let (text, words) = self.inner.run(samples)?;
         Ok(lines(
