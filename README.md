@@ -14,7 +14,7 @@ Hold a hotkey (default: ScrollLock) while speaking, release to transcribe and ou
 
 ### Speed and engines
 
-- **One unified binary per architecture.** `voxtype-2.0.1-linux-x86_64` and `voxtype-2.0.1-linux-aarch64` auto-detect AVX-512, AVX2, ARM64 NEON/DotProd/I8MM, `dlopen` Vulkan GPUs across AMD, NVIDIA, and Intel, and Hexagon NPU on Snapdragon X. Zero ONNX Runtime, CUDA, or ROCm companion libraries, and no separate GGUF worker process.
+- **One unified binary per architecture.** `voxtype-2.0.0-linux-x86_64` and `voxtype-2.0.0-linux-aarch64` auto-detect AVX-512, AVX2, ARM64 NEON/DotProd/I8MM, `dlopen` Vulkan GPUs across AMD, NVIDIA, and Intel, and Hexagon NPU on Snapdragon X. Zero ONNX Runtime, CUDA, or ROCm companion libraries, and no separate GGUF worker process.
 - **Cohere Transcribe at 9-11× realtime on CPU.** Native GGUF quantization with punctuation, capitalization, and inverse text normalization out of the box. Runs faster than realtime on Zen 4 and Snapdragon X.
 - **Full native GGUF engine lineup.** Whisper, Parakeet (TDT, Ultra, and Nemotron streaming), Cohere v1/v2 (with `[cohere] transcript_mode = "clean" | "verbatim"`), NVIDIA Canary-1B-v2 (with speech translation), Qwen3-ASR, Voxtral Mini, Kyutai STT, Paraformer, Moonshine, SenseVoice, GigaAM v3/v4, Omnilingual (1600+ languages), and Dolphin. Plus native Sortformer + ECAPA diarization, GTCRN denoising, XLM-R punctuation, and Silero VAD.
 - **Configuration Advisor & Guided Voice Calibration.** `voxtype advise` checks your effective config, hardware, and session to suggest safe, undoable improvements; `voxtype info recommend --language <lang>` ranks models by language and hardware; and `voxtype setup calibrate` benchmarks installed models on your own microphone and voice.
