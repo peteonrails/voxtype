@@ -94,11 +94,12 @@ post_upgrade() {
     _check_cpu_floor
 
     echo ""
-    echo "==> Voxtype RC channel upgraded (2.0 single unified binary)"
+    echo "==> Voxtype RC channel upgraded (unified voxasr binary)"
     echo ""
-    echo "    Highlights: zero-daemon mode ('voxtype --oneshot record toggle'),"
-    echo "    pipeable 'voxtype transcribe --raw --plain -', pure-Rust ELECTRA"
-    echo "    disfluency cleanup, and faster CPU K-quant inference in voxasr."
+    echo "    Highlights: native Telegram TinyASR (37 compact packs, 75+ languages),"
+    echo "    Moonshine Streaming Small offline + live streaming, Whisper/Parakeet"
+    echo "    long-file fixes, warm mic pre-roll, 'voxtype record recover', and"
+    echo "    idle local model unload."
     echo ""
     echo "    Restart the daemon to apply updates:"
     echo "      systemctl --user restart voxtype"

@@ -16,9 +16,9 @@
 #   4. Run `makepkg --printsrcinfo > .SRCINFO`.
 
 pkgname=voxtype-bin-rc
-pkgver=2.0.0.rc.5
-pkgrel=2
-pkgdesc="Push-to-talk voice-to-text for Linux (pre-built unified 2.0 binary, release candidate channel)"
+pkgver=2.1.0.rc.1
+pkgrel=1
+pkgdesc="Push-to-talk voice-to-text for Linux (pre-built unified binary, release candidate channel)"
 arch=('x86_64' 'aarch64')
 url="https://voxtype.io"
 license=('MIT')
@@ -96,36 +96,36 @@ source_aarch64=(
 )
 
 sha256sums=(
-    '2f29d06c3f5f094a5ce207d6db5f292f24d7f59244fa3be2f4cd410df2024e3d'
+    'faf4dc6a349da4d9008279748fb09494db119d6e404ba5595c7b03fdda470494'
 )
 
 sha256sums_x86_64=(
-    'd0205bcba01ef5563ab72e582eb8f272fd1e34bb73dc0b9a7870d40963b5820b'
+    'bf97ec8c01e4ceebd4cd0b9d3d8092b9dd2266ba5130d7617c9c2a197bde2972'
     'SKIP'
-    '59f0bcf77ac15cf4c0926b191ba710cd7a2f1713ee7d0a91fb7b2656dc84b559'
+    'f6886d3b71fb99bf1157db330c9e7dd7c9c9ea1833f3625a3b17ceb0e3d9f6a5'
     'SKIP'
-    '490cb0e7a71bb8a69a3bc36eda47e06b7593e38f05f11d7e5c837b09ed96fc81'
+    '2ead8c0e19aa931892e23d194817a9fd59d2783f7c52bc2624653fc6a559bc09'
     'SKIP'
-    '2aecc62eb00e133c332dbfc7e72b5c3866a4bad68fa6e92c0ed1a380d30b1611'
+    'd11cabbaee6e568eba55948df0b5ab9dcb4d099ba52cf6cf317561ad7a99703c'
     'SKIP'
-    'dbfdb8bae510bf0dcded771d2fb0ce79e5c1dc61f0f03bd1e51fe4579355929f'
+    '99abb4ba13270a8f74507c7b904ddc9cc9bde05f2c4ac170b6e3cfab7318c808'
     'SKIP'
-    '28246f41d7c8b6d5dd6bc611f6513d74f3139e1111d63204d5f771b6bbd0135d'
+    '58cc00e9b6586fb3ba8f8ce28ecd69c940eb0dee4ae0d1d9183e47aef3c36057'
     'SKIP'
 )
 
 sha256sums_aarch64=(
-    '36cab867e15ab56a1dbe426cab493f06f2ce1445d5511d090262083f0c6a2388'
+    '704ed85f29694b3e1d549ab3017fd2d6c8bd3e047b8d7f5d33ecb5f303a4caa6'
     'SKIP'
-    '9784be5c1fc6ab9f6f9c33bf9ffae512ea514a585a8f4ec3b8023925634ce912'
+    '688e6732ea2ae49399cec57fce85c5255e7d18f15776c300aaaa2ebca27f9dc4'
     'SKIP'
-    '47b3a7797a1b845585879031ea816ea4930817ba8df226abd49fff0b5193aff2'
+    'ad622866ff8946ca0c3865c5765c46217e1716f2cf41314fb0effe9a59363df1'
     'SKIP'
-    '8bff5ca53e0514652cc364e849f1a9380e9071ccfb5d9aeb66c87c9881b618e4'
+    '022a5a7f92366d8eb03b5b15f28c3a60ad9366f5f7027c1a479e3f1dce4e4975'
     'SKIP'
-    'a05fbaf7059b7d92f440f303814eeeddb62320e98133c3165a67fe73f6050f9e'
+    'a822a38dcd5663ff89b55383ad41a8f4e0c382c4f2f0b5a7f3d621a50c06a6e0'
     'SKIP'
-    '7f3c4d3058791cddfa1b555c311b3c88ac62d9b06205f60402c122067e35f34b'
+    'b749446d4ff1e5cd796a1fa479efe372827c0b6c71e7b5476e31b387209fe353'
     'SKIP'
 )
 
