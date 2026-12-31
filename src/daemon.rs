@@ -10294,62 +10294,61 @@ impl Daemon {
         }
 
         // Initialize hotkey listener (Linux: evdev, macOS: rdev)
+        let hotkey_enabled = self.config.hotkey.enabled;
         #[cfg(target_os = "linux")]
-        let mut hotkey_listener: Option<Box<dyn hotkey::HotkeyListener>> =
-            if self.config.hotkey.enabled {
-                let keys = self.config.hotkey.all_keys();
-                if keys.len() == 1 {
-                    tracing::info!("Hotkey: {}", keys[0]);
-                } else {
-                    tracing::info!("Hotkeys: {}", keys.join(", "));
-                }
-                let secondary_model = self.config.whisper.secondary_model.clone();
-                Some(hotkey::create_listener(
-                    &self.config.hotkey,
-                    secondary_model,
-                )?)
+        let mut hotkey_listener: Option<Box<dyn hotkey::HotkeyListener>> = if hotkey_enabled {
+            let keys = self.config.hotkey.all_keys();
+            if keys.len() == 1 {
+                tracing::info!("Hotkey: {}", keys[0]);
             } else {
-                tracing::info!(
+                tracing::info!("Hotkeys: {}", keys.join(", "));
+            }
+            let secondary_model = self.config.whisper.secondary_model.clone();
+            Some(hotkey::create_listener(
+                &self.config.hotkey,
+                secondary_model,
+            )?)
+        } else {
+            tracing::info!(
                 "Built-in hotkey disabled, use 'voxtype record' commands or compositor keybindings"
             );
-                None
-            };
+            None
+        };
 
         #[cfg(target_os = "macos")]
-        let mut hotkey_listener: Option<Box<dyn hotkey::HotkeyListener>> =
-            if self.config.hotkey.enabled {
-                let keys = self.config.hotkey.all_keys();
-                if keys.len() == 1 {
-                    tracing::info!("Hotkey: {}", keys[0]);
-                } else {
-                    tracing::info!("Hotkeys: {}", keys.join(", "));
-                }
-                for key in &keys {
-                    if let Some(issue) = crate::config::macos_hotkey_issue(key) {
-                        tracing::warn!("{} {}", issue, crate::config::MACOS_HOTKEY_RECOMMENDATION);
-                    }
-                }
-                let secondary_model = self.config.whisper.secondary_model.clone();
-                match hotkey::create_listener(&self.config.hotkey, secondary_model) {
-                    Ok(listener) => Some(listener),
-                    Err(e) => {
-                        tracing::warn!(
-                            "Failed to create hotkey listener: {}. {}",
-                            e,
-                            crate::config::MACOS_HOTKEY_RECOMMENDATION
-                        );
-                        None
-                    }
-                }
+        let mut hotkey_listener: Option<Box<dyn hotkey::HotkeyListener>> = if hotkey_enabled {
+            let keys = self.config.hotkey.all_keys();
+            if keys.len() == 1 {
+                tracing::info!("Hotkey: {}", keys[0]);
             } else {
-                tracing::info!(
-                    "Built-in hotkey disabled, use 'voxtype record' commands or compositor keybindings"
-                );
-                None
-            };
+                tracing::info!("Hotkeys: {}", keys.join(", "));
+            }
+            for key in &keys {
+                if let Some(issue) = crate::config::macos_hotkey_issue(key) {
+                    tracing::warn!("{} {}", issue, crate::config::MACOS_HOTKEY_RECOMMENDATION);
+                }
+            }
+            let secondary_model = self.config.whisper.secondary_model.clone();
+            match hotkey::create_listener(&self.config.hotkey, secondary_model) {
+                Ok(listener) => Some(listener),
+                Err(e) => {
+                    tracing::warn!(
+                        "Failed to create hotkey listener: {}. {}",
+                        e,
+                        crate::config::MACOS_HOTKEY_RECOMMENDATION
+                    );
+                    None
+                }
+            }
+        } else {
+            tracing::info!(
+                "Built-in hotkey disabled, use 'voxtype record' commands or compositor keybindings"
+            );
+            None
+        };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let hotkey_listener: Option<()> = {
-            if self.config.hotkey.enabled {
+            if hotkey_enabled {
                 tracing::warn!(
                     "Built-in hotkey not supported on this platform, use 'voxtype record' commands"
                 );
