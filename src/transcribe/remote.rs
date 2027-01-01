@@ -2538,7 +2538,7 @@ mod tests {
 
     #[test]
     fn translation_on_a_provider_without_it_is_a_config_error() {
-        for id in ["mistral", "openai"] {
+        for id in ["mistral", "openai", "aiapi_network"] {
             let config = WhisperConfig {
                 translate: true,
                 ..preset_config(id)
@@ -2653,6 +2653,26 @@ mod tests {
         let config = WhisperConfig {
             language: LanguageConfig::Single("de".into()),
             ..preset_config("mistral")
+        };
+        assert!(body_for(&config).contains("name=\"language\"\r\n\r\nde\r\n"));
+    }
+
+    #[test]
+    fn aiapi_network_never_sends_auto_but_keeps_prompt_and_format() {
+        let config = WhisperConfig {
+            language: LanguageConfig::Single("auto".into()),
+            remote_send_auto_language: true,
+            initial_prompt: Some("Context.".into()),
+            ..preset_config("aiapi_network")
+        };
+        let body = body_for(&config);
+        assert!(!body.contains("name=\"language\""), "{body}");
+        assert!(body.contains("name=\"model\"\r\n\r\nwhisper-large-v3\r\n"));
+        assert!(body.contains("name=\"prompt\"\r\n\r\nContext."));
+        assert!(body.contains("name=\"response_format\"\r\n\r\njson\r\n"));
+        let config = WhisperConfig {
+            language: LanguageConfig::Single("de".into()),
+            ..preset_config("aiapi_network")
         };
         assert!(body_for(&config).contains("name=\"language\"\r\n\r\nde\r\n"));
     }
@@ -2868,6 +2888,7 @@ mod tests {
             ("together", None),
             ("openai", Some(false)),
             ("mistral", Some(false)),
+            ("aiapi_network", Some(false)),
         ] {
             let t = RemoteTranscriber::with_env(&preset_config(id), env).unwrap();
             assert_eq!(t.verbose_supported(), known, "{id}");

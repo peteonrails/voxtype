@@ -237,7 +237,7 @@ pub enum SetupAction {
         #[arg(
             long,
             value_name = "PROVIDER",
-            value_parser = ["groq", "openai", "together", "mistral"]
+            value_parser = ["groq", "openai", "together", "mistral", "aiapi_network"]
         )]
         provider: Option<String>,
 

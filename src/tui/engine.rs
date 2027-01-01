@@ -3686,7 +3686,10 @@ mod tests {
     fn remote_provider_cycles_through_custom_and_every_preset() {
         assert_eq!(cycle_remote_provider(None, 1).as_deref(), Some("groq"));
         assert_eq!(cycle_remote_provider(Some("groq"), -1), None);
-        assert_eq!(cycle_remote_provider(None, -1).as_deref(), Some("mistral"));
+        assert_eq!(
+            cycle_remote_provider(None, -1).as_deref(),
+            Some("aiapi_network")
+        );
         let rows = rows_for_engine_with_mode("whisper", "remote");
         assert!(rows.contains(&FieldId::WRemoteProvider));
         assert!(!rows_for_engine_with_mode("whisper", "local").contains(&FieldId::WRemoteProvider));

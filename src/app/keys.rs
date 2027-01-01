@@ -54,6 +54,15 @@ const PRESET_SPECS: &[PresetSpec] = &[
         },
     },
     PresetSpec {
+        id: "aiapi_network",
+        key: KeySpec {
+            provider: "AI API",
+            section: "aiapi_network",
+            env_vars: &["VOXTYPE_AIAPI_NETWORK_API_KEY", "AIAPI_NETWORK_API_KEY"],
+            credential: None,
+        },
+    },
+    PresetSpec {
         id: "custom",
         key: KeySpec {
             provider: "Your own server",
@@ -65,7 +74,8 @@ const PRESET_SPECS: &[PresetSpec] = &[
 ];
 
 /// A resolved target for `voxtype keys`: either a cloud engine or a remote
-/// Whisper preset (`groq`, `openai`, `together`, `mistral`, `custom`).
+/// Whisper preset (`groq`, `openai`, `together`, `mistral`, `aiapi_network`,
+/// `custom`).
 #[derive(Clone, Copy)]
 enum KeyTarget {
     Engine(TranscriptionEngine, &'static KeySpec),
@@ -456,7 +466,15 @@ mod tests {
 
     #[test]
     fn resolve_target_accepts_presets_and_soniox() {
-        for id in ["groq", "openai", "together", "mistral", "custom", "soniox"] {
+        for id in [
+            "groq",
+            "openai",
+            "together",
+            "mistral",
+            "aiapi_network",
+            "custom",
+            "soniox",
+        ] {
             let target = resolve_target(id).unwrap_or_else(|e| panic!("{id}: {e}"));
             assert_eq!(target.id(), id);
         }

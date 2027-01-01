@@ -1546,7 +1546,7 @@ _voxtype() {
                     return 0
                     ;;
                 --remote-provider)
-                    COMPREPLY=($(compgen -W "groq openai together mistral" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "groq openai together mistral aiapi_network" -- "${cur}"))
                     return 0
                     ;;
                 --remote-path)
@@ -8956,7 +8956,7 @@ _voxtype() {
             fi
             case "${prev}" in
                 --provider)
-                    COMPREPLY=($(compgen -W "groq openai together mistral" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "groq openai together mistral aiapi_network" -- "${cur}"))
                     return 0
                     ;;
                 *)

@@ -2522,7 +2522,7 @@ While this feature was built for self-hosted servers, it also works with hosted 
 
 #### Provider presets
 
-For Groq, OpenAI, Together AI and Mistral (Voxtral), pick the provider by name and voxtype fills in the endpoint, the model and how to find the key:
+For Groq, OpenAI, Together AI, Mistral (Voxtral) and AI API, pick the provider by name and voxtype fills in the endpoint, the model and how to find the key:
 
 ```bash
 voxtype setup remote --list             # what each preset uses
@@ -2548,11 +2548,11 @@ voxtype keys check groq        # verify local key resolution
 systemctl --user restart voxtype
 ```
 
-Supported preset key IDs are `groq`, `openai`, `together`, `mistral` (and `custom` for your own OpenAI-compatible endpoint). Built-in preset keys are scoped to that provider's HTTPS origin: setting an explicit custom `remote_endpoint` points requests at your custom server instead of the preset's host, and unscoped `[whisper] remote_api_key` values are not sent to built-in preset origins. To fall back to a downloaded local Whisper model when an eligible remote request fails, enable `[whisper] remote_fallback_to_local = true`. (Voxtype Cloud is separate from Remote Whisper presets and uses its own free-tier signup via `voxtype cloud trial`, never `voxtype keys set`.)
+Supported preset key IDs are `groq`, `openai`, `together`, `mistral`, `aiapi_network` (and `custom` for your own OpenAI-compatible endpoint). Built-in preset keys are scoped to that provider's HTTPS origin: setting an explicit custom `remote_endpoint` points requests at your custom server instead of the preset's host, and unscoped `[whisper] remote_api_key` values are not sent to built-in preset origins. To fall back to a downloaded local Whisper model when an eligible remote request fails, enable `[whisper] remote_fallback_to_local = true`. (Voxtype Cloud is separate from Remote Whisper presets and uses its own free-tier signup via `voxtype cloud trial`, never `voxtype keys set`.)
 
 Voxtype also takes the key from `VOXTYPE_GROQ_API_KEY` or `GROQ_API_KEY` in the service's environment, from a file named by `remote_api_key_file`, or from a systemd credential. The full order is in [CONFIGURATION.md](CONFIGURATION.md#remote_provider). Set `remote_model` to use another of the provider's models.
 
-Translation (`translate = true`) works with Groq and Together. OpenAI is retiring its translation endpoint on 2027-02-26 and Mistral has none, so voxtype refuses to start with that combination instead of quietly transcribing.
+Translation (`translate = true`) works with Groq and Together. OpenAI is retiring its translation endpoint on 2027-02-26 and Mistral and AI API have none, so voxtype refuses to start with that combination instead of quietly transcribing.
 
 #### Any other OpenAI-compatible service
 

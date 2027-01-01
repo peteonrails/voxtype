@@ -1542,6 +1542,7 @@ pub(crate) fn preset_label(id: &str) -> String {
         "openai" => "OpenAI".into(),
         "together" => "Together AI".into(),
         "mistral" => "Mistral".into(),
+        "aiapi_network" => "AI API".into(),
         other => engine_label(other),
     }
 }

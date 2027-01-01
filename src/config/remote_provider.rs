@@ -127,6 +127,24 @@ pub const REMOTE_PROVIDERS: &[RemoteProvider] = &[
         segments: false,
         docs_url: "https://docs.mistral.ai/studio/audio/speech-to-text",
     },
+    // https://docs.aiapi.network/api-reference/transcriptions
+    // No translation endpoint. `language` is documented as a code such as
+    // "en", with no `auto` value. whisper-large-v3 refuses
+    // response_format=verbose_json there (tested 2027-01-01), so there are
+    // no segment timestamps.
+    RemoteProvider {
+        id: "aiapi_network",
+        name: "AI API",
+        endpoint: "https://api.aiapi.network/v1",
+        model: "whisper-large-v3",
+        translation_model: None,
+        key_env: &["VOXTYPE_AIAPI_NETWORK_API_KEY", "AIAPI_NETWORK_API_KEY"],
+        auto_language: AutoLanguage::Never,
+        prompt: true,
+        response_format: true,
+        segments: false,
+        docs_url: "https://docs.aiapi.network/api-reference/transcriptions",
+    },
 ];
 
 impl RemoteProvider {
@@ -137,7 +155,8 @@ impl RemoteProvider {
 }
 
 /// The accepted values of `[whisper] remote_provider`.
-pub const REMOTE_PROVIDER_IDS: &[&str] = &["groq", "openai", "together", "mistral"];
+pub const REMOTE_PROVIDER_IDS: &[&str] =
+    &["groq", "openai", "together", "mistral", "aiapi_network"];
 
 /// The preset named `id`, ignoring case and surrounding space.
 pub fn remote_provider(id: &str) -> Option<&'static RemoteProvider> {

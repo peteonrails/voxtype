@@ -8,7 +8,7 @@ import qs.Ui
 // - One status line at the top with ONE explicit "Dictate with Cloud" button
 //   (the only control on this page that flips dictation.source).
 // - Grouped radio list: Hosted (empty slot in public builds), Your own account,
-//   and Whisper services (Groq, More services -> OpenAI/Together/Mistral, Your own server).
+//   and Whisper services (Groq, More services -> OpenAI/Together/Mistral/AI API, Your own server).
 // - Uniform KeyField (stdin-only `voxtype keys set`) + Check button + primary
 //   settings under the selected row.
 ColumnLayout {

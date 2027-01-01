@@ -29,7 +29,7 @@ this order: look, ask, plan, confirm, change, verify.
 - **Never pick an off-device engine without explicit opt-in.** Off-device
   engines include Voxtype Cloud (the hosted free tier), third-party cloud
   accounts (Deepgram, ElevenLabs, Soniox, AssemblyAI, xAI, and Remote Whisper
-  presets such as Groq, OpenAI, Together, and Mistral), and remote Whisper
+  presets such as Groq, OpenAI, Together, Mistral, and AI API), and remote Whisper
   pointing at a server outside this machine. Local engines and self-hosted
   remote Whisper on the local network keep audio under the user's control.
   For Voxtype Cloud, always preserve the consent step: show `voxtype cloud
@@ -46,7 +46,7 @@ voxtype doctor --json            # full health check with Fix: lines (exits 1 if
 voxtype advise                   # Configuration Advisor: hardware & setting recommendations
 voxtype info accel               # detected CPU SIMD, Vulkan GPU(s), Hexagon NPU, active backend
 voxtype info engines --json      # engines, local/cloud location, credential status
-voxtype info presets --json      # built-in Remote Whisper presets (groq, openai, together, mistral)
+voxtype info presets --json      # built-in Remote Whisper presets (groq, openai, together, mistral, aiapi_network)
 voxtype info models --json       # downloadable and installed models grouped by model family
 voxtype keys status              # saved API keys and env overrides across providers/presets
 voxtype config get --json        # current effective settings
@@ -106,7 +106,7 @@ Ask only what the output cannot tell you:
      account or API key; check `voxtype cloud plans`). Pro and Enterprise tiers
      are listed as coming soon.
    - **Your own cloud account:** Deepgram, ElevenLabs, Soniox, AssemblyAI, xAI,
-     or a Remote Whisper preset (Groq, OpenAI, Together, Mistral).
+     or a Remote Whisper preset (Groq, OpenAI, Together, Mistral, AI API).
    - **Self-hosted remote Whisper:** your own OpenAI-compatible or `whisper-server`
      endpoint.
    (Default: local only.)
@@ -235,7 +235,7 @@ After the user approves the plan:
    - **Your own cloud provider or preset:** save API keys via stdin (never on a
      command line or in `config.toml`) with `voxtype keys set <id>` (`deepgram`,
      `elevenlabs`, `soniox`, `assemblyai`, `xai`, `groq`, `openai`, `together`,
-     `mistral`, `custom`). Verify with `voxtype keys check <id>`.
+     `mistral`, `aiapi_network`, `custom`). Verify with `voxtype keys check <id>`.
    - **Voxtype Cloud:** show `voxtype cloud device-id` and get explicit consent
      before running `voxtype cloud trial` (or `--no-activate`). Never run
      `voxtype keys set voxtype-cloud`.

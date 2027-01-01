@@ -30,7 +30,7 @@ voxtype setup calibrate
 | **Soniox** | `soniox` | Cloud realtime + batch | 60+ | Yes | Own API key (`voxtype keys set soniox`) |
 | **AssemblyAI** | `assemblyai` | Cloud batch (with cleanup) | 32 | Yes | Own API key (`voxtype keys set assemblyai`) |
 | **xAI** | `xai` | Cloud batch | Multilingual | Yes | Own API key (`voxtype keys set xai`) |
-| **Remote Whisper** | `whisper` (`remote_endpoint`) | Cloud or self-hosted batch | 99+ | Provider-dependent | Presets (`groq`, `openai`, `together`, `mistral`) via `voxtype keys set <preset>`, or custom server |
+| **Remote Whisper** | `whisper` (`remote_endpoint`) | Cloud or self-hosted batch | 99+ | Provider-dependent | Presets (`groq`, `openai`, `together`, `mistral`, `aiapi_network`) via `voxtype keys set <preset>`, or custom server |
 
 Local engines download model files to disk and never send audio off your computer. Cloud providers need no local model download: **Voxtype Cloud** ([VOXTYPE_CLOUD.md](VOXTYPE_CLOUD.md)) offers a hosted free tier with no account or key, while **Deepgram** ([DEEPGRAM.md](DEEPGRAM.md)), **ElevenLabs** ([CONFIGURATION.md](CONFIGURATION.md#elevenlabs)), **Soniox** ([SONIOX.md](SONIOX.md)), **AssemblyAI** ([CONFIGURATION.md](CONFIGURATION.md#assemblyai)), **xAI** ([XAI.md](XAI.md)), and **Remote Whisper presets** ([CONFIGURATION.md](CONFIGURATION.md#remote-backend-settings)) use your own provider credentials.
 

@@ -146,6 +146,15 @@ pub const CLOUD_PROVIDERS: &[CloudProvider] = &[
         env_vars: &["VOXTYPE_MISTRAL_API_KEY", "MISTRAL_API_KEY"],
     },
     CloudProvider {
+        id: "aiapi_network",
+        label: "AI API",
+        engine: "remote",
+        preset: Some("aiapi_network"),
+        group: ProviderGroup::WhisperServices,
+        summary: "Whisper API",
+        env_vars: &["VOXTYPE_AIAPI_NETWORK_API_KEY", "AIAPI_NETWORK_API_KEY"],
+    },
+    CloudProvider {
         id: "custom",
         label: "Your own server",
         engine: "remote",
