@@ -174,7 +174,12 @@ pub(crate) fn shared_model(
             &format!("vulkan:{} ({})", d.index, d.name),
             "load",
         )),
-        Selected::Cpu | Selected::Hexagon(_) | Selected::Metal(_) => None,
+        Selected::Hexagon(h) => Some(crate::gpu_quarantine::phase(
+            ENGINE,
+            &format!("hexagon ({})", h.name),
+            "load",
+        )),
+        Selected::Cpu | Selected::Metal(_) => None,
     };
     let model = runtime
         .load(path, &pinned)
@@ -759,7 +764,7 @@ impl Inner {
                 format!("vulkan:{}", d.index),
                 Some(format!("vulkan:{} ({})", d.index, d.name)),
             ),
-            Selected::Hexagon(_) => ("hexagon".to_string(), None),
+            Selected::Hexagon(h) => ("hexagon".to_string(), Some(format!("hexagon ({})", h.name))),
             Selected::Metal(_) => ("metal".to_string(), None),
         };
         let key = ModelKey {
@@ -795,11 +800,17 @@ impl Inner {
             load_ms as f32 / 1000.0
         );
         crate::setup::accel::publish_native_engine(&self.path, &model.device);
+        let requested_accel = match self.choice {
+            Choice::Vulkan(_) => Some("vulkan"),
+            Choice::Hexagon => Some("hexagon"),
+            Choice::Metal => Some("metal"),
+            Choice::Auto | Choice::Cpu => None,
+        };
         crate::setup::accel::publish_native_accel(
             self.name,
             &model.device,
             state.quarantined,
-            matches!(self.choice, Choice::Vulkan(_) | Choice::Hexagon),
+            requested_accel,
         );
         state.self_segments = model.self_segments().is_some();
         state.metadata = RuntimeMetadata {

@@ -354,7 +354,7 @@ pub struct Cli {
     )]
     pub gguf_language: Option<String>,
 
-    /// transcribe.cpp backend: auto, cpu, cpu_accel, vulkan, metal, cuda, or rocm
+    /// VoxASR compute backend: auto, cpu, cpu_accel, vulkan, hexagon, metal, cuda, or rocm
     #[arg(
         long,
         value_name = "BACKEND",

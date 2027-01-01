@@ -1838,7 +1838,7 @@ fn evaluate_acceleration(input: &AdvisorInput, streaming_blocked: bool, out: &mu
                 met: false,
                 download_bytes: None,
                 license: None,
-                command: Some("voxtype info accel".into()),
+                command: Some("voxtype setup npu --status".into()),
             }],
             download_bytes: 0,
             license: None,

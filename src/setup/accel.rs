@@ -119,6 +119,12 @@ pub struct AccelReport {
 
 impl AccelReport {
     pub fn explanation(&self) -> &'static str {
+        if self.state == AccelState::Gpu && self.backend == Some("hexagon") {
+            return "The daemon is running on the Qualcomm Hexagon NPU.";
+        }
+        if self.state == AccelState::CpuFallback && self.backend == Some("hexagon") {
+            return "The daemon can use the Qualcomm Hexagon NPU but is running on CPU. The evidence below says why.";
+        }
         if self.state == AccelState::CpuOnly && is_simd_backend(self.backend) {
             return "The daemon is running on accelerated CPU SIMD kernels.";
         }
@@ -262,6 +268,8 @@ fn gguf_backend_tag(name: &str) -> Option<&'static str> {
     let name = name.to_ascii_lowercase();
     if name.contains("vulkan") {
         Some("vulkan")
+    } else if name.contains("hexagon") || name.contains("htp") || name == "npu" {
+        Some("hexagon")
     } else if name.contains("cuda") {
         Some("cuda")
     } else if name.contains("rocm") || name.contains("hip") {
@@ -331,10 +339,18 @@ pub(crate) fn gguf_outcome(
         configured.to_ascii_lowercase().as_str(),
         "cpu" | "cpu_accel"
     );
+    let asked_for_hexagon = matches!(
+        configured.to_ascii_lowercase().as_str(),
+        "hexagon" | "htp" | "npu"
+    );
     let detail = if asked_for_cpu {
         format!(
             "{who} on the CPU because {section}.gguf_backend = \"{configured}\"; \
-             set it to \"vulkan\" to use the GPU"
+             set it to \"vulkan\" or \"hexagon\" to use hardware acceleration"
+        )
+    } else if asked_for_hexagon {
+        format!(
+            "{who} on the CPU; {section}.gguf_backend = \"{configured}\" did not bind the Hexagon NPU"
         )
     } else {
         format!("{who} on the CPU; {section}.gguf_backend = \"{configured}\" did not bind a GPU")
@@ -455,7 +471,7 @@ pub(crate) fn native_accel_outcome(
     model_name: &str,
     device: &str,
     quarantined: bool,
-    requested_gpu: bool,
+    requested_accel: Option<&'static str>,
 ) -> (AccelState, Option<&'static str>, Option<String>, String) {
     let lower = device.to_ascii_lowercase();
     let gpu_backend = if lower.starts_with("vulkan") {
@@ -489,20 +505,27 @@ pub(crate) fn native_accel_outcome(
         _ => Some("cpu"),
     };
 
+    let fallback_backend = requested_accel.unwrap_or("vulkan");
+    let accel_label = if fallback_backend == "hexagon" {
+        "Hexagon NPU"
+    } else {
+        "GPU"
+    };
+
     if quarantined {
         return (
             AccelState::CpuFallback,
-            Some("vulkan"),
+            Some(fallback_backend),
             Some(device.to_string()),
-            format!("{model_name} (native) on {device} (GPU quarantined)"),
+            format!("{model_name} (native) on {device} ({accel_label} quarantined)"),
         );
     }
-    if requested_gpu {
+    if requested_accel.is_some() {
         return (
             AccelState::CpuFallback,
-            Some("vulkan"),
+            Some(fallback_backend),
             Some(device.to_string()),
-            format!("{model_name} (native) on {device}; GPU requested but unavailable"),
+            format!("{model_name} (native) on {device}; {accel_label} requested but unavailable"),
         );
     }
     (
@@ -517,13 +540,13 @@ pub fn publish_native_accel(
     model_name: &str,
     device: &str,
     quarantined: bool,
-    requested_gpu: bool,
+    requested_accel: Option<&'static str>,
 ) -> bool {
     let Some(pid) = owning_daemon_pid() else {
         return false;
     };
     let (state, backend, dev, detail) =
-        native_accel_outcome(model_name, device, quarantined, requested_gpu);
+        native_accel_outcome(model_name, device, quarantined, requested_accel);
     publish_at(&state_file_path(), pid, state, backend, dev, Some(detail))
 }
 
@@ -1643,6 +1666,10 @@ PID    \tPROCESS NAME   \tGPU(s)\tVRAM USED\tSDMA USED\tCU OCCUPANCY\t
         for (name, tag) in [
             ("vulkan", Some("vulkan")),
             ("Vulkan", Some("vulkan")),
+            ("hexagon", Some("hexagon")),
+            ("Hexagon", Some("hexagon")),
+            ("htp", Some("hexagon")),
+            ("npu", Some("hexagon")),
             ("cuda", Some("cuda")),
             ("ROCm", Some("rocm")),
             ("metal", Some("metal")),
@@ -1854,7 +1881,7 @@ PID    \tPROCESS NAME   \tGPU(s)\tVRAM USED\tSDMA USED\tCU OCCUPANCY\t
             "Cohere",
             "vulkan:0 (AMD Radeon RX 7800 XT (RADV NAVI32))",
             false,
-            false,
+            None,
         );
         assert_eq!(state, AccelState::Gpu);
         assert_eq!(backend, Some("vulkan"));
@@ -1862,40 +1889,76 @@ PID    \tPROCESS NAME   \tGPU(s)\tVRAM USED\tSDMA USED\tCU OCCUPANCY\t
         assert!(detail.contains("vulkan:0"));
 
         let (state, backend, dev, _) =
-            native_accel_outcome("Cohere", "metal (Apple M3 Max)", false, false);
+            native_accel_outcome("Cohere", "metal (Apple M3 Max)", false, None);
         assert_eq!(state, AccelState::Gpu);
         assert_eq!(backend, Some("metal"));
         assert_eq!(dev.as_deref(), Some("Apple M3 Max"));
 
         let (state, backend, dev, detail) =
-            native_accel_outcome("Parakeet", "hexagon (Qualcomm Hexagon NPU)", false, false);
+            native_accel_outcome("Parakeet", "hexagon (Qualcomm Hexagon NPU)", false, None);
         assert_eq!(state, AccelState::Gpu);
         assert_eq!(backend, Some("hexagon"));
         assert_eq!(dev.as_deref(), Some("Qualcomm Hexagon NPU"));
         assert!(detail.contains("hexagon"));
 
         let (state, backend, dev, detail) =
-            native_accel_outcome("Cohere", "cpu (neon-i8mm)", false, false);
+            native_accel_outcome("Cohere", "cpu (neon-i8mm)", false, None);
         assert_eq!(state, AccelState::CpuOnly);
         assert_eq!(backend, Some("neon-i8mm"));
         assert_eq!(dev.as_deref(), Some("cpu (neon-i8mm)"));
         assert!(detail.contains("neon-i8mm"));
 
-        let (state, backend, _, _) = native_accel_outcome("Parakeet", "cpu (avx512)", false, false);
+        let (state, backend, _, _) = native_accel_outcome("Parakeet", "cpu (avx512)", false, None);
         assert_eq!(state, AccelState::CpuOnly);
         assert_eq!(backend, Some("avx512"));
 
         let (state, backend, _, detail) =
-            native_accel_outcome("Cohere", "cpu (neon-i8mm)", true, false);
+            native_accel_outcome("Cohere", "cpu (neon-i8mm)", true, Some("vulkan"));
         assert_eq!(state, AccelState::CpuFallback);
         assert_eq!(backend, Some("vulkan"));
         assert!(detail.contains("quarantined"));
 
         let (state, backend, _, detail) =
-            native_accel_outcome("Cohere", "cpu (neon-i8mm)", false, true);
+            native_accel_outcome("Cohere", "cpu (neon-i8mm)", false, Some("vulkan"));
         assert_eq!(state, AccelState::CpuFallback);
         assert_eq!(backend, Some("vulkan"));
         assert!(detail.contains("unavailable"));
+
+        let (state, backend, _, detail) =
+            native_accel_outcome("Parakeet", "cpu (neon-i8mm)", false, Some("hexagon"));
+        assert_eq!(state, AccelState::CpuFallback);
+        assert_eq!(backend, Some("hexagon"));
+        assert!(detail.contains("Hexagon NPU requested but unavailable"));
+
+        let (state, backend, _, detail) =
+            native_accel_outcome("Parakeet", "cpu (neon-i8mm)", true, Some("hexagon"));
+        assert_eq!(state, AccelState::CpuFallback);
+        assert_eq!(backend, Some("hexagon"));
+        assert!(detail.contains("Hexagon NPU quarantined"));
+    }
+
+    #[test]
+    fn hexagon_accel_report_explanations_name_npu() {
+        let active = AccelReport {
+            state: AccelState::Gpu,
+            backend: Some("hexagon"),
+            device: Some("Qualcomm Hexagon NPU (Snapdragon X Elite (X1E80100))".into()),
+            evidence: Vec::new(),
+            variant: None,
+            pid: Some(1),
+        };
+        assert!(active.explanation().contains("Qualcomm Hexagon NPU"));
+
+        let fallback = AccelReport {
+            state: AccelState::CpuFallback,
+            backend: Some("hexagon"),
+            device: Some("cpu (neon-i8mm)".into()),
+            evidence: Vec::new(),
+            variant: None,
+            pid: Some(1),
+        };
+        assert!(fallback.explanation().contains("Qualcomm Hexagon NPU"));
+        assert!(fallback.explanation().contains("running on CPU"));
     }
 
     #[test]

@@ -396,7 +396,7 @@ live streaming and offline inference). For offline-only GGUF architectures
 Tiny/Base, and Nemotron under `[gguf]`), `streaming = true` is rejected at
 config mutation, setup, validation, and runtime boundaries rather than silently
 downgrading to batch inference. `gguf_backend` accepts `auto`, `cpu`,
-`cpu_accel`, `vulkan`, `metal`, `cuda`, or `rocm`. An explicitly requested
+`cpu_accel`, `vulkan`, `hexagon`, `metal`, `cuda`, or `rocm`. An explicitly requested
 unavailable backend is an error and never rewrites the config.
 
 Every setting is also available as `VOXTYPE_GGUF_MODEL`,
@@ -469,7 +469,7 @@ To keep the native engine off the GPU, set `device = "cpu"`.
 
 ```toml
 [inference]
-device = "auto"          # "auto", "cpu", "gpu", "vulkan" or "vulkan:N"
+device = "auto"          # "auto", "cpu", "gpu", "vulkan", "vulkan:N", "hexagon", or "npu"
 threads = 8
 gpu_release = "idle"     # "never", "idle" or "after_each"
 gpu_idle_secs = 300
@@ -478,10 +478,10 @@ unload_after_idle_secs = 900  # Unload resident local model after 15 min idle (0
 
 | Key | Type | Default | Meaning |
 |-----|------|---------|---------|
-| `device` | String | unset | Compute device for inference. Unset leaves the choice to each engine. |
+| `device` | String | unset | Compute device for inference (`auto`, `cpu`, `gpu`, `vulkan`, `vulkan:N`, `hexagon`, `npu`, `metal`). Unset leaves the choice to each engine. |
 | `threads` | Integer | unset | CPU threads for inference. Unset leaves the choice to each engine. |
-| `gpu_release` | String | unset | When to free GPU memory: `never` keeps the model loaded for the fastest next transcription, `idle` frees it after `gpu_idle_secs` without one, `after_each` frees it after every transcription (what `gpu_isolation = true` does today). Unset lets voxtype decide. |
-| `gpu_idle_secs` | Integer | `300` | Idle time before `gpu_release = "idle"` frees GPU memory. |
+| `gpu_release` | String | unset | When to free GPU/NPU memory: `never` keeps the model loaded for the fastest next transcription, `idle` frees it after `gpu_idle_secs` without one, `after_each` frees it after every transcription (what `gpu_isolation = true` does today). Unset lets voxtype decide. |
+| `gpu_idle_secs` | Integer | `300` | Idle time before `gpu_release = "idle"` frees GPU/NPU memory. |
 | `unload_after_idle_secs` | Integer | `0` | Unload resident local models (including streaming models) after this many seconds of daemon inactivity and return freed heap memory to the OS (`0` disables automatic unloading). Unlike `on_demand_loading = true`, the model stays warm across back-to-back dictations and streaming mode remains available; the next recording lazily reloads it. Never unloads while dictating or during a meeting. Also accepted as a top-level key (`unload_after_idle_secs = 900`), with `[inference] unload_after_idle_secs`, `VOXTYPE_UNLOAD_AFTER_IDLE_SECS`, and `--unload-after-idle-secs` taking precedence. |
 
 Unknown keys in the section are ignored, and an unknown `gpu_release`
@@ -490,6 +490,26 @@ starts. A `device` the native engine does not have is logged as a warning
 too, and the engine picks the best device it finds. `inference.unload_after_idle_secs`
 is settable via `voxtype config set`; the remaining `[inference]` keys are
 edited in `config.toml` by hand.
+
+### Qualcomm Hexagon NPU (Snapdragon X Linux)
+
+On `aarch64` Linux Snapdragon X devices (X Elite, X Plus, X), Voxtype loads
+Qualcomm's `libcdsprpc.so` / `libcdsprpc.so.1` dynamically via `dlopen` with
+zero link-time SDK dependency, so the single unified `aarch64` binary runs
+identically on Raspberry Pi, Graviton, DGX Spark, and Snapdragon X.
+
+- **Selection:** `"auto"` stays on CPU SIMD (`neon-i8mm`) by default until
+  Hexagon benchmarking proves a speedup on your hardware. Opt in explicitly
+  with `[inference] device = "hexagon"` (or `"npu"`), `gguf_backend = "hexagon"`,
+  or set `VOXASR_HEXAGON_AUTO=1` to allow `"auto"` selection.
+- **DSP skeleton lookup:** VoxASR searches for `libvoxasr_htp_v{73,75,79}.so`
+  in `VOXASR_HEXAGON_SKEL_DIR`, `ADSP_LIBRARY_PATH`, `/usr/lib/voxtype`,
+  `/usr/local/lib/voxtype`, and `/usr/lib/rfsa/adsp`. When not installed on
+  disk, the built-in freestanding HVX skeleton is materialized automatically
+  into `$XDG_RUNTIME_DIR/voxasr/hexagon/`.
+- **Diagnostics:** Run `voxtype setup npu --status`, `voxtype info accel`, or
+  `voxtype doctor` to check `/dev/fastrpc-cdsp`, `/dev/dma_heap/system`,
+  cDSP `remoteproc` state, `libcdsprpc.so`, and DSP skeleton readiness.
 
 ---
 
@@ -2552,7 +2572,7 @@ threads = 12
 
 The compute backend for native GGUF models (`auto`, `cpu`, `vulkan`, `hexagon`).
 
-`"vulkan"` requires a hardware Vulkan device and reports an error if no Vulkan GPU is available. `"auto"` lets `voxasr` pick Vulkan when available (or Hexagon NPU on Snapdragon X), falling back to runtime-dispatched CPU SIMD. All GGUF models run in-process inside the single unified 2.0 binary with no separate worker process. See [PARAKEET.md](PARAKEET.md) for timings.
+`"vulkan"` requires a hardware Vulkan device and reports an error if no Vulkan GPU is available. `"hexagon"` routes inference through the Qualcomm Hexagon cDSP NPU on Snapdragon X Linux (and reports an error if FastRPC or `libcdsprpc.so` is unavailable). `"auto"` lets `voxasr` pick Vulkan when available (and stays on runtime-dispatched CPU SIMD on Snapdragon X unless `VOXASR_HEXAGON_AUTO=1` is set). All GGUF models run in-process inside the single unified 2.0 binary with no separate worker process. See [PARAKEET.md](PARAKEET.md) for timings.
 
 ### on_demand_loading
 

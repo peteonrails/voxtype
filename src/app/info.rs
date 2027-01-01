@@ -118,8 +118,15 @@ fn run_recommend(language: Option<&str>, json: bool, config: &Config) -> anyhow:
 
 fn run_accel(json: bool, config: &Config) -> anyhow::Result<()> {
     let report = setup::accel::report(config);
+    let hex = setup::npu::probe_hexagon_npu().with_active_accel(&report);
     if json {
-        println!("{}", serde_json::to_string_pretty(&report.to_json())?);
+        let mut doc = report.to_json();
+        if hex.detected {
+            if let Some(obj) = doc.as_object_mut() {
+                obj.insert("hexagon_npu".into(), hex.to_json());
+            }
+        }
+        println!("{}", serde_json::to_string_pretty(&doc)?);
         return Ok(());
     }
 
@@ -134,7 +141,7 @@ fn run_accel(json: bool, config: &Config) -> anyhow::Result<()> {
         report
             .variant
             .map(|v| v.binary_name().trim_start_matches("voxtype-").to_string())
-            .unwrap_or_else(|| "unified (VoxASR CPU SIMD + Vulkan)".to_string())
+            .unwrap_or_else(|| "unified (VoxASR CPU SIMD + Vulkan + Hexagon)".to_string())
     );
     if let Some(pid) = report.pid {
         println!("  Daemon:   pid {}", pid);
@@ -149,7 +156,6 @@ fn run_accel(json: bool, config: &Config) -> anyhow::Result<()> {
             println!("  {}", line);
         }
     }
-    let hex = setup::npu::probe_hexagon_npu();
     if hex.detected {
         setup::npu::print_hexagon_status(&hex);
     }

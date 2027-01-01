@@ -1865,6 +1865,67 @@ fn env_set(key: &str) -> bool {
     std::env::var_os(key).is_some_and(|v| !v.is_empty())
 }
 
+/// Whether the user explicitly requested the Qualcomm Hexagon NPU in config.
+fn hexagon_requested(config: &Config) -> bool {
+    if let Some(dev) = config.inference.device.as_deref() {
+        let lower = dev.trim().to_ascii_lowercase();
+        if matches!(lower.as_str(), "hexagon" | "npu") {
+            return true;
+        }
+    }
+    config.active_gguf().is_some_and(|g| {
+        matches!(
+            g.backend.trim().to_ascii_lowercase().as_str(),
+            "hexagon" | "htp" | "npu"
+        )
+    })
+}
+
+/// Check Qualcomm Hexagon cDSP NPU readiness when Hexagon hardware is detected
+/// or explicitly requested in `[inference] device` / `gguf_backend`.
+pub fn hexagon_npu_check(config: &Config, hex: &super::npu::HexagonNpuStatus) -> Option<Check> {
+    const ID: &str = "npu.hexagon";
+    let requested = hexagon_requested(config);
+    if !hex.detected && !requested {
+        return None;
+    }
+    if !hex.detected {
+        return Some(Check::error(
+            ID,
+            "Qualcomm Hexagon NPU is requested in config, but no Hexagon cDSP was detected on this host",
+            "Set [inference] device = \"auto\" (or gguf_backend = \"auto\") to use CPU SIMD or Vulkan",
+        ));
+    }
+    let issues = hex.issues();
+    if let Some((reason, fix)) = issues.first() {
+        let msg = format!("{}: {reason}", hex.label());
+        let hint = fix
+            .clone()
+            .unwrap_or_else(|| "Run `voxtype setup npu --status` for details".to_string());
+        return Some(if requested {
+            Check::error(ID, msg, hint)
+        } else {
+            Check::warn(ID, msg, hint)
+        });
+    }
+    let arch = hex.dsp_arch.unwrap_or(73);
+    let skel = match &hex.skel_path {
+        Some(p) => p.display().to_string(),
+        None => format!("embedded v{arch}"),
+    };
+    let mode = if hex.proven_usable {
+        "active"
+    } else if requested {
+        "configured"
+    } else {
+        "opt-in via [inference] device = \"hexagon\""
+    };
+    Some(Check::ok(
+        ID,
+        format!("{} ready (HVX v{arch} skel: {skel}; {mode})", hex.label()),
+    ))
+}
+
 /// Run the checks for `scope`. `config_path` is the `--config` file, if one
 /// was given, so the config-file check looks at the file actually in use.
 pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> Report {
@@ -1923,6 +1984,9 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
                     )
                 });
             }
+            let accel_report = super::accel::report(config);
+            let hex = super::npu::probe_hexagon_npu().with_active_accel(&accel_report);
+            checks.extend(hexagon_npu_check(config, &hex));
         }
     }
 
@@ -2186,7 +2250,7 @@ fn heading(id: &str) -> &'static str {
     match id.split('.').next().unwrap_or("") {
         "system" => "System",
         "config" => "Configuration",
-        "binary" | "gpu" => "Binary and GPU",
+        "binary" | "gpu" | "npu" => "Binary and GPU",
         "transcription" | "vad" => "Transcription",
         "text" => "Text cleanup",
         "audio" => "Audio",
@@ -4317,5 +4381,60 @@ mod tests {
 
         let fn_key = macos_hotkey_check(true, "FN").unwrap();
         assert_eq!(fn_key.severity, Severity::Ok);
+    }
+
+    #[test]
+    fn hexagon_npu_check_covers_absent_blocked_requested_and_ready() {
+        use super::super::npu::{DeviceNodeState, HexagonNpuStatus, RemoteprocState};
+
+        let absent = HexagonNpuStatus {
+            detected: false,
+            soc: None,
+            fastrpc_node: None,
+            fastrpc_state: DeviceNodeState::Missing,
+            dma_heap_state: DeviceNodeState::Missing,
+            remoteproc: RemoteprocState::Missing,
+            libcdsprpc_loaded: false,
+            dsp_arch: None,
+            skel_available: false,
+            skel_path: None,
+            auto_eligible: false,
+            proven_usable: false,
+        };
+        let mut cfg = Config::default();
+        assert!(hexagon_npu_check(&cfg, &absent).is_none());
+
+        cfg.inference.device = Some("hexagon".to_string());
+        let missing_err = hexagon_npu_check(&cfg, &absent).unwrap();
+        assert_eq!(missing_err.severity, Severity::Error);
+        assert_eq!(heading(missing_err.id), "Binary and GPU");
+
+        let blocked = HexagonNpuStatus {
+            detected: true,
+            soc: Some("Snapdragon X Elite (X1E80100)".to_string()),
+            fastrpc_node: Some(PathBuf::from("/dev/fastrpc-cdsp")),
+            fastrpc_state: DeviceNodeState::Present,
+            dma_heap_state: DeviceNodeState::Present,
+            remoteproc: RemoteprocState::Running("cdsp".to_string()),
+            libcdsprpc_loaded: false,
+            dsp_arch: Some(73),
+            skel_available: true,
+            skel_path: None,
+            auto_eligible: false,
+            proven_usable: false,
+        };
+        let blocked_err = hexagon_npu_check(&cfg, &blocked).unwrap();
+        assert_eq!(blocked_err.severity, Severity::Error);
+        assert!(blocked_err.message.contains("libcdsprpc.so"));
+
+        cfg.inference.device = None;
+        let blocked_warn = hexagon_npu_check(&cfg, &blocked).unwrap();
+        assert_eq!(blocked_warn.severity, Severity::Warn);
+
+        let mut ready = blocked;
+        ready.libcdsprpc_loaded = true;
+        let ok = hexagon_npu_check(&cfg, &ready).unwrap();
+        assert_eq!(ok.severity, Severity::Ok);
+        assert!(ok.message.contains("HVX v73"));
     }
 }

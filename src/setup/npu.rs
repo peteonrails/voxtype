@@ -54,6 +54,10 @@ pub struct HexagonNpuStatus {
     pub dma_heap_state: DeviceNodeState,
     pub remoteproc: RemoteprocState,
     pub libcdsprpc_loaded: bool,
+    pub dsp_arch: Option<u32>,
+    pub skel_available: bool,
+    pub skel_path: Option<PathBuf>,
+    pub auto_eligible: bool,
     pub proven_usable: bool,
 }
 
@@ -139,7 +143,73 @@ impl HexagonNpuStatus {
             ));
         }
 
+        if !self.skel_available {
+            let arch = self.dsp_arch.unwrap_or(73);
+            out.push((
+                format!("Hexagon HVX DSP skeleton (libvoxasr_htp_v{arch}.so) is unavailable"),
+                Some(format!(
+                    "Install libvoxasr_htp_v{arch}.so in /usr/lib/voxtype or set ADSP_LIBRARY_PATH / VOXASR_HEXAGON_SKEL_DIR"
+                )),
+            ));
+        }
+
         out
+    }
+
+    /// True when the kernel driver, permissions, FastRPC library, and DSP
+    /// skeleton are all ready for explicit Hexagon execution.
+    pub fn driver_and_skel_ready(&self) -> bool {
+        self.detected && self.issues().is_empty()
+    }
+
+    /// Mark the NPU as proven usable when the running daemon is verified
+    /// executing on the Hexagon backend.
+    pub fn with_active_accel(mut self, report: &super::accel::AccelReport) -> Self {
+        if report.state == super::accel::AccelState::Gpu && report.backend == Some("hexagon") {
+            self.proven_usable = true;
+        }
+        self
+    }
+
+    /// Structured JSON representation for `voxtype info accel --json`.
+    pub fn to_json(&self) -> serde_json::Value {
+        let issues: Vec<serde_json::Value> = self
+            .issues()
+            .into_iter()
+            .map(|(reason, fix)| {
+                serde_json::json!({
+                    "reason": reason,
+                    "fix": fix,
+                })
+            })
+            .collect();
+        let remoteproc = match &self.remoteproc {
+            RemoteprocState::Running(name) => serde_json::json!({"state": "running", "name": name}),
+            RemoteprocState::Stopped { name, state } => {
+                serde_json::json!({"state": state, "name": name})
+            }
+            RemoteprocState::Missing => serde_json::json!({"state": "missing"}),
+            RemoteprocState::PermissionDenied(path) => {
+                serde_json::json!({"state": "not permitted", "path": path})
+            }
+        };
+        serde_json::json!({
+            "detected": self.detected,
+            "label": self.label(),
+            "soc": self.soc,
+            "dsp_arch": self.dsp_arch,
+            "fastrpc_node": self.fastrpc_node.as_ref().map(|p| p.display().to_string()),
+            "fastrpc_state": self.fastrpc_state.tag(),
+            "dma_heap_state": self.dma_heap_state.tag(),
+            "remoteproc": remoteproc,
+            "libcdsprpc_loaded": self.libcdsprpc_loaded,
+            "skel_available": self.skel_available,
+            "skel_path": self.skel_path.as_ref().map(|p| p.display().to_string()),
+            "auto_eligible": self.auto_eligible,
+            "proven_usable": self.proven_usable,
+            "summary": self.summary_line(),
+            "issues": issues,
+        })
     }
 
     /// Concise single-line summary for `voxtype info` and setup.
@@ -152,10 +222,10 @@ impl HexagonNpuStatus {
             return format!("{}: detected, not usable ({})", self.label(), issues[0].0);
         }
         if self.proven_usable {
-            format!("{}: usable", self.label())
+            format!("{}: active (verified on Hexagon cDSP)", self.label())
         } else {
             format!(
-                "{}: detected (not yet proven usable until a real inference has run on it)",
+                "{}: ready (opt-in via [inference] device = \"hexagon\"; not yet proven usable until a real inference has run on it)",
                 self.label()
             )
         }
@@ -283,6 +353,25 @@ pub fn probe_hexagon_npu_at(
     let detected =
         fastrpc_node.is_some() || !matches!(remoteproc, RemoteprocState::Missing) || soc.is_some();
 
+    let (dsp_arch, skel_available, skel_path, auto_eligible) = if detected {
+        let arch = voxasr::hexagon::abi::infer_dsp_arch(soc_machine.as_deref());
+        let on_disk = voxasr::hexagon::abi::find_skel_on_disk(arch);
+        let embedded_ok = voxasr::hexagon::abi::validate_skel_elf(
+            voxasr::hexagon::abi::embedded_skel(arch),
+            arch,
+        )
+        .is_ok();
+        let auto_env = std::env::var("VOXASR_HEXAGON_AUTO").is_ok_and(|v| v == "1");
+        (
+            Some(arch),
+            on_disk.is_some() || embedded_ok,
+            on_disk,
+            auto_env,
+        )
+    } else {
+        (None, false, None, false)
+    };
+
     HexagonNpuStatus {
         detected,
         soc,
@@ -291,6 +380,10 @@ pub fn probe_hexagon_npu_at(
         dma_heap_state,
         remoteproc,
         libcdsprpc_loaded,
+        dsp_arch,
+        skel_available,
+        skel_path,
+        auto_eligible,
         proven_usable: false,
     }
 }
@@ -317,6 +410,10 @@ pub fn probe_hexagon_npu() -> HexagonNpuStatus {
             dma_heap_state: DeviceNodeState::Missing,
             remoteproc: RemoteprocState::Missing,
             libcdsprpc_loaded: false,
+            dsp_arch: None,
+            skel_available: false,
+            skel_path: None,
+            auto_eligible: false,
             proven_usable: false,
         }
     }
@@ -384,6 +481,30 @@ pub fn print_hexagon_status(hex: &HexagonNpuStatus) {
         super::print_success("FastRPC runtime (libcdsprpc.so): loaded");
     } else {
         super::print_failure("FastRPC runtime (libcdsprpc.so): missing");
+    }
+
+    if let Some(arch) = hex.dsp_arch {
+        if let Some(path) = &hex.skel_path {
+            super::print_success(&format!("HVX DSP skeleton (v{arch}): {}", path.display()));
+        } else if hex.skel_available {
+            super::print_success(&format!(
+                "HVX DSP skeleton (v{arch}): embedded (override via /usr/lib/voxtype or ADSP_LIBRARY_PATH)"
+            ));
+        } else {
+            super::print_failure(&format!("HVX DSP skeleton (v{arch}): missing"));
+        }
+    }
+
+    if hex.driver_and_skel_ready() {
+        if hex.proven_usable {
+            super::print_success("Active execution: daemon is running on the Hexagon cDSP");
+        } else if hex.auto_eligible {
+            super::print_info("Selection mode: auto-eligible (VOXASR_HEXAGON_AUTO=1)");
+        } else {
+            super::print_info(
+                "Selection mode: opt-in (auto stays on CPU until benchmarked; set [inference] device = \"hexagon\" or gguf_backend = \"hexagon\")",
+            );
+        }
     }
 
     for (reason, fix) in hex.issues() {
@@ -522,7 +643,9 @@ pub fn show_status() {
         ));
     }
 
-    let hex = probe_hexagon_npu();
+    let cfg = crate::config::load_config(None).unwrap_or_default();
+    let accel_report = super::accel::report(&cfg);
+    let hex = probe_hexagon_npu().with_active_accel(&accel_report);
     if hex.detected {
         print_hexagon_status(&hex);
     }
@@ -719,12 +842,31 @@ model = "base.en"
 
         let status = probe_hexagon_npu_at(&dev, &rproc, &soc0, true);
         assert!(status.detected);
+        assert_eq!(status.dsp_arch, Some(73));
+        assert!(status.skel_available);
         assert_eq!(status.fastrpc_state, DeviceNodeState::Present);
         assert_eq!(status.dma_heap_state, DeviceNodeState::Present);
         assert!(matches!(status.remoteproc, RemoteprocState::Running(_)));
         assert!(status.issues().is_empty());
+        assert!(status.driver_and_skel_ready());
         assert!(!status.proven_usable);
         assert!(status.summary_line().contains("not yet proven usable"));
+
+        let active_report = super::super::accel::AccelReport {
+            state: super::super::accel::AccelState::Gpu,
+            backend: Some("hexagon"),
+            device: Some("Qualcomm Hexagon NPU".into()),
+            evidence: Vec::new(),
+            variant: None,
+            pid: Some(42),
+        };
+        let active = status.with_active_accel(&active_report);
+        assert!(active.proven_usable);
+        assert!(active.summary_line().contains("active"));
+        let json = active.to_json();
+        assert_eq!(json["dsp_arch"], 73);
+        assert_eq!(json["skel_available"], true);
+        assert_eq!(json["proven_usable"], true);
     }
 
     #[test]
