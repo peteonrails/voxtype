@@ -13,6 +13,7 @@ use std::process::Command;
 use super::{get_voxtype_path, print_failure, print_info, print_success, print_warning};
 
 const APP_NAME: &str = "Voxtype.app";
+pub const APP_EXECUTABLE: &str = "voxtype-bin";
 pub const BUNDLE_ID: &str = "io.voxtype.daemon";
 
 fn system_app_bundle_path() -> PathBuf {
@@ -62,7 +63,7 @@ pub fn app_binary_path() -> PathBuf {
     app_bundle_path()
         .join("Contents")
         .join("MacOS")
-        .join("voxtype-bin")
+        .join(APP_EXECUTABLE)
 }
 
 /// Get the path to the logs directory

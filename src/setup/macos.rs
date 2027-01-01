@@ -12,13 +12,19 @@
 use super::{print_failure, print_info, print_success, print_warning};
 use std::io::{self, Write};
 
-/// Check if the app bundle exists and is properly set up
-fn check_app_bundle() -> bool {
-    let app_path = super::app_bundle::app_bundle_path();
-    let binary_path = app_path.join("Contents/MacOS/voxtype");
+/// Check if the app bundle at `app_path` exists and is properly set up
+fn check_app_bundle_at(app_path: &std::path::Path) -> bool {
+    let binary_path = app_path
+        .join("Contents/MacOS")
+        .join(super::app_bundle::APP_EXECUTABLE);
     let info_plist = app_path.join("Contents/Info.plist");
 
     app_path.exists() && binary_path.exists() && info_plist.exists()
+}
+
+/// Check if the app bundle exists and is properly set up
+fn check_app_bundle() -> bool {
+    check_app_bundle_at(&super::app_bundle::app_bundle_path())
 }
 
 /// Reset TCC permissions for Voxtype (forces re-prompt)
@@ -633,4 +639,30 @@ pub async fn run() -> anyhow::Result<()> {
     println!("  voxtype record toggle     - Toggle recording from CLI");
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_app_bundle_at_requires_voxtype_bin_and_info_plist() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let app = dir.path().join("Voxtype.app");
+        let macos = app.join("Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::write(app.join("Contents/Info.plist"), "<plist/>").unwrap();
+
+        // Legacy wrapper name alone does not satisfy the current bundle layout.
+        std::fs::write(macos.join("voxtype"), "").unwrap();
+        assert!(!check_app_bundle_at(&app));
+
+        // Actual CFBundleExecutable ("voxtype-bin") passes.
+        std::fs::write(macos.join("voxtype-bin"), "").unwrap();
+        assert!(check_app_bundle_at(&app));
+
+        // Missing Info.plist fails.
+        std::fs::remove_file(app.join("Contents/Info.plist")).unwrap();
+        assert!(!check_app_bundle_at(&app));
+    }
 }

@@ -298,10 +298,8 @@ pub enum FieldId {
     ElCredential,
 }
 
-/// Cohere Transcribe 2.0 / 2.0 Nano supports `auto` plus these 14 languages.
-const CO_LANG_CHOICES: &[&str] = &[
-    "auto", "ar", "de", "en", "es", "fr", "hi", "it", "ja", "ko", "nl", "pt", "ru", "tr", "zh",
-];
+/// Cohere Transcribe 2.0 / 2.0 Nano supports `auto` plus the 14 supported languages.
+const CO_LANG_CHOICES: &[&str] = crate::config::COHERE_LANGUAGE_CHOICES;
 
 const MODE_CHOICES: &[&str] = &["local", "remote", "cli"];
 

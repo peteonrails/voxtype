@@ -261,9 +261,7 @@ const DEEPGRAM_LANG_CHOICES: &[&str] = &[
     "en", "auto", "multi", "es", "fr", "de", "it", "pt", "nl", "hi", "ja", "ru",
 ];
 const SENSEVOICE_LANG_CHOICES: &[&str] = &["auto", "zh", "en", "ja", "ko", "yue"];
-const COHERE_LANG_CHOICES: &[&str] = &[
-    "auto", "ar", "de", "en", "es", "fr", "hi", "it", "ja", "ko", "nl", "pt", "ru", "tr", "zh",
-];
+const COHERE_LANG_CHOICES: &[&str] = super::COHERE_LANGUAGE_CHOICES;
 const OPENVINO_DEVICE_CHOICES: &[&str] = &["NPU", "GPU", "CPU", "AUTO"];
 const PARAKEET_MODEL_TYPE_CHOICES: &[&str] = &["tdt", "ctc"];
 
@@ -6782,6 +6780,48 @@ mod tests {
         assert_eq!(
             resolve("inference.unload_after_idle_secs", &reloaded),
             Some(json!(600))
+        );
+    }
+
+    #[test]
+    fn cohere_language_schema_choices_match_cohere_languages() {
+        let spec = scalar_keys()
+            .find(|s| s.key == "cohere.language")
+            .expect("cohere.language key");
+        let KeyType::Enum { choices, open } = spec.ty else {
+            panic!(
+                "expected closed enum for cohere.language, got {:?}",
+                spec.ty
+            );
+        };
+        assert!(!open);
+        assert_eq!(choices[0], "auto");
+        assert_eq!(&choices[1..], crate::config::COHERE_LANGUAGES);
+        for supported in ["auto", "el", "pl", "vi"] {
+            assert!(
+                validate_value(spec, supported).is_ok(),
+                "expected '{supported}' to be accepted for cohere.language"
+            );
+        }
+        for unsupported in ["hi", "ru", "tr"] {
+            assert!(
+                validate_value(spec, unsupported).is_err(),
+                "expected '{unsupported}' to be rejected for cohere.language"
+            );
+        }
+    }
+
+    #[test]
+    fn whisper_flash_attention_defaults_to_false_in_schema_and_empty_config() {
+        assert_eq!(
+            resolve("whisper.flash_attention", &Config::default()),
+            Some(json!(false))
+        );
+        let parsed = crate::config::parse::parse_config_with_defaults("").unwrap();
+        assert!(!parsed.whisper.flash_attention);
+        assert_eq!(
+            resolve("whisper.flash_attention", &parsed),
+            Some(json!(false))
         );
     }
 }

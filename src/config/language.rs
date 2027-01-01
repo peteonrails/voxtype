@@ -7,6 +7,12 @@ pub const COHERE_LANGUAGES: &[&str] = &[
     "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh",
 ];
 
+/// Choice list for `[cohere] language`: `"auto"` (Cohere Transcribe 2.0 /
+/// 2.0 Nano) plus all 14 supported [`COHERE_LANGUAGES`].
+pub const COHERE_LANGUAGE_CHOICES: &[&str] = &[
+    "auto", "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh",
+];
+
 /// Whether a Cohere Transcribe model identifier supports native automatic
 /// language detection (`language = "auto"`).
 ///
@@ -254,5 +260,11 @@ mod tests {
         assert!(!config.is_auto());
         assert!(!config.is_multiple());
         assert_eq!(config.primary(), "en");
+    }
+
+    #[test]
+    fn cohere_language_choices_match_supported_languages() {
+        assert_eq!(COHERE_LANGUAGE_CHOICES[0], "auto");
+        assert_eq!(&COHERE_LANGUAGE_CHOICES[1..], COHERE_LANGUAGES);
     }
 }

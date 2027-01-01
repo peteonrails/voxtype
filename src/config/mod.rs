@@ -71,7 +71,9 @@ pub use history::{
 };
 pub use hotkey::{macos_hotkey_issue, ActivationMode, HotkeyConfig, MACOS_HOTKEY_RECOMMENDATION};
 pub use inference::{EngineRuntime, GpuRelease, InferenceConfig};
-pub use language::{cohere_model_supports_auto_language, LanguageConfig, COHERE_LANGUAGES};
+pub use language::{
+    cohere_model_supports_auto_language, LanguageConfig, COHERE_LANGUAGES, COHERE_LANGUAGE_CHOICES,
+};
 pub use load::{load_config, resolve_config_file, save_config};
 pub use meeting::{
     MeetingActionsConfig, MeetingAudioConfig, MeetingCalendarConfig, MeetingConfig,
