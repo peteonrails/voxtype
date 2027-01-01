@@ -67,8 +67,7 @@ impl RdevHotkeyListener {
     pub fn new(config: &HotkeyConfig) -> Result<Self> {
         let mut target_keys = Vec::new();
         for key_name in config.all_keys() {
-            let parsed =
-                parse_key_name(&key_name).ok_or_else(|| HotkeyError::UnknownKey(key_name))?;
+            let parsed = parse_key_name(&key_name).ok_or(HotkeyError::UnknownKey(key_name))?;
             if !target_keys.contains(&parsed) {
                 target_keys.push(parsed);
             }

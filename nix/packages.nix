@@ -90,10 +90,11 @@ let
     --prefix PATH : ${pkgs.lib.makeBinPath runtimeDeps} \
     --suffix PATH : ${pkgs.lib.makeBinPath (meetingRuntimeDeps ++ baseRuntimeDeps)}'';
 
-  # voxasr-vk dlopens libvulkan.so.1 at runtime; suffixing vulkan-loader
-  # keeps /run/opengl-driver/lib ahead of it for host GPU ICDs on NixOS.
-  vulkanLoaderArgs = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-    --suffix LD_LIBRARY_PATH : "${pkgs.vulkan-loader}/lib"'';
+  # voxasr-vk dlopens libvulkan.so.1 and output/portal dlopens libxkbcommon.so.0
+  # at runtime; suffixing them keeps /run/opengl-driver/lib ahead of vulkan-loader
+  # for host GPU ICDs on NixOS while letting GNOME portal layout checks run (#1320).
+  dlopenLibArgs = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+    --suffix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath [ pkgs.vulkan-loader pkgs.libxkbcommon ]}"'';
 
   # Wrap a package with runtime dependencies
   wrapVoxtype = pkg: pkgs.symlinkJoin {
@@ -103,7 +104,7 @@ let
     postBuild = ''
       wrapProgram $out/bin/voxtype \
         ${runtimePathArgs} \
-        ${vulkanLoaderArgs}
+        ${dlopenLibArgs}
     '';
     inherit (pkg) meta;
   };
@@ -134,6 +135,11 @@ let
     checkFlags = [
       "--skip=meeting::assistant::tests::codex_runs_in_a_jail_that_hides_home"
     ];
+
+    # output/portal tests dlopen libxkbcommon.so.0 to compile XKB layouts (#1320).
+    preCheck = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+      export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [ pkgs.libxkbcommon ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    '';
 
     LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
 

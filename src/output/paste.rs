@@ -1048,18 +1048,20 @@ impl TextOutput for PasteOutput {
                     )
                     .await
             };
+            #[cfg(target_os = "linux")]
             if let Err(guard_err) = guarded_result {
                 // If an ephemeral Wayland data-control offer was serving the
                 // clipboard for restore_clipboard, drop it and persist the
                 // transcript via the regular clipboard copy; skip restore so
                 // the old clipboard cannot overwrite the dictation.
-                #[cfg(target_os = "linux")]
                 if wayland_offer.is_some() {
                     drop(wayland_offer);
                     self.copy_to_clipboard(&text_to_paste).await?;
                 }
                 return Err(guard_err);
             }
+            #[cfg(not(target_os = "linux"))]
+            guarded_result?;
         } else {
             self.simulate_paste_keystroke(keystroke).await?;
         }
