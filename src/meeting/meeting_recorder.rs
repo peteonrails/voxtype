@@ -237,6 +237,7 @@ pub async fn import(
                 chapters,
                 generated_at: Utc::now(),
                 model: manifest["chapters_by"].as_str().map(str::to_string),
+                stale: false,
             },
         )?;
     }

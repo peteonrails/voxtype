@@ -54,6 +54,7 @@ impl Scratch {
                     chapters: vec![],
                     generated_at: chrono::Utc::now(),
                     model: None,
+                    stale: false,
                 },
             )
             .unwrap();

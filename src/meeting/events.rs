@@ -900,6 +900,7 @@ mod tests {
                 chapters: vec![],
                 generated_at: Utc::now(),
                 model: Some("claude".into()),
+                stale: false,
             },
         })));
         hub.publish_summary_event(SummaryEvent::Failed {

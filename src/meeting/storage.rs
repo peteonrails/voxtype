@@ -87,6 +87,10 @@ pub const NOTES_FILE: &str = "notes.md";
 /// The readable transcript kept beside transcript.json.
 pub const TRANSCRIPT_MARKDOWN_FILE: &str = "transcript.md";
 
+/// Notice written at the top of `summary.md` when a meeting is trimmed or
+/// split after its summary was generated.
+pub const SUMMARY_STALE_NOTICE: &str = "> _Note: This summary was written before the meeting was trimmed or split and may be out of date. Run `voxtype meeting summarize --regenerate` to update it._";
+
 /// Render the meeting as Markdown into its folder, atomically.
 fn write_transcript_markdown(dir: &std::path::Path, data: &MeetingData) -> std::io::Result<()> {
     let options = crate::meeting::export::ExportOptions {
@@ -498,19 +502,21 @@ impl MeetingStorage {
             r#"
             UPDATE meetings SET
                 title = ?2,
-                ended_at = ?3,
-                duration_secs = ?4,
-                status = ?5,
-                chunk_count = ?6,
-                audio_retained = ?7,
-                model = ?8,
-                synced_at = ?9,
-                url = ?10
+                started_at = ?3,
+                ended_at = ?4,
+                duration_secs = ?5,
+                status = ?6,
+                chunk_count = ?7,
+                audio_retained = ?8,
+                model = ?9,
+                synced_at = ?10,
+                url = ?11
             WHERE id = ?1
             "#,
             params![
                 metadata.id.to_string(),
                 metadata.title,
+                metadata.started_at.timestamp(),
                 metadata.ended_at.map(|dt| dt.timestamp()),
                 metadata.duration_secs.map(|d| d as i64),
                 status_to_string(metadata.status),
@@ -1370,7 +1376,178 @@ impl MeetingStorage {
             return Ok(());
         }
         let body = crate::meeting::summary::summary_to_markdown(summary);
-        std::fs::write(&path, format!("{}\n\n{}\n\n{}", parts[0], parts[1], body))?;
+        let content = if summary.stale {
+            format!(
+                "{}\n\n{}\n\n{}\n\n{}",
+                parts[0], parts[1], SUMMARY_STALE_NOTICE, body
+            )
+        } else {
+            format!("{}\n\n{}\n\n{}", parts[0], parts[1], body)
+        };
+        std::fs::write(&path, content)?;
+        Ok(())
+    }
+
+    /// Mark a meeting's stored summary as out of date (for example after
+    /// trimming or splitting the meeting). Returns whether a summary existed.
+    pub fn mark_summary_stale(&self, meeting_id: &MeetingId) -> Result<bool, StorageError> {
+        let Some(mut summary) = self.get_summary(meeting_id)? else {
+            return Ok(false);
+        };
+        summary.stale = true;
+        self.save_summary(meeting_id, &summary)?;
+        self.rewrite_summary_markdown(meeting_id, &summary)?;
+        Ok(true)
+    }
+
+    /// Drop per-segment edits (speaker overrides, text edits, deletions and
+    /// annotations) for segment IDs not present in `keep_ids`.
+    pub fn prune_segment_edits(
+        &self,
+        meeting_id: &MeetingId,
+        keep_ids: &std::collections::HashSet<u32>,
+    ) -> Result<(), StorageError> {
+        let id = meeting_id.to_string();
+        let tx = self.conn.unchecked_transaction()?;
+        for table in [
+            "segment_speaker_overrides",
+            "segment_text_edits",
+            "segment_deletions",
+            "segment_annotations",
+        ] {
+            let existing: Vec<u32> = tx
+                .prepare(&format!(
+                    "SELECT segment_id FROM {table} WHERE meeting_id = ?1"
+                ))?
+                .query_map(params![id], |row| row.get::<_, u32>(0))?
+                .collect::<Result<_, _>>()?;
+            for seg_id in existing {
+                if !keep_ids.contains(&seg_id) {
+                    tx.execute(
+                        &format!("DELETE FROM {table} WHERE meeting_id = ?1 AND segment_id = ?2"),
+                        params![id, seg_id],
+                    )?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Copy speaker labels and per-segment edits from `from` to `to` in a
+    /// single transaction. When `only_segments` is `Some`, only per-segment
+    /// edits for those segment IDs are copied (speaker labels are always
+    /// copied so every speaker keeps its name).
+    pub fn copy_edits_to(
+        &self,
+        from: &MeetingId,
+        to: &MeetingId,
+        only_segments: Option<&std::collections::HashSet<u32>>,
+    ) -> Result<(), StorageError> {
+        let from_id = from.to_string();
+        let to_id = to.to_string();
+        let tx = self.conn.unchecked_transaction()?;
+
+        // Copy speaker labels preserving source.
+        {
+            let rows: Vec<(String, String, Option<String>)> = tx
+                .prepare(
+                    "SELECT speaker_key, label, source FROM speaker_name_labels WHERE meeting_id = ?1",
+                )?
+                .query_map(params![from_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            for (speaker_key, label, source) in rows {
+                tx.execute(
+                    "INSERT OR REPLACE INTO speaker_name_labels \
+                     (meeting_id, speaker_key, label, source) VALUES (?1, ?2, ?3, ?4)",
+                    params![to_id, speaker_key, label, source],
+                )?;
+            }
+        }
+
+        let keep = |seg_id: u32| only_segments.is_none_or(|set| set.contains(&seg_id));
+
+        // Copy segment speaker overrides preserving source.
+        {
+            let rows: Vec<(u32, String, Option<String>)> = tx
+                .prepare(
+                    "SELECT segment_id, speaker_key, source FROM segment_speaker_overrides \
+                     WHERE meeting_id = ?1",
+                )?
+                .query_map(params![from_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            for (seg_id, speaker_key, source) in rows {
+                if keep(seg_id) {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO segment_speaker_overrides \
+                         (meeting_id, segment_id, speaker_key, source) VALUES (?1, ?2, ?3, ?4)",
+                        params![to_id, seg_id, speaker_key, source],
+                    )?;
+                }
+            }
+        }
+
+        // Copy segment text edits.
+        {
+            let rows: Vec<(u32, String)> = tx
+                .prepare("SELECT segment_id, text FROM segment_text_edits WHERE meeting_id = ?1")?
+                .query_map(params![from_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            for (seg_id, text) in rows {
+                if keep(seg_id) {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO segment_text_edits \
+                         (meeting_id, segment_id, text) VALUES (?1, ?2, ?3)",
+                        params![to_id, seg_id, text],
+                    )?;
+                }
+            }
+        }
+
+        // Copy segment deletions.
+        {
+            let rows: Vec<u32> = tx
+                .prepare("SELECT segment_id FROM segment_deletions WHERE meeting_id = ?1")?
+                .query_map(params![from_id], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            for seg_id in rows {
+                if keep(seg_id) {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO segment_deletions \
+                         (meeting_id, segment_id) VALUES (?1, ?2)",
+                        params![to_id, seg_id],
+                    )?;
+                }
+            }
+        }
+
+        // Copy segment annotations.
+        {
+            let rows: Vec<(u32, String, bool)> = tx
+                .prepare(
+                    "SELECT segment_id, text, highlight FROM segment_annotations \
+                     WHERE meeting_id = ?1",
+                )?
+                .query_map(params![from_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            for (seg_id, text, highlight) in rows {
+                if keep(seg_id) {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO segment_annotations \
+                         (meeting_id, segment_id, text, highlight) VALUES (?1, ?2, ?3, ?4)",
+                        params![to_id, seg_id, text, highlight],
+                    )?;
+                }
+            }
+        }
+
+        tx.commit()?;
         Ok(())
     }
 
@@ -2399,6 +2576,7 @@ mod tests {
             chapters: vec![],
             generated_at: Utc::now(),
             model: None,
+            stale: false,
         };
         storage.save_summary(&id, &summary).unwrap();
         assert_eq!(entry(&storage, &id), (true, 1));
@@ -3754,6 +3932,7 @@ mod tests {
             chapters: vec![],
             generated_at: Utc::now(),
             model: Some("claude".into()),
+            stale: false,
         };
         storage.save_summary(&id, &summary).unwrap();
         let folder = storage

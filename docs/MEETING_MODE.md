@@ -35,6 +35,7 @@ Meeting mode provides continuous transcription for meetings, lectures, interview
   - [Watching a Meeting in the Terminal](#watching-a-meeting-in-the-terminal)
   - [Exporting Transcripts](#exporting-transcripts)
   - [Sharing a Meeting](#sharing-a-meeting)
+  - [Trimming, Duplicating and Splitting Meetings](#trimming-duplicating-and-splitting-meetings)
   - [Deleting Meetings](#deleting-meetings)
   - [When Voxtype Restarts Mid-Meeting](#when-voxtype-restarts-mid-meeting)
   - [Recovering an Interrupted Meeting](#recovering-an-interrupted-meeting)
@@ -945,6 +946,47 @@ voxtype meeting share latest --to command --command 'pandoc "$VOXTYPE_SHARE_FILE
 ```
 
 The command is stopped after `[meeting.share] timeout_secs` (60 by default). What it prints is shown after the share; a command that fails or times out makes the share fail with its error.
+
+### Trimming, Duplicating and Splitting Meetings
+
+Ended meetings can be trimmed from either end, duplicated into an independent copy, or split into two separate meetings. Active, paused and interrupted meetings are refused until they stop or are finished with `voxtype meeting recover --finish`.
+
+**Trimming (`voxtype meeting trim`).** Useful when a meeting started recording too early or was left recording after the call ended:
+
+```bash
+# Drop everything after 42:15
+voxtype meeting trim latest --end 42:15
+
+# Keep up to and including transcript segment 128 (id from `meeting show --json`)
+voxtype meeting trim latest --end-line 128
+
+# Crop both ends (timestamps accepts seconds, decimals like 12.5, mm:ss, or hh:mm:ss)
+voxtype meeting trim latest --start 01:30 --end 45:00
+
+# Crop by lines and regenerate the summary immediately
+voxtype meeting trim 3f2a --start-line 4 --end-line 95 --regenerate-summary
+```
+
+Trimming drops transcript segments outside the kept range, rebases remaining timestamps and gaps when the start is trimmed, slices all retained audio tracks (`mic`, `loopback`, `mixed`) atomically, rebuilds `waveform.json`, updates duration/timestamps in metadata and `transcript.md`, and updates the full-text search index. Speaker labels, line edits, notes and annotations on kept lines are preserved. If the meeting already had a summary and `--regenerate-summary` is not given, the summary is marked out of date so you know to run `voxtype meeting summarize <id> --regenerate`.
+
+**Duplicating (`voxtype meeting duplicate`).** Creates a new, independent meeting with a fresh ID copying the transcript, speaker labels, manual edits, annotations, notes, retained audio, waveform, summary, metadata and search index so you can safely make multiple edits or crops:
+
+```bash
+voxtype meeting duplicate latest
+voxtype meeting duplicate 3f2a --title "Planning (Client Clip)" --json
+```
+
+**Splitting (`voxtype meeting split`).** Splits an ended meeting into two separate meetings at a time (`--at`) or immediately before a transcript segment (`--at-line`, which becomes the first line of Part 2):
+
+```bash
+voxtype meeting split latest --at 30:00
+voxtype meeting split latest --at-line 64
+voxtype meeting split 3f2a --at-line 64 --title-part2 "Design Deep-Dive" --json
+```
+
+Part 1 stays in the original meeting (`[0, split]`) and Part 2 is created as a new meeting (`[split, end]`, titled `<Title> (Part 2)` unless `--title-part2` is passed). Part 2 is written and indexed completely before Part 1 is trimmed so an error mid-split never loses Part 2's data.
+
+**In the meeting views.** In the Quickshell view, hovering any transcript line of an ended meeting offers **Trim / Split** with **Start meeting here**, **End meeting here** and **Split meeting here** (each requiring an explicit confirmation step before cutting audio); **Duplicate meeting** is in the header `⋯` menu and **Duplicate** is in the right-click menu on ended meetings in the list. In the GTK4 meeting window, select a transcript line and open **Trim / Split…** in the bottom bar (each action asks for confirmation), or click **Duplicate** in the title bar or meeting list.
 
 ### Deleting Meetings
 

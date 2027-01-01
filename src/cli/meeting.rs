@@ -327,6 +327,128 @@ pub enum MeetingAction {
         #[arg(long, short)]
         force: bool,
     },
+    /// Trim the start and/or end off an ended meeting
+    ///
+    /// Cuts unwanted leading or trailing audio and transcript lines from a
+    /// finished meeting (for example when you forgot to stop recording after a
+    /// call ended). Drops transcript segments outside the kept range, rebases
+    /// timestamps when trimming the start, slices retained audio tracks
+    /// (`mic`, `loopback`, `mixed`) atomically, rebuilds the waveform, and
+    /// updates metadata and the full-text search index.
+    ///
+    /// Manual edits, speaker labels, notes and annotations on kept lines are
+    /// preserved. Existing summaries are marked out of date unless
+    /// --regenerate-summary is passed. Refuses meetings that are still
+    /// recording, paused or interrupted.
+    #[command(after_help = "Examples:\n  \
+        voxtype meeting trim latest --end 42:15\n  \
+        voxtype meeting trim latest --end-line 128\n  \
+        voxtype meeting trim latest --start 01:30 --end 45:00\n  \
+        voxtype meeting trim 3f2a --start-line 4 --end-line 95 --regenerate-summary\n  \
+        voxtype meeting trim latest --end 12.5 --json")]
+    Trim {
+        /// Meeting ID, unique prefix, or "latest" for the most recent
+        meeting_id: String,
+
+        /// Keep from TIME onward (drop everything before TIME):
+        /// seconds (95 or 12.5), mm:ss (1:35) or hh:mm:ss
+        #[arg(
+            long,
+            value_name = "TIME",
+            conflicts_with = "start_line",
+            required_unless_present_any = ["end", "start_line", "end_line"]
+        )]
+        start: Option<String>,
+
+        /// Keep up to TIME (drop everything after TIME):
+        /// seconds (95 or 12.5), mm:ss (1:35) or hh:mm:ss
+        #[arg(long, value_name = "TIME", conflicts_with = "end_line")]
+        end: Option<String>,
+
+        /// Keep from this transcript segment inclusive (its `id` in `meeting show --json`)
+        #[arg(long, value_name = "SEGMENT_ID", conflicts_with = "start")]
+        start_line: Option<u32>,
+
+        /// Keep up to and including this transcript segment (its `id` in `meeting show --json`)
+        #[arg(long, value_name = "SEGMENT_ID", conflicts_with = "end")]
+        end_line: Option<u32>,
+
+        /// Regenerate the meeting summary and action items after trimming
+        #[arg(long)]
+        regenerate_summary: bool,
+
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Duplicate an ended meeting into a fresh, independent copy
+    ///
+    /// Creates a new meeting with a new ID copying the transcript, speaker
+    /// labels, line edits, annotations, notes, retained audio, waveform,
+    /// summary, metadata and search index so you can safely make multiple
+    /// edits or crops without changing the original.
+    #[command(after_help = "Examples:\n  \
+        voxtype meeting duplicate latest\n  \
+        voxtype meeting duplicate 3f2a --title 'Planning (Client Clip)'\n  \
+        voxtype meeting duplicate latest --json")]
+    Duplicate {
+        /// Meeting ID, unique prefix, or "latest" for the most recent
+        meeting_id: String,
+
+        /// Title for the copy (default: "<original title> (Copy)")
+        #[arg(long, short)]
+        title: Option<String>,
+
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Split an ended meeting into two separate meetings at a time or line
+    ///
+    /// Keeps Part 1 in the original meeting (`[0, split]`) and creates a new
+    /// meeting for Part 2 (`[split, end]`, titled "<Title> (Part 2)" unless
+    /// --title-part2 is given). Part 2 is completely written and indexed
+    /// before Part 1 is trimmed so an error mid-split never loses Part 2.
+    ///
+    /// With --at-line <SEGMENT_ID>, that segment becomes the first line of
+    /// Part 2 (rebased to 00:00). Both parts get aligned transcripts, sliced
+    /// retained audio, rebuilt waveforms and updated search indexes.
+    #[command(after_help = "Examples:\n  \
+        voxtype meeting split latest --at 30:00\n  \
+        voxtype meeting split latest --at-line 64\n  \
+        voxtype meeting split 3f2a --at-line 64 --title-part2 'Design Deep-Dive'\n  \
+        voxtype meeting split latest --at 15:30 --json")]
+    Split {
+        /// Meeting ID, unique prefix, or "latest" for the most recent
+        meeting_id: String,
+
+        /// Split at TIME: seconds (95 or 12.5), mm:ss (1:35) or hh:mm:ss.
+        /// Part 1 keeps [0, TIME), Part 2 starts at TIME.
+        #[arg(
+            long,
+            value_name = "TIME",
+            conflicts_with = "at_line",
+            required_unless_present = "at_line"
+        )]
+        at: Option<String>,
+
+        /// Split immediately before this transcript segment so SEGMENT_ID
+        /// becomes the first line of Part 2
+        #[arg(long, value_name = "SEGMENT_ID", conflicts_with = "at")]
+        at_line: Option<u32>,
+
+        /// Title for Part 2 (default: "<original title> (Part 2)")
+        #[arg(long, value_name = "TITLE")]
+        title_part2: Option<String>,
+
+        /// Regenerate summaries for both parts after splitting
+        #[arg(long)]
+        regenerate_summary: bool,
+
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Finish or discard meetings the daemon never finished
     ///
     /// A meeting is saved as it records, so when the daemon crashes or is
@@ -1718,5 +1840,92 @@ mod tests {
         assert!(meeting(&["import"]).is_err(), "a file is required");
         assert!(meeting(&["retranscribe", "latest", "--keep-edits", "--discard-edits"]).is_err());
         assert!(meeting(&["import", "a.mp3", "--diarization", "magic"]).is_err());
+    }
+
+    #[test]
+    fn meeting_trim_duplicate_and_split_parse() {
+        match meeting(&[
+            "trim",
+            "latest",
+            "--start",
+            "12.5",
+            "--end-line",
+            "42",
+            "--regenerate-summary",
+            "--json",
+        ])
+        .unwrap()
+        {
+            MeetingAction::Trim {
+                meeting_id,
+                start,
+                end,
+                start_line,
+                end_line,
+                regenerate_summary,
+                json,
+            } => {
+                assert_eq!(meeting_id, "latest");
+                assert_eq!(start.as_deref(), Some("12.5"));
+                assert_eq!(end, None);
+                assert_eq!(start_line, None);
+                assert_eq!(end_line, Some(42));
+                assert!(regenerate_summary && json);
+            }
+            _ => panic!("Expected Meeting Trim"),
+        }
+        assert!(
+            meeting(&["trim", "latest"]).is_err(),
+            "at least one bound is required"
+        );
+        assert!(meeting(&["trim", "latest", "--start", "5", "--start-line", "1"]).is_err());
+        assert!(meeting(&["trim", "latest", "--end", "10", "--end-line", "2"]).is_err());
+
+        match meeting(&["duplicate", "abc1", "--title", "Clip A", "--json"]).unwrap() {
+            MeetingAction::Duplicate {
+                meeting_id,
+                title,
+                json,
+            } => {
+                assert_eq!(meeting_id, "abc1");
+                assert_eq!(title.as_deref(), Some("Clip A"));
+                assert!(json);
+            }
+            _ => panic!("Expected Meeting Duplicate"),
+        }
+
+        match meeting(&[
+            "split",
+            "latest",
+            "--at-line",
+            "15",
+            "--title-part2",
+            "Part Two",
+            "--regenerate-summary",
+            "--json",
+        ])
+        .unwrap()
+        {
+            MeetingAction::Split {
+                meeting_id,
+                at,
+                at_line,
+                title_part2,
+                regenerate_summary,
+                json,
+            } => {
+                assert_eq!(meeting_id, "latest");
+                assert_eq!(at, None);
+                assert_eq!(at_line, Some(15));
+                assert_eq!(title_part2.as_deref(), Some("Part Two"));
+                assert!(regenerate_summary && json);
+            }
+            _ => panic!("Expected Meeting Split"),
+        }
+        assert!(
+            meeting(&["split", "latest"]).is_err(),
+            "requires --at or --at-line"
+        );
+        assert!(meeting(&["split", "latest", "--at", "5", "--at-line", "2"]).is_err());
     }
 }

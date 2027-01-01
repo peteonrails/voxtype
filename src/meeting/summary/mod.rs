@@ -326,6 +326,7 @@ pub fn parse_summary_response(
             .collect(),
         generated_at: Utc::now(),
         model,
+        stale: false,
     })
 }
 
@@ -400,6 +401,7 @@ mod tests {
             }],
             generated_at: Utc::now(),
             model: None,
+            stale: false,
         };
 
         let md = summary_to_markdown(&summary);

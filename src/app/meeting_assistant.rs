@@ -480,14 +480,25 @@ pub(crate) async fn run_summarize(
 
     let summary = match meeting.metadata.summary.clone() {
         Some(saved) if !args.regenerate && args.agent.is_none() && !args.local => {
-            eprintln!(
-                "Saved summary{}. Use --regenerate for a new one.",
-                saved
-                    .model
-                    .as_deref()
-                    .map(|m| format!(" by {m}"))
-                    .unwrap_or_default()
-            );
+            if saved.stale {
+                eprintln!(
+                    "Saved summary{} is out of date (the meeting was trimmed or split since it was written). Use --regenerate for a new one.",
+                    saved
+                        .model
+                        .as_deref()
+                        .map(|m| format!(" by {m}"))
+                        .unwrap_or_default()
+                );
+            } else {
+                eprintln!(
+                    "Saved summary{}. Use --regenerate for a new one.",
+                    saved
+                        .model
+                        .as_deref()
+                        .map(|m| format!(" by {m}"))
+                        .unwrap_or_default()
+                );
+            }
             saved
         }
         _ => {

@@ -937,6 +937,7 @@ mod tests {
             }],
             generated_at: chrono::Utc::now(),
             model: None,
+            stale: false,
         });
         let mut transcript = Transcript::new();
         for (id, who, src, text) in [

@@ -23,10 +23,13 @@ Item {
   signal renameRequested(var keys, string name)
   signal speakerClicked(var line, var anchor)
   signal noteClicked(var line, var anchor)
+  signal cutClicked(var line, var anchor, int lineIndex)
   signal editRequested(int segId, string text)
   signal resetTextRequested(int segId)
   signal playRequested(int segId)
   signal settingsRequested()
+  // Ended meetings (not being summarized) offer Trim / Split actions per line.
+  property bool canTrimSplit: false
   // ▶ on lines unless the meeting is known to have kept no audio.
   property bool canPlay: true
   property bool audioKnownMissing: false
@@ -538,7 +541,7 @@ Item {
                 spacing: root.theme.lg
                 visible: !line.editing
                   && (lineHover.containsMouse || playAction.hovered || editAction.hovered
-                    || noteAction.hovered || deleteAction.hovered)
+                    || noteAction.hovered || cutAction.hovered || deleteAction.hovered)
 
                 LineAction {
                   id: playAction
@@ -563,6 +566,13 @@ Item {
                   text: line.marked ? "Edit note" : "Add note"
                   onActivated: root.noteClicked(line, noteAction)
                   InputDemand { theme: root.theme; active: noteAction.hovered }
+                }
+                LineAction {
+                  id: cutAction
+                  objectName: "lineCutButton"
+                  visible: root.canTrimSplit
+                  text: "Trim / Split"
+                  onActivated: root.cutClicked(line, cutAction, line.index)
                 }
                 LineAction {
                   id: deleteAction

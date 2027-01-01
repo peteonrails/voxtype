@@ -50,6 +50,9 @@ async fn async_main() -> anyhow::Result<()> {
                         | voxtype::MeetingAction::Retranscribe { .. }
                         | voxtype::MeetingAction::Soundcheck { .. }
                         | voxtype::MeetingAction::Waveform { .. }
+                        | voxtype::MeetingAction::Trim { .. }
+                        | voxtype::MeetingAction::Duplicate { .. }
+                        | voxtype::MeetingAction::Split { .. }
                 } | Commands::Transcribe { plain: true, .. }
                     | Commands::Dictate { .. }
             )

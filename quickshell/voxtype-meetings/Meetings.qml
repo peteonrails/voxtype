@@ -91,6 +91,8 @@ Item {
     && windowLoader.item.visible === true
 
   property string actionError: ""
+  // The last trim/duplicate/split notice: {text, openId, openLabel}, or null.
+  property var actionNotice: null
   // The tab to show when the view next opens, from a request.
   property string pendingTab: ""
   // An answer to show once its meeting is loaded (a notification's Open).
@@ -131,6 +133,7 @@ Item {
   // A past meeting, shown the way an ended one is.
   function openPast(meetingId) {
     root.actionError = ""
+    root.actionNotice = null
     root.pendingJumpSeg = -1
     root.pendingJumpMs = -1
     storedProc.load(meetingId)
@@ -139,6 +142,7 @@ Item {
   // Back to the list from an ended or past meeting.
   function back() {
     root.commitDelete()
+    root.actionNotice = null
     feed.clearEnded()
     root.refreshList()
   }
@@ -442,6 +446,46 @@ Item {
       }
       if (!wasOpen || !root.shown) root.refreshList()
     }
+    onTrimMeetingFinished: function(extra, ok, message, result) {
+      if (!ok) return
+      var id = extra && extra.meeting ? String(extra.meeting) : ""
+      if (id !== "" && id === feed.meetingId && !feed.active) {
+        waveform.reload(id)
+        storedProc.load(id, true)
+        actions.load(id)
+      }
+      root.refreshList()
+      var summaryNote = result && result.summary_stale ? " Summary marked out of date." : ""
+      root.actionNotice = { text: "Meeting trimmed." + summaryNote, openId: "", openLabel: "" }
+    }
+    onDuplicateMeetingFinished: function(extra, ok, message, result) {
+      if (!ok) return
+      root.refreshList()
+      var copyId = result && result.meeting_id ? String(result.meeting_id) : ""
+      var copyTitle = result && result.title ? String(result.title) : "copy"
+      root.actionNotice = {
+        text: "Duplicated as \u201c" + copyTitle + "\u201d.",
+        openId: copyId,
+        openLabel: "Open copy"
+      }
+    }
+    onSplitMeetingFinished: function(extra, ok, message, result) {
+      if (!ok) return
+      var id = extra && extra.meeting ? String(extra.meeting) : ""
+      if (id !== "" && id === feed.meetingId && !feed.active) {
+        waveform.reload(id)
+        storedProc.load(id, true)
+        actions.load(id)
+      }
+      root.refreshList()
+      var p2Id = result && result.part2 && result.part2.meeting_id ? String(result.part2.meeting_id) : ""
+      var p2Title = result && result.part2 && result.part2.title ? String(result.part2.title) : "Part 2"
+      root.actionNotice = {
+        text: "Split into two meetings. Created \u201c" + p2Title + "\u201d.",
+        openId: p2Id,
+        openLabel: "Open Part 2"
+      }
+    }
     // The line was moved on screen before the CLI ran: keep it if it took
     // (with the daemon's version of the segment when --json gave one), put it
     // back if not.
@@ -572,6 +616,44 @@ Item {
     if (assistant.summaryState === "summarizing" && assistant.summaryMeeting === id) return
     root.actionError = ""
     meetingCli.deleteMeeting(id, { meeting: id })
+  }
+
+  // Trim an ended meeting from a line (`meeting trim`).
+  function trimMeeting(meetingId, opts) {
+    var id = String(meetingId || "")
+    if (id === "") return
+    if (feed.active && feed.meetingId === id) return
+    if (assistant.summaryState === "summarizing" && assistant.summaryMeeting === id) return
+    root.commitDelete()
+    if (playback.playing && playback.meetingId === id) playback.stop()
+    root.actionError = ""
+    root.actionNotice = null
+    meetingCli.trimMeeting(id, opts, { meeting: id })
+  }
+
+  // Duplicate an ended meeting (`meeting duplicate`).
+  function duplicateMeeting(meetingId) {
+    var id = String(meetingId || "")
+    if (id === "") return
+    if (feed.active && feed.meetingId === id) return
+    if (assistant.summaryState === "summarizing" && assistant.summaryMeeting === id) return
+    root.commitDelete()
+    root.actionError = ""
+    root.actionNotice = null
+    meetingCli.duplicateMeeting(id, "", { meeting: id })
+  }
+
+  // Split an ended meeting at a line (`meeting split`).
+  function splitMeeting(meetingId, opts) {
+    var id = String(meetingId || "")
+    if (id === "") return
+    if (feed.active && feed.meetingId === id) return
+    if (assistant.summaryState === "summarizing" && assistant.summaryMeeting === id) return
+    root.commitDelete()
+    if (playback.playing && playback.meetingId === id) playback.stop()
+    root.actionError = ""
+    root.actionNotice = null
+    meetingCli.splitMeeting(id, opts, { meeting: id })
   }
 
   // ------------------------------------------------------------ line edits
@@ -906,6 +988,7 @@ Item {
       // Closing the view ends a check it started; nobody is watching it.
       soundcheck.reset()
       root.commitDelete()
+      root.actionNotice = null
       feed.clearEnded()
       placement.minimized = false
       return
@@ -1152,7 +1235,7 @@ Item {
         root.actionError = MT.cliProblem(storedProc.err, "opening past meetings") || "Could not open that meeting."
         return
       }
-      if (data.metadata && data.metadata.summary) assistant.setStoredSummary(feed.meetingId, data.metadata.summary)
+      assistant.setStoredSummary(feed.meetingId, data.metadata ? data.metadata.summary : null)
       if (storedProc.again) return
       if (root.pendingAskId !== "") {
         assistant.showAsk(root.pendingAskId)
@@ -1228,6 +1311,7 @@ Item {
       view.pendingDelete = Qt.binding(function() { return root.pendingDelete !== null })
       view.changeLabel = Qt.binding(function() { return root.changeLabel })
       view.lastExport = Qt.binding(function() { return root.lastExport })
+      view.actionNotice = Qt.binding(function() { return root.actionNotice })
       view.speakerHintDismissed = Qt.binding(function() { return root.speakerHintDismissed })
       view.noticeDismissed = Qt.binding(function() { return root.noticeDismissed })
       view.playingHere = Qt.binding(function() { return playback.playing && playback.meetingId === feed.meetingId })
@@ -1259,6 +1343,10 @@ Item {
     function onRetitleRequested(title) { root.retitle(title) }
     function onRenameMeetingRequested(meetingId, title) { root.retitleMeeting(meetingId, title) }
     function onDeleteMeetingRequested(meetingId) { root.deleteMeeting(meetingId) }
+    function onDuplicateMeetingRequested(meetingId) { root.duplicateMeeting(meetingId) }
+    function onTrimMeetingRequested(meetingId, opts) { root.trimMeeting(meetingId, opts) }
+    function onSplitMeetingRequested(meetingId, opts) { root.splitMeeting(meetingId, opts) }
+    function onActionNoticeDismissed() { root.actionNotice = null }
     function onRenameRequested(keys, name) {
       root.actionError = ""
       var list = []

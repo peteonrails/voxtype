@@ -116,6 +116,46 @@ Item {
   }
   signal deleteMeetingFinished(var extra, bool ok, string message)
 
+  // Trim an ended meeting from its start and/or end (`meeting trim`).
+  // `opts`: { startLine?, endLine?, start?, end?, regenerateSummary? }.
+  function trimMeeting(meeting, opts, extra) {
+    var o = opts || ({})
+    var args = ["meeting", "trim", meeting || "latest"]
+    if (o.startLine !== undefined && o.startLine !== null) args.push("--start-line", String(o.startLine))
+    else if (o.start !== undefined && o.start !== null && String(o.start) !== "") args.push("--start", String(o.start))
+    if (o.endLine !== undefined && o.endLine !== null) args.push("--end-line", String(o.endLine))
+    else if (o.end !== undefined && o.end !== null && String(o.end) !== "") args.push("--end", String(o.end))
+    if (o.regenerateSummary) args.push("--regenerate-summary")
+    args.push("--json")
+    root.enqueue("trim", args, extra)
+  }
+  signal trimMeetingFinished(var extra, bool ok, string message, var result)
+
+  // Duplicate an ended meeting into a fresh copy (`meeting duplicate`).
+  function duplicateMeeting(meeting, title, extra) {
+    var args = ["meeting", "duplicate", String(meeting)]
+    var t = String(title || "").trim()
+    if (t !== "") args.push("--title", t)
+    args.push("--json")
+    root.enqueue("duplicate", args, extra)
+  }
+  signal duplicateMeetingFinished(var extra, bool ok, string message, var result)
+
+  // Split an ended meeting into two separate meetings (`meeting split`).
+  // `opts`: { atLine?, at?, titlePart2?, regenerateSummary? }.
+  function splitMeeting(meeting, opts, extra) {
+    var o = opts || ({})
+    var args = ["meeting", "split", meeting || "latest"]
+    if (o.atLine !== undefined && o.atLine !== null) args.push("--at-line", String(o.atLine))
+    else if (o.at !== undefined && o.at !== null && String(o.at) !== "") args.push("--at", String(o.at))
+    var t2 = String(o.titlePart2 || "").trim()
+    if (t2 !== "") args.push("--title-part2", t2)
+    if (o.regenerateSummary) args.push("--regenerate-summary")
+    args.push("--json")
+    root.enqueue("split", args, extra)
+  }
+  signal splitMeetingFinished(var extra, bool ok, string message, var result)
+
   // A line removed for good (after the view's undo window).
   function deleteLine(meeting, segId, extra) {
     root.enqueue("delete-line", ["meeting", "delete-line", meeting || "latest", String(segId), "--json"], extra)
@@ -156,18 +196,23 @@ Item {
       var what = action === "annotate" ? "notes on lines" : action === "reassign" ? "moving lines"
         : action === "edit" ? "editing lines" : action === "delete-line" ? "deleting lines"
         : action === "title" ? "renaming meetings" : action === "delete" ? "deleting meetings"
+        : action === "trim" ? "trimming meetings" : action === "duplicate" ? "duplicating meetings"
+        : action === "split" ? "splitting meetings"
         : "voxtype meeting " + action
       var message = ok ? "" : (MT.cliProblem(actionProc.err, what) || ("voxtype meeting " + action + " exited " + exitCode))
       actionProc.action = ""
       if (ok && action === "label" && extra) root.labelApplied(extra.key, extra.name)
       if (action === "delete") root.deleteMeetingFinished(extra, ok, message)
-      if (action === "title") {
+      if (action === "title" || action === "trim" || action === "duplicate" || action === "split") {
         var result = null
         if (ok) {
           try { result = JSON.parse(actionProc.out) } catch (e) { result = null }
           if (!result || typeof result !== "object") result = null
         }
-        root.retitleFinished(extra, ok, message, result)
+        if (action === "title") root.retitleFinished(extra, ok, message, result)
+        else if (action === "trim") root.trimMeetingFinished(extra, ok, message, result)
+        else if (action === "duplicate") root.duplicateMeetingFinished(extra, ok, message, result)
+        else root.splitMeetingFinished(extra, ok, message, result)
       }
       if (action === "reassign" || action === "annotate" || action === "edit" || action === "delete-line") {
         var segment = null
@@ -192,6 +237,9 @@ Item {
       if (action === "annotate") root.annotateFinished(extra, false, message, null)
       if (action === "edit" || action === "delete-line") root.segmentActionFinished(action, extra, false, message, null)
       if (action === "title") root.retitleFinished(extra, false, message, null)
+      if (action === "trim") root.trimMeetingFinished(extra, false, message, null)
+      if (action === "duplicate") root.duplicateMeetingFinished(extra, false, message, null)
+      if (action === "split") root.splitMeetingFinished(extra, false, message, null)
       if (action === "delete") root.deleteMeetingFinished(extra, false, message)
       root.actionFinished(action, false, message)
       Qt.callLater(root.pump)

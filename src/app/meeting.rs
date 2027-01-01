@@ -733,6 +733,12 @@ pub(crate) async fn run_meeting_command(
                     if let Some(ref url) = meeting.metadata.url {
                         println!("Link:     {}", url);
                     }
+                    if meeting.metadata.summary.as_ref().is_some_and(|s| s.stale) {
+                        println!(
+                            "Summary:  out of date (regenerate with `voxtype meeting summarize {} --regenerate`)",
+                            &meeting.metadata.id.to_string()[..8]
+                        );
+                    }
                     // For the meeting still recording: whether the browser
                     // extension is naming its speakers.
                     if meeting_is_live(&meeting.metadata.id) {
@@ -786,6 +792,279 @@ pub(crate) async fn run_meeting_command(
                 .map_err(|e| anyhow::anyhow!("Failed to delete meeting: {}", e))?;
 
             println!("Meeting {} deleted.", meeting_id);
+        }
+
+        MeetingAction::Trim {
+            meeting_id,
+            start,
+            end,
+            start_line,
+            end_line,
+            regenerate_summary,
+            json,
+        } => {
+            use meeting::trim::{self, TrimEnd, TrimRequest, TrimStart};
+            let storage = meeting::MeetingStorage::open(meeting_config.storage.clone())
+                .map_err(|e| anyhow::anyhow!("Failed to open storage: {}", e))?;
+            let id = storage
+                .resolve_meeting_id(&meeting_id)
+                .map_err(|e| anyhow::anyhow!("Meeting not found: {}", e))?;
+            let start = match (start, start_line) {
+                (Some(t), _) => TrimStart::Time(trim::parse_time(&t)?),
+                (None, Some(seg)) => TrimStart::Segment(seg),
+                (None, None) => TrimStart::Beginning,
+            };
+            let end = match (end, end_line) {
+                (Some(t), _) => TrimEnd::Time(trim::parse_time(&t)?),
+                (None, Some(seg)) => TrimEnd::Segment(seg),
+                (None, None) => TrimEnd::End,
+            };
+            let runtime_dir = config::Config::runtime_dir();
+            let running =
+                live_meeting_id(&runtime_dir).and_then(|s| meeting::MeetingId::parse(&s).ok());
+            // Stop playback if this meeting is playing so it doesn't play past the cut.
+            let play_status = meeting::playback::status(&runtime_dir);
+            if play_status.state == "playing"
+                && play_status.meeting_id.as_deref() == Some(&id.to_string())
+            {
+                meeting::playback::stop(&runtime_dir);
+            }
+            let storage_cfg = meeting_config.storage.clone();
+            let req = TrimRequest {
+                meeting_id: id,
+                start,
+                end,
+            };
+            let mut outcome = tokio::task::spawn_blocking(move || {
+                let storage = meeting::MeetingStorage::open(storage_cfg)?;
+                trim::trim_meeting(&storage, &req, running.as_ref())
+            })
+            .await??;
+
+            if regenerate_summary && outcome.segments_after > 0 {
+                let settings = meeting::assistant::AssistantSettings::from_config(config);
+                let storage_cfg = meeting_config.storage.clone();
+                let target_id = id.to_string();
+                let res = tokio::task::spawn_blocking(move || {
+                    meeting::assistant::summarize::summarize_meeting(
+                        &settings,
+                        &storage_cfg,
+                        &target_id,
+                        &meeting::assistant::Overrides::default(),
+                    )
+                })
+                .await?;
+                match res {
+                    Ok(_) => {
+                        outcome.summary_regenerated = true;
+                        outcome.summary_stale = false;
+                    }
+                    Err(e) => {
+                        outcome.summary_error = Some(e.to_string());
+                    }
+                }
+            }
+            if outcome.summary_stale || outcome.summary_regenerated {
+                let _ = poke_daemon(meeting::SUMMARY_UPDATED_TRIGGER, &id.to_string());
+            }
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                println!(
+                    "Trimmed \"{}\" ({}) to {}–{} ({}, kept {} of {} line{}).",
+                    outcome.title,
+                    &outcome.meeting_id[..8.min(outcome.meeting_id.len())],
+                    trim::format_time_ms(outcome.cut_start_ms),
+                    trim::format_time_ms(outcome.cut_end_ms),
+                    trim::format_time_ms(outcome.duration_ms),
+                    outcome.segments_after,
+                    outcome.segments_before,
+                    if outcome.segments_before == 1 {
+                        ""
+                    } else {
+                        "s"
+                    },
+                );
+                if outcome.audio_trimmed {
+                    if outcome.waveform_rebuilt {
+                        println!("Trimmed retained audio and rebuilt waveform.");
+                    } else {
+                        println!("Trimmed retained audio.");
+                    }
+                }
+                if outcome.summary_regenerated {
+                    println!("Regenerated summary and action items.");
+                } else if outcome.summary_stale {
+                    println!(
+                        "Summary marked out of date. Regenerate with: voxtype meeting summarize {} --regenerate",
+                        &outcome.meeting_id[..8.min(outcome.meeting_id.len())]
+                    );
+                }
+                if let Some(ref err) = outcome.summary_error {
+                    eprintln!("Warning: could not regenerate summary: {err}");
+                }
+            }
+        }
+
+        MeetingAction::Duplicate {
+            meeting_id,
+            title,
+            json,
+        } => {
+            use meeting::trim::{self, DuplicateRequest};
+            let storage = meeting::MeetingStorage::open(meeting_config.storage.clone())
+                .map_err(|e| anyhow::anyhow!("Failed to open storage: {}", e))?;
+            let id = storage
+                .resolve_meeting_id(&meeting_id)
+                .map_err(|e| anyhow::anyhow!("Meeting not found: {}", e))?;
+            let running = live_meeting_id(&config::Config::runtime_dir())
+                .and_then(|s| meeting::MeetingId::parse(&s).ok());
+            let storage_cfg = meeting_config.storage.clone();
+            let req = DuplicateRequest {
+                meeting_id: id,
+                title,
+            };
+            let outcome = tokio::task::spawn_blocking(move || {
+                let storage = meeting::MeetingStorage::open(storage_cfg)?;
+                trim::duplicate_meeting(&storage, &req, running.as_ref())
+            })
+            .await??;
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                println!(
+                    "Duplicated meeting as \"{}\" ({}).",
+                    outcome.title, outcome.meeting_id
+                );
+                println!("Folder: {}", outcome.folder.display());
+            }
+        }
+
+        MeetingAction::Split {
+            meeting_id,
+            at,
+            at_line,
+            title_part2,
+            regenerate_summary,
+            json,
+        } => {
+            use meeting::trim::{self, SplitPoint, SplitRequest};
+            let storage = meeting::MeetingStorage::open(meeting_config.storage.clone())
+                .map_err(|e| anyhow::anyhow!("Failed to open storage: {}", e))?;
+            let id = storage
+                .resolve_meeting_id(&meeting_id)
+                .map_err(|e| anyhow::anyhow!("Meeting not found: {}", e))?;
+            let split_at = match (at, at_line) {
+                (Some(t), _) => SplitPoint::Time(trim::parse_time(&t)?),
+                (None, Some(seg)) => SplitPoint::Segment(seg),
+                (None, None) => anyhow::bail!("Specify --at <TIME> or --at-line <SEGMENT_ID>."),
+            };
+            let runtime_dir = config::Config::runtime_dir();
+            let running =
+                live_meeting_id(&runtime_dir).and_then(|s| meeting::MeetingId::parse(&s).ok());
+            let play_status = meeting::playback::status(&runtime_dir);
+            if play_status.state == "playing"
+                && play_status.meeting_id.as_deref() == Some(&id.to_string())
+            {
+                meeting::playback::stop(&runtime_dir);
+            }
+            let storage_cfg = meeting_config.storage.clone();
+            let req = SplitRequest {
+                meeting_id: id,
+                at: split_at,
+                title_part2,
+            };
+            let mut outcome = tokio::task::spawn_blocking(move || {
+                let storage = meeting::MeetingStorage::open(storage_cfg)?;
+                trim::split_meeting(&storage, &req, running.as_ref())
+            })
+            .await??;
+
+            if regenerate_summary {
+                let mut errors = Vec::new();
+                let mut any_ok = false;
+                for (label, target_id, seg_count) in [
+                    (
+                        "Part 1",
+                        outcome.part1.meeting_id.clone(),
+                        outcome.part1.segments,
+                    ),
+                    (
+                        "Part 2",
+                        outcome.part2.meeting_id.clone(),
+                        outcome.part2.segments,
+                    ),
+                ] {
+                    if seg_count == 0 {
+                        continue;
+                    }
+                    let settings = meeting::assistant::AssistantSettings::from_config(config);
+                    let storage_cfg = meeting_config.storage.clone();
+                    let res = tokio::task::spawn_blocking(move || {
+                        meeting::assistant::summarize::summarize_meeting(
+                            &settings,
+                            &storage_cfg,
+                            &target_id,
+                            &meeting::assistant::Overrides::default(),
+                        )
+                    })
+                    .await?;
+                    match res {
+                        Ok(_) => {
+                            any_ok = true;
+                            if label == "Part 1" {
+                                outcome.part1_summary_stale = false;
+                            }
+                        }
+                        Err(e) => errors.push(format!("{label}: {e}")),
+                    }
+                }
+                outcome.summaries_regenerated = any_ok && errors.is_empty();
+                if !errors.is_empty() {
+                    outcome.summary_error = Some(errors.join("; "));
+                }
+            }
+            if outcome.part1_summary_stale || outcome.summaries_regenerated {
+                let _ = poke_daemon(meeting::SUMMARY_UPDATED_TRIGGER, &id.to_string());
+            }
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                println!(
+                    "Split meeting at {}:",
+                    trim::format_time_ms(outcome.split_ms)
+                );
+                println!(
+                    "  Part 1: \"{}\" ({}, {}, {} line{})",
+                    outcome.part1.title,
+                    outcome.part1.meeting_id,
+                    trim::format_time_ms(outcome.part1.duration_ms),
+                    outcome.part1.segments,
+                    if outcome.part1.segments == 1 { "" } else { "s" },
+                );
+                println!(
+                    "  Part 2: \"{}\" ({}, {}, {} line{})",
+                    outcome.part2.title,
+                    outcome.part2.meeting_id,
+                    trim::format_time_ms(outcome.part2.duration_ms),
+                    outcome.part2.segments,
+                    if outcome.part2.segments == 1 { "" } else { "s" },
+                );
+                if outcome.summaries_regenerated {
+                    println!("Regenerated summaries for both parts.");
+                } else if outcome.part1_summary_stale {
+                    println!(
+                        "Part 1's summary was marked out of date. Regenerate with: voxtype meeting summarize {} --regenerate",
+                        &outcome.part1.meeting_id[..8.min(outcome.part1.meeting_id.len())]
+                    );
+                }
+                if let Some(ref err) = outcome.summary_error {
+                    eprintln!("Warning: could not regenerate summary: {err}");
+                }
+            }
         }
 
         MeetingAction::Recover {
@@ -2114,6 +2393,11 @@ fn run_actions(
             return Ok(());
         }
         println!("Action items from \"{}\":", listing.title);
+        if listing.summary_stale {
+            println!(
+                "Note: summary is out of date (meeting was trimmed or split). Regenerate with: voxtype meeting summarize {short} --regenerate"
+            );
+        }
         for item in shown {
             let mut details: Vec<String> = Vec::new();
             if let Some(owner) = &item.owner {

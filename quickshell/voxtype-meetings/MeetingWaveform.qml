@@ -38,6 +38,12 @@ Item {
     waveProc.launch([root.bin, "meeting", "waveform", id, "--buckets", String(root.buckets), "--json"])
   }
 
+  // Force a fresh waveform fetch after trimming or splitting the meeting.
+  function reload(id) {
+    root.clear()
+    root.load(id)
+  }
+
   function clear() {
     root.meetingId = ""
     root.durationMs = 0

@@ -254,6 +254,64 @@ pub fn delete(meeting_id: &str) -> Request {
     }
 }
 
+/// Trim everything before `segment` from an ended meeting.
+pub fn trim_start_line(meeting_id: &str, segment: u32) -> Request {
+    Request {
+        what: "Trim start".into(),
+        args: args([
+            "meeting",
+            "trim",
+            meeting_id,
+            "--start-line",
+            &segment.to_string(),
+        ]),
+        stdin: None,
+        reload: true,
+    }
+}
+
+/// Trim everything after `segment` from an ended meeting.
+pub fn trim_end_line(meeting_id: &str, segment: u32) -> Request {
+    Request {
+        what: "Trim end".into(),
+        args: args([
+            "meeting",
+            "trim",
+            meeting_id,
+            "--end-line",
+            &segment.to_string(),
+        ]),
+        stdin: None,
+        reload: true,
+    }
+}
+
+/// Duplicate an ended meeting into a fresh, independent copy.
+pub fn duplicate(meeting_id: &str) -> Request {
+    Request {
+        what: "Duplicate".into(),
+        args: args(["meeting", "duplicate", meeting_id]),
+        stdin: None,
+        reload: false,
+    }
+}
+
+/// Split an ended meeting into two meetings, starting Part 2 at `segment`.
+pub fn split_at_line(meeting_id: &str, segment: u32) -> Request {
+    Request {
+        what: "Split".into(),
+        args: args([
+            "meeting",
+            "split",
+            meeting_id,
+            "--at-line",
+            &segment.to_string(),
+        ]),
+        stdin: None,
+        reload: true,
+    }
+}
+
 /// The transcript as plain text with times and speakers, as
 /// `meeting export` writes it: what Copy transcript puts on the clipboard.
 pub fn transcript_text(meeting_id: &str) -> Request {
@@ -369,6 +427,16 @@ mod tests {
         assert_eq!(t.args, ["meeting", "title", "m1", "Q4 retro"]);
         assert!(t.reload, "a past meeting is read again for its new title");
         assert_eq!(delete("m1").args, ["meeting", "delete", "m1", "--force"]);
+        let ts = trim_start_line("m1", 7);
+        assert_eq!(ts.args, ["meeting", "trim", "m1", "--start-line", "7"]);
+        assert!(ts.reload);
+        let te = trim_end_line("m1", 9);
+        assert_eq!(te.args, ["meeting", "trim", "m1", "--end-line", "9"]);
+        assert!(te.reload);
+        assert_eq!(duplicate("m1").args, ["meeting", "duplicate", "m1"]);
+        let sp = split_at_line("m1", 5);
+        assert_eq!(sp.args, ["meeting", "split", "m1", "--at-line", "5"]);
+        assert!(sp.reload);
     }
 
     #[test]

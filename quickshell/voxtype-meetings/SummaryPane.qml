@@ -200,6 +200,46 @@ Item {
       wrapMode: Text.WordWrap
     }
 
+    Rectangle {
+      objectName: "summaryStaleNotice"
+      Layout.fillWidth: true
+      visible: root.assistant !== null && root.assistant.summaryStale === true && root.summaryState === "ready"
+      implicitHeight: staleRow.implicitHeight + root.theme.padX * 2
+      radius: Math.min(root.theme.radius, 6)
+      color: root.theme.alpha(root.theme.accent, 0.12)
+      border.width: 1
+      border.color: root.theme.alpha(root.theme.accent, 0.45)
+
+      RowLayout {
+        id: staleRow
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.leftMargin: root.theme.padX
+        anchors.rightMargin: root.theme.sm
+        spacing: root.theme.gap
+
+        Text {
+          objectName: "summaryStaleText"
+          Layout.fillWidth: true
+          text: "This summary was written before the meeting was trimmed or split and may be out of date."
+          color: root.theme.fg
+          font.family: root.theme.fontFamily
+          font.pixelSize: root.theme.bodySmall
+          wrapMode: Text.WordWrap
+        }
+
+        MeetingButton {
+          objectName: "summaryStaleRegenerate"
+          theme: root.theme
+          text: "Regenerate"
+          bordered: true
+          enabled: root.summaryState !== "summarizing" && root.feed && root.feed.meetingId !== ""
+          onClicked: root.assistant.regenerate()
+        }
+      }
+    }
+
     Flickable {
       id: flick
       objectName: "summaryFlick"

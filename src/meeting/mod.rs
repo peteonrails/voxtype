@@ -60,6 +60,7 @@ pub mod status_notice;
 pub mod storage;
 pub mod summary;
 pub mod title_labels;
+pub mod trim;
 #[cfg(unix)]
 pub mod view;
 pub mod view_presence;

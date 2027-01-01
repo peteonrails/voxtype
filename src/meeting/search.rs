@@ -473,6 +473,7 @@ mod tests {
             }],
             generated_at: Utc::now(),
             model: None,
+            stale: false,
         };
         assert_eq!(
             summary_text(&summary),

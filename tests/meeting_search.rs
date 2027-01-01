@@ -267,6 +267,7 @@ fn titles_notes_and_summaries_are_searched_and_kept_current() {
         chapters: vec![],
         generated_at: chrono::Utc::now(),
         model: None,
+        stale: false,
     };
     storage.save_summary(&m.id, &summary).unwrap();
     assert_eq!(

@@ -126,6 +126,9 @@ pub struct Listing {
     pub title: String,
     /// Whether the meeting has a summary at all
     pub summarized: bool,
+    /// Whether the stored summary was written before the meeting was trimmed or split
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub summary_stale: bool,
     pub items: Vec<Item>,
     #[serde(skip)]
     pub started_at: chrono::DateTime<chrono::Utc>,
@@ -190,6 +193,7 @@ pub fn list(
         meeting_id: id.to_string(),
         title: metadata.display_title(),
         summarized: summary.is_some(),
+        summary_stale: summary.as_ref().is_some_and(|s| s.stale),
         items,
         started_at: metadata.started_at,
         id: Some(*id),
@@ -467,6 +471,7 @@ mod tests {
             chapters: vec![],
             generated_at: chrono::Utc::now(),
             model: None,
+            stale: false,
         };
         resolve_dues(&mut summary, &metadata);
         storage.save_summary(&metadata.id, &summary).unwrap();

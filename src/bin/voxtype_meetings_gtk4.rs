@@ -104,6 +104,10 @@ enum Msg {
     },
     /// `meeting delete` ran for this meeting.
     Deleted(String, Outcome),
+    /// A meeting's Duplicate was clicked in the list.
+    Duplicate(String),
+    /// `meeting duplicate` finished.
+    Duplicated(Outcome),
     /// The transcript as text for the clipboard, or why there is none.
     Copied(Result<String, String>),
 }
@@ -132,12 +136,18 @@ struct Ui {
     back_button: gtk4::Button,
     pause_button: gtk4::Button,
     stop_button: gtk4::Button,
+    duplicate_button: gtk4::Button,
     delete_button: gtk4::Button,
     transcript: gtk4::ListBox,
     transcript_scroll: gtk4::ScrolledWindow,
     follow_button: gtk4::Button,
     move_button: gtk4::Button,
     note_button: gtk4::Button,
+    trim_split_button: gtk4::MenuButton,
+    trim_split_popover: gtk4::Popover,
+    trim_start_button: gtk4::Button,
+    trim_end_button: gtk4::Button,
+    split_here_button: gtk4::Button,
     copy_button: gtk4::Button,
     /// The meeting's audio: drag it into another app, click for its folder.
     audio_button: gtk4::Button,
@@ -319,6 +329,15 @@ impl State {
             let _ = tx.send(Msg::Deleted(id, out));
         });
     }
+
+    /// Duplicate ended meeting `id`; the loop hears how it went.
+    fn duplicate(&self, id: &str) {
+        let (cli, tx, id) = (self.cli.clone(), self.tx.clone(), id.to_string());
+        std::thread::spawn(move || {
+            let out = cli.run(&commands::duplicate(&id));
+            let _ = tx.send(Msg::Duplicated(out));
+        });
+    }
 }
 
 type Shared = Rc<RefCell<State>>;
@@ -420,8 +439,12 @@ fn build_ui(app: &gtk4::Application) -> Ui {
     delete_button.add_css_class("destructive-action");
     delete_button.set_tooltip_text(Some("Delete this meeting and its audio"));
     delete_button.set_visible(false);
+    let duplicate_button = gtk4::Button::with_label("Duplicate");
+    duplicate_button.set_tooltip_text(Some("Duplicate this meeting into an independent copy"));
+    duplicate_button.set_visible(false);
     header.pack_start(&back_button);
     header.pack_end(&delete_button);
+    header.pack_end(&duplicate_button);
     header.pack_end(&stop_button);
     header.pack_end(&pause_button);
     let title_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
@@ -472,6 +495,28 @@ fn build_ui(app: &gtk4::Application) -> Ui {
     line_bar.set_margin_end(6);
     let move_button = gtk4::Button::with_label("Move line to…");
     let note_button = gtk4::Button::with_label("Note on line…");
+    let trim_split_box = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    trim_split_box.set_margin_top(6);
+    trim_split_box.set_margin_bottom(6);
+    trim_split_box.set_margin_start(6);
+    trim_split_box.set_margin_end(6);
+    let trim_start_button = gtk4::Button::with_label("Start meeting here…");
+    trim_start_button.add_css_class("flat");
+    let trim_end_button = gtk4::Button::with_label("End meeting here…");
+    trim_end_button.add_css_class("flat");
+    let split_here_button = gtk4::Button::with_label("Split meeting here…");
+    split_here_button.add_css_class("flat");
+    trim_split_box.append(&trim_start_button);
+    trim_split_box.append(&trim_end_button);
+    trim_split_box.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+    trim_split_box.append(&split_here_button);
+    let trim_split_popover = gtk4::Popover::builder().child(&trim_split_box).build();
+    let trim_split_button = gtk4::MenuButton::builder()
+        .label("Trim / Split…")
+        .popover(&trim_split_popover)
+        .tooltip_text("Trim or split this meeting at the selected transcript line")
+        .visible(false)
+        .build();
     let copy_button = gtk4::Button::with_label("Copy transcript");
     copy_button.set_tooltip_text(Some(
         "Copy the whole transcript with times and speakers. Ctrl+C copies the selected line.",
@@ -491,6 +536,7 @@ fn build_ui(app: &gtk4::Application) -> Ui {
     read_only.add_css_class("dim-label");
     line_bar.append(&move_button);
     line_bar.append(&note_button);
+    line_bar.append(&trim_split_button);
     line_bar.append(&copy_button);
     line_bar.append(&audio_button);
     line_bar.append(&read_only);
@@ -599,12 +645,18 @@ fn build_ui(app: &gtk4::Application) -> Ui {
         back_button,
         pause_button,
         stop_button,
+        duplicate_button,
         delete_button,
         transcript,
         transcript_scroll,
         follow_button,
         move_button,
         note_button,
+        trim_split_button,
+        trim_split_popover,
+        trim_start_button,
+        trim_end_button,
+        split_here_button,
         copy_button,
         audio_button,
         audio_label,
@@ -698,11 +750,10 @@ fn refresh(ui: &Ui, st: &mut State) {
     ui.read_only.set_visible(read_only);
     ui.save_notes.set_visible(!read_only);
     ui.notes.set_editable(!read_only);
-    ui.transcript.set_selection_mode(if read_only {
-        gtk4::SelectionMode::None
-    } else {
-        gtk4::SelectionMode::Single
-    });
+    // Keep rows selectable even on ended/past meetings so Trim / Split and
+    // Ctrl+C copy can act on the selected line.
+    ui.transcript
+        .set_selection_mode(gtk4::SelectionMode::Single);
     let live = st.stored.is_none() && st.live.state.is_live();
     ui.pause_button.set_visible(live && !showing_list);
     ui.stop_button.set_visible(live && !showing_list);
@@ -713,16 +764,19 @@ fn refresh(ui: &Ui, st: &mut State) {
             "Pause"
         });
     ui.back_button.set_visible(!showing_list);
-    // A meeting on screen can be renamed, a past or ended one also deleted.
-    // On the list the title just says "Meetings".
+    // A meeting on screen can be renamed, a past or ended one also duplicated,
+    // trimmed, split or deleted. On the list the title just says "Meetings".
     let renamable = !showing_list && st.meeting_id().is_some();
     ui.title_button.set_can_target(renamable);
     ui.title_button.set_focusable(renamable);
     ui.title_button
         .set_tooltip_text(renamable.then_some("Rename this meeting"));
     ui.title_edit.set_visible(renamable);
-    ui.delete_button
-        .set_visible(!showing_list && st.can_delete());
+    let editable_ended = !showing_list && st.can_delete();
+    ui.duplicate_button.set_visible(editable_ended);
+    ui.delete_button.set_visible(editable_ended);
+    ui.trim_split_button
+        .set_visible(editable_ended && !view.lines().is_empty());
     ui.copy_button
         .set_visible(!showing_list && st.meeting_id().is_some() && !view.lines().is_empty());
     // The audio once the meeting is over: while it records, the file grows.
@@ -859,17 +913,28 @@ fn render_side(ui: &Ui, st: &mut State, view: &MeetingView) {
 
     let summary = match (&view.summary, view.state) {
         // The summary as saved, when its file is there.
-        (Some(s), _) if s.markdown().is_some() => format!(
-            "{}\n\n<span alpha=\"60%\">by {}</span>",
-            summary_markup(&s.markdown().unwrap_or_default()),
-            escape_markup(&s.agent_name)
-        ),
+        (Some(s), _) if s.markdown().is_some() => {
+            let stale_prefix = if s.summary.stale {
+                "<span foreground=\"#e5a50a\"><i>Out of date (meeting trimmed or split). Run voxtype meeting summarize --regenerate to update.</i></span>\n\n"
+            } else {
+                ""
+            };
+            format!(
+                "{stale_prefix}{}\n\n<span alpha=\"60%\">by {}</span>",
+                summary_markup(&s.markdown().unwrap_or_default()),
+                escape_markup(&s.agent_name)
+            )
+        }
         (Some(s), _) => {
-            let mut t = format!(
+            let mut t = String::new();
+            if s.summary.stale {
+                t.push_str("<span foreground=\"#e5a50a\"><i>Out of date (meeting trimmed or split). Run voxtype meeting summarize --regenerate to update.</i></span>\n\n");
+            }
+            t.push_str(&format!(
                 "{}\n<span alpha=\"60%\">by {}</span>",
                 escape_markup(&s.summary.summary),
                 escape_markup(&s.agent_name)
-            );
+            ));
             for item in &s.summary.action_items {
                 t.push_str(&format!(
                     "\n☐ {}{}",
@@ -967,6 +1032,18 @@ fn render_list(ui: &Ui, st: &State) {
         row.set_widget_name(&id);
         row.append(&l);
         if !st.daemon_busy_with(&id) {
+            let duplicate = gtk4::Button::from_icon_name("edit-copy-symbolic");
+            duplicate.add_css_class("flat");
+            duplicate.set_valign(gtk4::Align::Center);
+            duplicate.set_tooltip_text(Some("Duplicate this meeting"));
+            duplicate
+                .update_property(&[gtk4::accessible::Property::Label("Duplicate this meeting")]);
+            let (tx_dup, dup_id) = (st.tx.clone(), id.clone());
+            duplicate.connect_clicked(move |_| {
+                let _ = tx_dup.send(Msg::Duplicate(dup_id.clone()));
+            });
+            row.append(&duplicate);
+
             let delete = gtk4::Button::from_icon_name("user-trash-symbolic");
             delete.add_css_class("flat");
             delete.set_valign(gtk4::Align::Center);
@@ -1457,6 +1534,18 @@ fn wire(ui: Rc<Ui>, shared: Shared) {
             }
         });
     }
+    // Duplicate the meeting on screen, once the daemon is done with it.
+    {
+        let (s, u) = (shared.clone(), ui.clone());
+        ui.duplicate_button.connect_clicked(move |_| {
+            let st = s.borrow();
+            let Some(id) = st.meeting_id().filter(|_| st.can_delete()) else {
+                return;
+            };
+            u.status.set_text("Duplicating meeting…");
+            st.duplicate(&id);
+        });
+    }
     // Delete the meeting on screen, once the daemon is done with it.
     {
         let (s, u) = (shared.clone(), ui.clone());
@@ -1474,6 +1563,119 @@ fn wire(ui: Rc<Ui>, shared: Shared) {
                 (id, title)
             };
             confirm_delete(&u, &s, id, title);
+        });
+    }
+    // Trim / Split at the selected transcript line (each asks for confirmation).
+    {
+        let (s, u) = (shared.clone(), ui.clone());
+        ui.trim_start_button.connect_clicked(move |_| {
+            u.trim_split_popover.popdown();
+            let (id, seg_id, ts, origin) = {
+                let st = s.borrow();
+                let Some(id) = st.meeting_id().filter(|_| st.can_delete()) else {
+                    return;
+                };
+                let Some(seg_id) = selected_segment(&u, &st) else {
+                    u.status.set_text("Select a line first");
+                    return;
+                };
+                let Some(seg) = st.view().line(seg_id) else {
+                    return;
+                };
+                (id, seg_id, clock(Duration::from_millis(seg.start_ms)), st.authority())
+            };
+            let (s2, u2) = (s.clone(), u.clone());
+            confirm(
+                &u.window,
+                "Start meeting here?",
+                &format!(
+                    "Drop everything before {ts}? Retained audio before this line will be permanently cut. Duplicate the meeting first if you want a backup."
+                ),
+                "Trim start",
+                move || {
+                    let st = s2.borrow();
+                    if view_current(&u2, &st, &origin) && st.can_delete() {
+                        u2.status.set_text("Trimming meeting…");
+                        st.run(commands::trim_start_line(&id, seg_id));
+                    }
+                },
+            );
+        });
+    }
+    {
+        let (s, u) = (shared.clone(), ui.clone());
+        ui.trim_end_button.connect_clicked(move |_| {
+            u.trim_split_popover.popdown();
+            let (id, seg_id, ts, origin) = {
+                let st = s.borrow();
+                let Some(id) = st.meeting_id().filter(|_| st.can_delete()) else {
+                    return;
+                };
+                let Some(seg_id) = selected_segment(&u, &st) else {
+                    u.status.set_text("Select a line first");
+                    return;
+                };
+                let Some(seg) = st.view().line(seg_id) else {
+                    return;
+                };
+                (id, seg_id, clock(Duration::from_millis(seg.end_ms)), st.authority())
+            };
+            let (s2, u2) = (s.clone(), u.clone());
+            confirm(
+                &u.window,
+                "End meeting here?",
+                &format!(
+                    "Drop everything after {ts}? Retained audio after this line will be permanently cut. Duplicate the meeting first if you want a backup."
+                ),
+                "Trim end",
+                move || {
+                    let st = s2.borrow();
+                    if view_current(&u2, &st, &origin) && st.can_delete() {
+                        u2.status.set_text("Trimming meeting…");
+                        st.run(commands::trim_end_line(&id, seg_id));
+                    }
+                },
+            );
+        });
+    }
+    {
+        let (s, u) = (shared.clone(), ui.clone());
+        ui.split_here_button.connect_clicked(move |_| {
+            u.trim_split_popover.popdown();
+            let (id, seg_id, ts, origin) = {
+                let st = s.borrow();
+                let Some(id) = st.meeting_id().filter(|_| st.can_delete()) else {
+                    return;
+                };
+                let Some(seg_id) = selected_segment(&u, &st) else {
+                    u.status.set_text("Select a line first");
+                    return;
+                };
+                if st.view().lines().first().is_some_and(|first| first.id == seg_id) {
+                    u.status.set_text("Select a line after the first to split here");
+                    return;
+                }
+                let Some(seg) = st.view().line(seg_id) else {
+                    return;
+                };
+                (id, seg_id, clock(Duration::from_millis(seg.start_ms)), st.authority())
+            };
+            let (s2, u2) = (s.clone(), u.clone());
+            confirm(
+                &u.window,
+                "Split meeting here?",
+                &format!(
+                    "Split this meeting at {ts}? Lines before this stay in this meeting; this line starts a new Part 2 meeting."
+                ),
+                "Split meeting",
+                move || {
+                    let st = s2.borrow();
+                    if view_current(&u2, &st, &origin) && st.can_delete() {
+                        u2.status.set_text("Splitting meeting…");
+                        st.run(commands::split_at_line(&id, seg_id));
+                    }
+                },
+            );
         });
     }
     // Open a meeting from the list.
@@ -1694,8 +1896,12 @@ fn wire(ui: Rc<Ui>, shared: Shared) {
                         if let Some(id) = st.meeting_id() {
                             if let Some(v) = load_stored(&st.meetings, &id) {
                                 st.stored = Some(v);
+                                st.files_for = None;
                             }
                         }
+                        st.list = voxtype::meeting::list_meeting_entries(&st.meetings, Some(50))
+                            .unwrap_or_default();
+                        list_changed = true;
                     }
                 }
                 Msg::Rename(origin, chip) => {
@@ -1755,6 +1961,27 @@ fn wire(ui: Rc<Ui>, shared: Shared) {
                         }
                     }
                     u.status.set_text(&out.status_line());
+                }
+                Msg::Duplicate(id) => {
+                    if !st.daemon_busy_with(&id) {
+                        u.status.set_text("Duplicating meeting…");
+                        st.duplicate(&id);
+                    }
+                }
+                Msg::Duplicated(out) => {
+                    if out.ok {
+                        st.list = voxtype::meeting::list_meeting_entries(&st.meetings, Some(50))
+                            .unwrap_or_default();
+                        list_changed = true;
+                        let msg = if out.message.is_empty() {
+                            out.status_line()
+                        } else {
+                            out.message
+                        };
+                        u.status.set_text(&msg);
+                    } else {
+                        u.status.set_text(&out.status_line());
+                    }
                 }
                 Msg::Copied(Ok(text)) => {
                     u.window.clipboard().set_text(text.trim_end());
@@ -1843,6 +2070,8 @@ fn smoke_report(ui: &Ui, st: &State) -> serde_json::Value {
         "list_rows": list_rows,
         "list_delete_buttons": list_delete_buttons,
         "rename_enabled": ui.title_button.can_target(),
+        "duplicate_visible": ui.duplicate_button.is_visible(),
+        "trim_split_visible": ui.trim_split_button.is_visible(),
         "delete_visible": ui.delete_button.is_visible(),
         "copy_visible": ui.copy_button.is_visible(),
         "audio_visible": ui.audio_button.is_visible(),

@@ -3993,6 +3993,12 @@ voxtype meeting annotate latest 28 "Check this number" --highlight
 voxtype meeting edit latest 28 "We ship on Friday."
 voxtype meeting delete-line latest 31
 
+# Trim, duplicate or split an ended meeting (audio, waveform and search stay in sync)
+voxtype meeting trim latest --end 42:15
+voxtype meeting trim latest --start-line 4 --end-line 95 --regenerate-summary
+voxtype meeting duplicate latest --title "Planning (Clip)"
+voxtype meeting split latest --at-line 64 --title-part2 "Follow-up Discussion"
+
 # AI summarization (your coding agent, or Ollama)
 voxtype meeting summarize latest
 voxtype meeting summarize <id> --format json --output summary.json

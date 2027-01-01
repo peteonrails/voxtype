@@ -162,6 +162,14 @@ fn the_window_shows_a_live_meeting() {
         report["delete_visible"], false,
         "a meeting being recorded is not deleted: {report}"
     );
+    assert_eq!(
+        report["duplicate_visible"], false,
+        "a meeting being recorded is not duplicated: {report}"
+    );
+    assert_eq!(
+        report["trim_split_visible"], false,
+        "a meeting being recorded is not trimmed or split: {report}"
+    );
     assert_eq!(report["copy_visible"], true, "{report}");
     assert_eq!(
         report["audio_visible"], false,
@@ -240,6 +248,8 @@ fn a_past_meeting_opens_read_only_with_its_summary() {
         "read-only, but the title still renames: {report}"
     );
     assert_eq!(report["delete_visible"], true, "{report}");
+    assert_eq!(report["duplicate_visible"], true, "{report}");
+    assert_eq!(report["trim_split_visible"], true, "{report}");
     assert_eq!(
         report["copy_visible"], true,
         "a read-only transcript still copies: {report}"
@@ -271,6 +281,8 @@ fn without_a_daemon_the_window_lists_meetings() {
         "the list has no title: {report}"
     );
     assert_eq!(report["delete_visible"], false, "{report}");
+    assert_eq!(report["duplicate_visible"], false, "{report}");
+    assert_eq!(report["trim_split_visible"], false, "{report}");
     assert_eq!(report["copy_visible"], false, "{report}");
     assert_eq!(report["audio_visible"], false, "{report}");
 }

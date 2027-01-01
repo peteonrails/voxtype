@@ -286,6 +286,8 @@ Item {
   property string summaryMarkdown: ""
   property string summaryError: ""
   property string summaryMeeting: ""
+  // True when the meeting was trimmed or split after the summary was written.
+  property bool summaryStale: false
   // The backend a summary in progress (or the failed one) went to, and the
   // failure's code ("local_failed", …) when there is one.
   property string summaryWith: ""
@@ -333,6 +335,7 @@ Item {
     root.summaryError = ""
     root.summaryErrorCode = ""
     root.summaryFailedLocal = false
+    root.summaryStale = false
   }
 
   // Every way a summary can fail ends here, so "Summarizing…" never outlives
@@ -350,11 +353,20 @@ Item {
 
   // A summary that came with the meeting (`meeting show --json`).
   function setStoredSummary(meetingId, summary) {
+    if (meetingId !== root.feed.meetingId) return
     var md = root.summaryToMarkdown(summary)
-    if (md === "" || meetingId !== root.feed.meetingId) return
+    if (md === "") {
+      if (root.summaryMeeting === meetingId) {
+        root.summaryState = ""
+        root.summaryMarkdown = ""
+        root.summaryStale = false
+      }
+      return
+    }
     root.summaryMeeting = meetingId
     root.summaryMarkdown = md
     root.summaryState = "ready"
+    root.summaryStale = summary.stale === true
   }
 
   // The stored summary, for a summary_ready that does not carry its text.
@@ -488,6 +500,7 @@ Item {
       if (md !== "") {
         root.summaryMarkdown = md
         root.summaryState = "ready"
+        root.summaryStale = !!(summary && summary.stale === true)
       } else {
         root.loadSummary(meetingId)
       }
@@ -526,6 +539,7 @@ Item {
       root.summaryState = ""
       root.summaryMarkdown = ""
       root.summaryError = ""
+      root.summaryStale = false
     }
     if (id !== "") {
       root.loadNotes()
@@ -754,6 +768,7 @@ Item {
       }
       root.summaryMarkdown = md
       root.summaryState = "ready"
+      root.summaryStale = !!(parsed && parsed.stale === true)
     }
     onFailedToStart: root.failSummary(MT.missingCli(root.bin), "", false)
   }
@@ -782,6 +797,7 @@ Item {
       }
       root.summaryMarkdown = md
       root.summaryState = "ready"
+      root.summaryStale = !!(data && data.metadata && data.metadata.summary && data.metadata.summary.stale === true)
     }
   }
 

@@ -53,6 +53,7 @@ Item {
     } else {
       root.editingTitle = false
       root.disarmHeaderDelete()
+      lineCutMenu.visible = false
     }
   }
   onVisibleChanged: if (!root.visible) root.disarmHeaderDelete()
@@ -115,6 +116,8 @@ Item {
   property bool pendingDelete: false
   // The last export, {path, folder}, or null.
   property var lastExport: null
+  // The last trim/duplicate/split notice, {text, openId, openLabel}, or null.
+  property var actionNotice: null
 
   // ------------------------------------------------------- overlay look
   //
@@ -124,7 +127,7 @@ Item {
   // the background's alpha changes: text and the theme's colours do not.
   property real restingOpacity: 0.8
   readonly property bool engaged: cardHover.hovered || pillHover.hovered || root.theme.inputDemand > 0
-    || reassignPopup.visible || noteEditor.visible || agentMenu.visible || moreMenu.visible || rowMenu.visible || consent.visible
+    || reassignPopup.visible || noteEditor.visible || lineCutMenu.visible || agentMenu.visible || moreMenu.visible || rowMenu.visible || consent.visible
   property bool lingering: false
   readonly property real cardAlpha: root.engaged || root.lingering ? 1.0 : Math.max(0.3, Math.min(1.0, root.restingOpacity))
   onEngagedChanged: {
@@ -145,6 +148,7 @@ Item {
   function closeOverlays() {
     reassignPopup.visible = false
     noteEditor.visible = false
+    lineCutMenu.visible = false
     agentMenu.visible = false
     moreMenu.visible = false
     rowMenu.visible = false
@@ -250,6 +254,10 @@ Item {
   signal openMeetingRequested(string meetingId)
   signal renameMeetingRequested(string meetingId, string title)
   signal deleteMeetingRequested(string meetingId)
+  signal duplicateMeetingRequested(string meetingId)
+  signal trimMeetingRequested(string meetingId, var opts)
+  signal splitMeetingRequested(string meetingId, var opts)
+  signal actionNoticeDismissed()
   signal moreMeetingsRequested()
   // From an ended or past meeting back to the list.
   signal backRequested()
@@ -356,6 +364,7 @@ Item {
     else if (rowMenu.visible) rowMenu.close()
     else if (moreMenu.visible) moreMenu.close()
     else if (agentMenu.visible) agentMenu.close()
+    else if (lineCutMenu.visible) lineCutMenu.close()
     else if (reassignPopup.visible) reassignPopup.close()
     else if (noteEditor.visible) noteEditor.close()
     else root.closeRequested()
@@ -1197,6 +1206,57 @@ Item {
         }
       }
 
+      Rectangle {
+        objectName: "meetingActionNotice"
+        Layout.fillWidth: true
+        visible: root.actionNotice !== null
+        implicitHeight: actionNoticeText.implicitHeight + root.theme.padX * 2
+        radius: Math.min(root.theme.radius, 6)
+        color: root.theme.alpha(root.theme.accent, 0.12)
+        border.width: 1
+        border.color: root.theme.alpha(root.theme.accent, 0.45)
+
+        Text {
+          id: actionNoticeText
+          objectName: "meetingActionNoticeText"
+          anchors.left: parent.left
+          anchors.right: actionNoticeButtons.left
+          anchors.verticalCenter: parent.verticalCenter
+          anchors.leftMargin: root.theme.padX
+          anchors.rightMargin: root.theme.gap
+          text: root.actionNotice ? String(root.actionNotice.text || "") : ""
+          color: root.theme.fg
+          font.family: root.theme.fontFamily
+          font.pixelSize: root.theme.bodySmall
+          wrapMode: Text.WordWrap
+        }
+
+        Row {
+          id: actionNoticeButtons
+          anchors.right: parent.right
+          anchors.rightMargin: root.theme.sm
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: root.theme.xs
+          MeetingButton {
+            objectName: "actionNoticeOpen"
+            theme: root.theme
+            visible: root.actionNotice !== null && !!root.actionNotice.openId
+            text: root.actionNotice && root.actionNotice.openLabel ? String(root.actionNotice.openLabel) : "Open"
+            onClicked: {
+              var id = root.actionNotice ? String(root.actionNotice.openId || "") : ""
+              root.actionNoticeDismissed()
+              if (id !== "") root.openMeetingRequested(id)
+            }
+          }
+          MeetingButton {
+            objectName: "actionNoticeDismiss"
+            theme: root.theme
+            text: "Dismiss"
+            onClicked: root.actionNoticeDismissed()
+          }
+        }
+      }
+
       // ------------------------------------------------------- tabs
 
       Row {
@@ -1236,6 +1296,8 @@ Item {
           onRenameRequested: function(keys, name) { root.renameRequested(keys, name) }
           onSpeakerClicked: function(line, anchor) { root.openReassign(line, anchor) }
           onNoteClicked: function(line, anchor) { root.openNoteEditor(line, anchor) }
+          canTrimSplit: root.canDeleteMeeting
+          onCutClicked: function(line, anchor, lineIndex) { lineCutMenu.openAt(line, anchor, lineIndex) }
           onEditRequested: function(segId, text) { root.editTextRequested(segId, text) }
           onResetTextRequested: function(segId) { root.resetTextRequested(segId) }
           canPlay: !root.assistant || root.assistant.audioRetained !== false
@@ -1497,7 +1559,7 @@ Item {
   MouseArea {
     objectName: "overlayScrim"
     anchors.fill: parent
-    visible: reassignPopup.visible || noteEditor.visible || agentMenu.visible || moreMenu.visible || rowMenu.visible || consent.visible
+    visible: reassignPopup.visible || noteEditor.visible || lineCutMenu.visible || agentMenu.visible || moreMenu.visible || rowMenu.visible || consent.visible
       || shareSheet.visible
     acceptedButtons: Qt.LeftButton | Qt.RightButton
     z: 9
@@ -1505,6 +1567,7 @@ Item {
       if (consent.visible) return
       reassignPopup.close()
       noteEditor.close()
+      lineCutMenu.close()
       agentMenu.close()
       moreMenu.close()
       rowMenu.close()
@@ -1582,6 +1645,20 @@ Item {
           var id = rowMenu.meetingId
           rowMenu.visible = false
           meetingListPane.beginRename(id)
+        }
+      }
+
+      MeetingButton {
+        objectName: "rowMenuDuplicate"
+        theme: root.theme
+        visible: rowMenu.canDelete
+        width: rowMenuColumn.width
+        text: "Duplicate"
+        enabled: root.busy === ""
+        onClicked: {
+          var id = rowMenu.meetingId
+          rowMenu.close()
+          root.duplicateMeetingRequested(id)
         }
       }
 
@@ -1767,6 +1844,19 @@ Item {
         onClicked: {
           moreMenu.close()
           root.openShare()
+        }
+      }
+
+      MeetingButton {
+        objectName: "duplicateMeetingOption"
+        visible: root.canDeleteMeeting
+        theme: root.theme
+        width: moreColumn.width
+        text: "Duplicate meeting"
+        enabled: root.feed !== null && root.feed.meetingId !== "" && root.busy === ""
+        onClicked: {
+          moreMenu.close()
+          root.duplicateMeetingRequested(root.feed.meetingId)
         }
       }
 
@@ -2026,6 +2116,167 @@ Item {
             noteField.text = ""
             noteEditor.highlight = false
             noteEditor.save()
+          }
+        }
+      }
+    }
+  }
+
+  // Per-line Trim / Split menu on ended meetings, with an explicit
+  // confirmation step before cutting audio or splitting.
+  MeetingSurface {
+    id: lineCutMenu
+    objectName: "lineCutMenu"
+    theme: root.theme
+    visible: false
+    z: 10
+    width: Math.min(root.width - root.theme.lg * 2, 340)
+    height: lineCutColumn.implicitHeight + root.theme.padX * 2
+    y: anchorBottom + root.theme.xs + height <= root.height - root.theme.lg
+      ? anchorBottom + root.theme.xs
+      : Math.max(root.theme.lg, anchorTop - root.theme.xs - height)
+
+    property int segId: -1
+    property int lineIndex: -1
+    property real startMs: 0
+    property string lineText: ""
+    property real anchorTop: 0
+    property real anchorBottom: 0
+    // "", "start", "end", or "split" once the user clicks an action and must confirm.
+    property string pendingAction: ""
+
+    readonly property bool canStartHere: !(lineCutMenu.lineIndex === 0 && lineCutMenu.startMs <= 0)
+    readonly property bool canSplitHere: lineCutMenu.lineIndex > 0 && lineCutMenu.startMs > 0
+    readonly property string confirmMessage: {
+      if (lineCutMenu.pendingAction === "start")
+        return "Drop everything before " + root.clock(lineCutMenu.startMs)
+          + "? Retained audio before this line will be permanently cut. Duplicate the meeting first if you want a backup."
+      if (lineCutMenu.pendingAction === "end")
+        return "Drop everything after this line? Retained audio after this line will be permanently cut. Duplicate the meeting first if you want a backup."
+      if (lineCutMenu.pendingAction === "split")
+        return "Split this meeting at " + root.clock(lineCutMenu.startMs)
+          + "? Lines before this stay in this meeting; this line starts a new Part 2 meeting."
+      return ""
+    }
+
+    function openAt(line, anchor, lineIndex) {
+      lineCutMenu.segId = line.segId
+      lineCutMenu.lineIndex = lineIndex
+      lineCutMenu.startMs = line.startMs
+      lineCutMenu.lineText = line.text
+      lineCutMenu.pendingAction = ""
+      root.place(lineCutMenu, anchor)
+      lineCutMenu.visible = true
+      lineCutMenu.forceActiveFocus()
+    }
+
+    function close() {
+      lineCutMenu.pendingAction = ""
+      lineCutMenu.visible = false
+      root.forceActiveFocus()
+    }
+
+    function confirm() {
+      if (!root.feed || root.feed.meetingId === "" || lineCutMenu.segId < 0) return
+      var id = root.feed.meetingId
+      var seg = lineCutMenu.segId
+      var action = lineCutMenu.pendingAction
+      lineCutMenu.close()
+      if (action === "start") root.trimMeetingRequested(id, { startLine: seg })
+      else if (action === "end") root.trimMeetingRequested(id, { endLine: seg })
+      else if (action === "split") root.splitMeetingRequested(id, { atLine: seg })
+    }
+
+    Keys.onEscapePressed: lineCutMenu.close()
+    MouseArea { anchors.fill: parent; onClicked: lineCutMenu.forceActiveFocus() }
+
+    Column {
+      id: lineCutColumn
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.top: parent.top
+      anchors.margins: root.theme.padX
+      spacing: root.theme.sm
+
+      Text {
+        width: parent.width
+        text: "[" + root.clock(lineCutMenu.startMs) + "] “" + lineCutMenu.lineText + "”"
+        color: root.theme.dim
+        font.family: root.theme.fontFamily
+        font.pixelSize: root.theme.caption
+        elide: Text.ElideRight
+      }
+
+      Column {
+        width: parent.width
+        visible: lineCutMenu.pendingAction === ""
+        spacing: root.theme.xxs
+
+        MeetingButton {
+          objectName: "lineCutStart"
+          theme: root.theme
+          width: parent.width
+          text: "Start meeting here"
+          enabled: lineCutMenu.canStartHere && root.busy === ""
+          onClicked: lineCutMenu.pendingAction = "start"
+        }
+
+        MeetingButton {
+          objectName: "lineCutEnd"
+          theme: root.theme
+          width: parent.width
+          text: "End meeting here"
+          enabled: root.busy === ""
+          onClicked: lineCutMenu.pendingAction = "end"
+        }
+
+        Rectangle {
+          width: parent.width
+          height: 1
+          color: root.theme.alpha(root.theme.fg, 0.12)
+        }
+
+        MeetingButton {
+          objectName: "lineCutSplit"
+          theme: root.theme
+          width: parent.width
+          text: "Split meeting here"
+          enabled: lineCutMenu.canSplitHere && root.busy === ""
+          onClicked: lineCutMenu.pendingAction = "split"
+        }
+      }
+
+      Column {
+        width: parent.width
+        visible: lineCutMenu.pendingAction !== ""
+        spacing: root.theme.md
+
+        Text {
+          objectName: "lineCutConfirmText"
+          width: parent.width
+          text: lineCutMenu.confirmMessage
+          color: root.theme.fg
+          font.family: root.theme.fontFamily
+          font.pixelSize: root.theme.bodySmall
+          wrapMode: Text.WordWrap
+        }
+
+        Row {
+          spacing: root.theme.gap
+          MeetingButton {
+            objectName: "lineCutConfirm"
+            theme: root.theme
+            text: lineCutMenu.pendingAction === "split" ? "Confirm split" : "Confirm trim"
+            bordered: true
+            danger: true
+            enabled: root.busy === ""
+            onClicked: lineCutMenu.confirm()
+          }
+          MeetingButton {
+            objectName: "lineCutCancel"
+            theme: root.theme
+            text: "Cancel"
+            onClicked: lineCutMenu.pendingAction = ""
           }
         }
       }

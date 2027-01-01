@@ -1000,6 +1000,11 @@ pub struct MeetingSummary {
     /// Model used to generate
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// True when the meeting was trimmed or split after this summary was
+    /// generated, so the summary and action items may be out of date until
+    /// regenerated.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
 }
 
 /// One topic of a meeting summary, starting at a transcript time
@@ -2053,6 +2058,7 @@ mod tests {
             chapters: vec![],
             generated_at: Utc::now(),
             model: Some("claude".into()),
+            stale: false,
         }
     }
 
