@@ -1999,7 +1999,7 @@ A preset also sends each request the way that provider documents it:
 - **OpenAI** `gpt-transcribe` takes a `languages[]` list instead of `language`, so a language list in `[whisper] language` is sent whole, and sends `[whisper] remote_keywords` as repeated `keywords[]` hints. It returns no segment timestamps. OpenAI shuts down `whisper-1`, `gpt-4o-transcribe` and its translation endpoint on 2027-02-26, so the preset offers no translation.
 - **Together** treats a request without `language` as English, so `language = "auto"` is sent as `language=auto`.
 - **Mistral** rejects `language=auto` and doesn't document `prompt` or `response_format`, so voxtype leaves those fields out. Your `initial_prompt` is not sent to Mistral.
-- **AI API** documents `language` as a code such as `en`, so voxtype leaves the field out for `language = "auto"`. It returns no segment timestamps for `whisper-large-v3`. Your recording goes to AI API and on to the company that runs the model. Files can be up to 25 MB.
+- **AI API** documents `language` as a code such as `en`, so voxtype leaves the field out for `language = "auto"`. It returns no segment timestamps for `whisper-large-v3`. Your recording goes to AI API (aiapi.network), which sends it to independent AI providers. They run the models or pass requests on to other companies. Files can be up to 25 MB.
 
 With `translate = true`, a provider without translation is a configuration error at startup rather than a silent transcription.
 
