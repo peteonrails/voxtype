@@ -1073,19 +1073,35 @@ external_trigger_silence_timeout_secs = 2.0  # stop 2s after the user stops talk
 ### external_trigger_speech_threshold_dbfs
 
 **Type:** Float
-**Default:** `-40.0`
+**Default:** `-20.0`
 **Required:** No
 
 Peak level, in dBFS, at or above which a frame counts as speech for
 `external_trigger_silence_timeout_secs`. Only meaningful when that option is
-set. `-40.0` is a reasonable quiet-room default; raise it (toward `0.0`) on
+set. `-20.0` sits clearly above the noise floor of typical laptop microphones and still catches normal dictation speech; raise it (toward `0.0`) on
 a noisy mic that never reads as silent, or lower it (more negative) if soft
-speech isn't resetting the silence timer.
+speech isn't resetting the silence timer. A frame counts as speech only once a short burst sustains the level, so a single spike does not reset the timer.
 
 ```toml
 [audio]
 external_trigger_silence_timeout_secs = 2.0
-external_trigger_speech_threshold_dbfs = -35.0  # less sensitive, noisier room
+external_trigger_speech_threshold_dbfs = -10.0  # less sensitive, noisier room
+```
+
+### external_trigger_stop_command
+
+**Type:** String (shell command)
+**Default:** unset
+**Required:** No
+
+A shell command that runs whenever a recording started with `voxtype record start` ends, for any reason: an explicit `record stop` or `record toggle`, `external_trigger_silence_timeout_secs` firing, or the `max_duration_secs` cap. It never runs for hotkey-driven push-to-talk or toggle recordings.
+
+An external-trigger integration, such as a wake-word daemon or a voice assistant plugin, usually starts a recording and then waits to be told to stop it. Once the silence timeout can end the session on its own, the integration has no way to know. Point this command at whatever re-signals your integration.
+
+```toml
+[audio]
+external_trigger_silence_timeout_secs = 2.0
+external_trigger_stop_command = "omarchy-shell -q io.github.spencerbull.omapilot voiceToggle"
 ```
 
 ### duck_media_volume_percent
@@ -1650,6 +1666,22 @@ Environment variable: `VOXTYPE_GPU_REQUIRED`. CLI flag: `--gpu-required`.
 ```toml
 [whisper]
 gpu_required = true  # never transcribe on the CPU
+```
+
+### flash_attention
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+
+Enable flash attention for GPU inference. It reduces memory bandwidth pressure in the attention layers, which lowers memory use and speeds up transcription on a compatible GPU backend (CUDA or Vulkan). It has no effect on CPU-only inference.
+
+Environment variable: `VOXTYPE_FLASH_ATTENTION`. CLI flag: `--flash-attention`.
+
+**Example:**
+```toml
+[whisper]
+flash_attention = true
 ```
 
 ### context_window_optimization
@@ -4057,6 +4089,38 @@ If focus moved to a different window during transcription, if the original or ac
 
 When `false` (the default), paste behavior is unchanged.
 
+### wait_for_modifier_release
+
+**Type:** Boolean
+**Default:** `true`
+**Required:** No
+
+Hold typed output until Ctrl, Alt, Shift and Super are all released. Without this, a modifier you are still holding when the transcript arrives combines with the typed letters, so text can trigger compositor or application keybindings (for example Super+X or Ctrl+W).
+
+The guard reads the keyboard state from `/dev/input`, which needs membership in the `input` group. Without that access the guard is skipped and output proceeds as before. The wait applies only when the driver chain synthesizes keystrokes, so clipboard and file output never wait, and the native `uinput` driver does not use it. Compositor submaps from `voxtype setup compositor` avoid the problem without that access (see [Modifier Key Interference](TROUBLESHOOTING.md#modifier-key-interference-hyprlandswayriver)).
+
+CLI flags: `--wait-for-modifier-release` and `--no-wait-for-modifier-release`.
+
+```toml
+[output]
+wait_for_modifier_release = false  # type immediately, even with modifiers held
+```
+
+### modifier_release_timeout_ms
+
+**Type:** Integer (milliseconds)
+**Default:** `750`
+**Required:** No
+
+How long `wait_for_modifier_release` waits for held modifiers before giving up and falling back to clipboard output, so a stuck modifier cannot block delivery of the transcript. When the wait times out, keystroke drivers are skipped, the transcript goes to the clipboard and a notification says so. Only meaningful when `wait_for_modifier_release` is `true`.
+
+CLI flag: `--modifier-release-timeout-ms`.
+
+```toml
+[output]
+modifier_release_timeout_ms = 1500  # wait up to 1.5 seconds
+```
+
 ```toml
 [output]
 mode = "paste"
@@ -6410,6 +6474,38 @@ Maximum number of speakers to detect.
 
 Cosine similarity a voice must reach to join an existing speaker. Lower merges more (fewer speakers), higher splits more. 0.20 to 0.30 is the useful range. If one remote voice shows up as both "Remote 1" and "Remote 2" under `"hybrid"`, lower it; if two people share one name, raise it.
 
+### vad_window_secs
+
+**Type:** Float (seconds)
+**Default:** `4.0`
+**Required:** No (used by the `"ml"` and `"hybrid"` backends)
+
+Length of the sub-windows that each speech segment is cut into before it is fed to the speaker embedder. Longer windows give the embedder more speech per voiceprint. Accepts 0.1 to 30.
+
+### vad_hop_secs
+
+**Type:** Float (seconds)
+**Default:** `2.0`
+**Required:** No (used by the `"ml"` and `"hybrid"` backends)
+
+How far apart consecutive sub-windows start. A hop smaller than `vad_window_secs` makes the windows overlap. Accepts 0.05 to 30.
+
+### vad_rms_floor
+
+**Type:** Float (0.0 to 1.0)
+**Default:** `0.005`
+**Required:** No (used by the `"ml"` and `"hybrid"` backends)
+
+RMS level below which a sub-window counts as silence and is skipped instead of embedded. Raise it if room noise is being assigned to a speaker.
+
+```toml
+[meeting.diarization]
+backend = "hybrid"
+vad_window_secs = 4.0
+vad_hop_secs = 2.0
+vad_rms_floor = 0.005
+```
+
 ---
 
 ## [meeting.summary]
@@ -7201,7 +7297,7 @@ See [User Manual - Waybar Integration](USER_MANUAL.md#with-waybar-status-indicat
 
 ## CLI Overrides
 
-Most configuration options can be overridden via command line:
+Most configuration options can be overridden via command line. `voxtype --help` lists every flag, and `voxtype config schema` lists every key:
 
 | Config Option | CLI Flag |
 |--------------|----------|
@@ -7225,6 +7321,38 @@ Most configuration options can be overridden via command line:
 | api.max_audio_secs | `--api-max-audio-secs` |
 | api.max_queued_requests | `--api-max-queued-requests` |
 | api.api_key_file | `--api-key-file` |
+| whisper.secondary_model | `--secondary-model` |
+| hotkey.model_modifier | `--model-modifier` |
+| hotkey.cancel_key | `--cancel-key` |
+| whisper.gpu_isolation | `--gpu-isolation` |
+| whisper.gpu_device | `--gpu-device` |
+| whisper.flash_attention | `--flash-attention` |
+| whisper.context_window_optimization | `--no-whisper-context-optimization` (disables it) |
+| xai.format | `--xai-format[=BOOL]` |
+| xai.timeout_secs | `--xai-timeout-secs` |
+| audio.device | `--audio-device` |
+| audio.feedback.enabled | `--audio-feedback`, `--no-audio-feedback` |
+| audio.pause_media | `--pause-media` |
+| audio.duck_media | `--duck-media` |
+| audio.duck_media_volume_percent | `--duck-media-volume` |
+| audio.duck_media_fade_ms | `--duck-media-fade-ms` |
+| vad.min_speech_duration_ms | `--vad-min-speech-ms` |
+| output.restore_clipboard_delay_ms | `--restore-clipboard-delay-ms` |
+| output.fallback_to_clipboard | `--fallback-to-clipboard`, `--no-fallback-to-clipboard` |
+| output.file_path | `--file-path` |
+| output.file_mode | `--file-mode` |
+| output.type_delay_ms | `--type-delay` |
+| output.dotool_xkb_layout | `--dotool-xkb-layout` |
+| output.dotool_xkb_variant | `--dotool-xkb-variant` |
+| output.eitype_xkb_layout | `--eitype-xkb-layout` |
+| output.eitype_xkb_variant | `--eitype-xkb-variant` |
+| output.wait_for_modifier_release | `--wait-for-modifier-release`, `--no-wait-for-modifier-release` |
+| output.modifier_release_timeout_ms | `--modifier-release-timeout-ms` |
+| output.pre_recording_command | `--pre-recording-command` |
+| output.pre_output_command | `--pre-output-command` |
+| output.post_output_command | `--post-output-command` |
+| output.shift_enter_newlines | `--shift-enter-newlines`, `--no-shift-enter-newlines` |
+| output.append_text | `--append-text` |
 | Verbosity | `-v`, `-vv`, `-q` |
 
 **Example:**
@@ -7720,6 +7848,7 @@ margin_px = 24               # gap from the screen edges, logical pixels
 top_margin = 0.85            # centered positions: top edge as a fraction
                              # of the output's height (like swayosd)
 waveform_gain = 10.0         # waveform sensitivity, 10 = neutral
+waveform_window_secs = 3.0   # seconds of audio the waveform shows (0.5 to 30)
 peak_decay_db_per_sec = 6.0  # how fast the level meter's held-peak tick falls
 opacity = 0.95               # GTK4 card opacity, constant while shown
 ```

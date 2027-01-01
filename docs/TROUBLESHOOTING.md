@@ -2152,7 +2152,10 @@ journalctl --user -u voxtype | grep -i "gpu strike\|died during GPU"
 
 1. Update the graphics driver. A changed driver lifts the quarantine by itself
    at the next daemon start.
-2. If the GPU keeps crashing, pin the engine to the CPU instead
+2. If you fixed the cause without changing the driver, run
+   `voxtype setup gpu --retry` to use the GPU again, then restart the daemon
+   with `systemctl --user restart voxtype`.
+3. If the GPU keeps crashing, pin the engine to the CPU instead
    (`<engine>.gguf_backend = "cpu"` or `[inference]` CPU selection) and report
    the crash with the output of `voxtype info accel`.
 

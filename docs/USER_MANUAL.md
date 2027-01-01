@@ -61,6 +61,7 @@ voxtype setup calibrate
 voxtype setup calibrate --dry-run
 voxtype setup calibrate --candidates whisper:base.en,parakeet:parakeet-ultra-Q8_0.gguf
 voxtype setup calibrate --phrases "Check the schedule,Send the notes" --json
+voxtype setup calibrate --allow-download    # Also fetch shortlisted models that are not installed yet
 ```
 
 How it works:
@@ -108,6 +109,7 @@ voxtype setup migrate --profile work --accept format-gguf --yes
 voxtype setup migrate --decline                      # keep current config (stored in state, not config.toml)
 voxtype setup migrate --cleanup                      # explicitly delete unused 1.x model files from models_dir
 voxtype setup migrate --cleanup-binaries             # clean up user-writable 1.x binaries/shims/systemd overrides
+voxtype setup migrate --cleanup-binaries --elevate   # also remove unowned root-owned 1.x shims (one pkexec prompt)
 voxtype setup migrate --json                         # machine-readable status + legacy_artifacts
 ```
 
@@ -598,6 +600,24 @@ Display the current configuration.
 voxtype config
 ```
 
+Change one value in the config file without editing it by hand. The key must be one that `voxtype config schema` lists, and the value is type-checked before anything is written. Comments and other settings are preserved.
+
+```bash
+voxtype config set hotkey.key F13
+voxtype config set --json audio.feedback.volume 0.6   # Result as JSON, for scripts
+echo "$VALUE" | voxtype config set --stdin whisper.initial_prompt   # Read the value from stdin
+```
+
+`--stdin` reads the value from standard input instead of the command line, so a secret never appears in the process list. Other helpers take the same validated path:
+
+```bash
+voxtype config select-model parakeet parakeet-ultra-Q8_0.gguf  # Set engine and model in one write
+voxtype config select-model gguf Qwen3-ASR-0.6B-Q8_0.gguf --keep-source   # Leave [dictation] source alone
+voxtype config validate-selection --require-idle   # Check the active engine and model; refuse while the daemon is busy
+```
+
+`--keep-source` makes the model the local setup's without moving `[dictation] source`, so dictation keeps using the cloud when it is on Voxtype Cloud. `--require-idle` makes `validate-selection` refuse while a running daemon is busy or its idle state cannot be verified.
+
 ### `voxtype settings`
 
 Open the graphical settings. On Omarchy this is the Settings panel. On GNOME,
@@ -966,8 +986,8 @@ it transcribes on the CPU for the next 10 minutes. You get a notification
 saying so, and `voxtype info accel` and `voxtype status --format json
 --extended` (the `gpu_quarantine` field and the tooltip) show why. A second
 crash within 24 hours on the same driver keeps the GPU off until the driver
-changes (a kernel, Mesa or NVIDIA update) or you reset the quarantine and
-restart the daemon. See
+changes (a kernel, Mesa or NVIDIA update) or you reset the quarantine with
+`voxtype setup gpu --retry` and restart the daemon. See
 [TROUBLESHOOTING.md](TROUBLESHOOTING.md#voxtype-switched-to-the-cpu-after-a-gpu-crash).
 
 ### `voxtype setup dms`
@@ -1231,6 +1251,56 @@ file_mode = "append"
 For persistent file output without the CLI flag, use `mode = "file"` with `file_path` in your config. See [Configuration Reference](CONFIGURATION.md) for details.
 
 This command is designed for use with compositor keybindings (Hyprland, Sway) instead of the built-in hotkey detection. See [Compositor Keybindings](#compositor-keybindings) for setup instructions.
+
+### `voxtype dictate` and `--oneshot`
+
+Dictate without a daemon. Nothing stays resident between dictations, so idle memory use is zero. This suits laptops, and machines where you dictate now and then.
+
+```bash
+voxtype dictate toggle    # Start recording, or stop, transcribe and deliver if already recording
+voxtype dictate start     # Start recording
+voxtype dictate stop      # Stop, transcribe and deliver the text
+voxtype dictate cancel    # Discard the recording without transcribing
+voxtype dictate status    # Print "recording" or "idle" (add --json for {"state":"idle"})
+```
+
+`--oneshot` is the same thing from the familiar commands. `voxtype --oneshot record toggle` and `voxtype record --oneshot toggle` both run `voxtype dictate toggle`, and `voxtype --oneshot status` reports the same state as `voxtype dictate status`.
+
+`start` opens the microphone at once, so you can speak right away, and loads the model in the background while you talk. Running `stop` (or pressing the toggle again) finishes the transcription, delivers the text with your configured output driver, and exits. A background recorder process does the work, so `start` returns as soon as recording has begun. Running `start` while a recording is already active does nothing and exits 0.
+
+A new recording can start while the previous one is still transcribing. The text is still delivered in the order you spoke it.
+
+The recording state lives in two lock files in the runtime directory, `dictate.lock` and `dictate.turn`. The kernel releases them if a recorder crashes, so a crash never leaves a stale lock behind.
+
+**Per-dictation options.** `voxtype dictate start` and `toggle` take the following flags. `voxtype record start` and `toggle` accept the same flags when you use `--oneshot`, plus the output, auto-submit and post-processing overrides that `voxtype record` supports.
+
+| Flag | Effect |
+|------|--------|
+| `--stdout` | Print the transcript to stdout instead of typing it. Runs in the foreground until you stop it. |
+| `--exec CMD...` | Run a command with the transcript appended as its last argument. |
+| `--output-mode MODE` | Override `[output] mode` for this dictation: `type`, `clipboard`, `paste` or `file`. |
+| `--file PATH` | Write the transcript to a file (implies `--output-mode file`). |
+| `--model MODEL` | Use another model for this dictation. |
+| `--language LANG` | Transcribe in another language, for example `de` or `auto`. |
+| `--profile NAME` | Use a named [profile](#profiles). |
+| `--foreground` | Stay in the foreground instead of detaching a background recorder. |
+| `--no-vad` | Skip voice activity detection for this dictation. |
+| `--no-feedback` | Silence the audio cues for this dictation. |
+
+```bash
+voxtype dictate start --stdout                  # Print the transcript in your terminal
+voxtype dictate toggle --exec notify-send Dictation
+voxtype dictate start --output-mode paste
+voxtype --model base.en dictate toggle          # Top-level flags work too
+```
+
+**Compositor keybinding:**
+
+```
+bind = SUPER, V, exec, voxtype dictate toggle
+```
+
+Limits: `voxtype record recover` needs the daemon, because cancelled audio is kept in daemon memory only, so it fails with `--oneshot`. Set `hotkey.enabled = false` when you use compositor keybindings instead of the built-in hotkey, since no daemon is running to listen for it.
 
 ### `voxtype learn`
 
@@ -1970,6 +2040,7 @@ downloads. Start its free tier with:
 ```bash
 voxtype cloud trial            # explains the device ID, asks, then switches to the cloud
 voxtype cloud trial --bridge   # only while the local model downloads, then local
+voxtype cloud trial --no-activate   # start the trial but leave the config unchanged
 systemctl --user restart voxtype
 ```
 
@@ -4676,6 +4747,7 @@ acceleration, and model residency.
 ```bash
 voxtype advise                             # Human-readable report (read-only)
 voxtype advise --json                      # Machine-readable report for scripts/UI
+voxtype advise --show-dismissed            # Include dismissed and snoozed suggestions
 voxtype advise review <ID>                 # Preview exact config diff
 voxtype advise apply <ID>                  # Apply change (preserves comments)
 voxtype advise dismiss <ID>                # Hide until observed evidence changes
