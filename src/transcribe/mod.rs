@@ -63,6 +63,9 @@ pub struct TimedSegment {
     pub start_secs: f32,
     /// End time in seconds relative to the audio input
     pub end_secs: f32,
+    /// Word-level timings inside this segment, when supplied by the engine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<lines::TimedWord>,
 }
 
 /// Per-request options from the local speech-to-text API (`[api]`). Each is
@@ -121,6 +124,7 @@ pub trait Transcriber: Send + Sync {
                 text: text.to_string(),
                 start_secs: 0.0,
                 end_secs: duration,
+                words: Vec::new(),
             }])
         }
     }
@@ -1166,6 +1170,7 @@ mod tests {
                 text: "hello world".into(),
                 start_secs: 0.0,
                 end_secs: 2.0,
+                words: Vec::new(),
             }]
         );
         assert!(Stub("   ").transcribe_timed(&audio).unwrap().is_empty());

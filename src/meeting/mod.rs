@@ -70,7 +70,7 @@ pub mod worker;
 pub use chunk::{ChunkBuffer, ChunkConfig, ChunkProcessor, ProcessedChunk, VoiceActivityDetector};
 pub use data::{
     ActionItem, AudioSource, MeetingData, MeetingId, MeetingMetadata, MeetingStatus,
-    MeetingSummary, SegmentAnnotation, Transcript, TranscriptGap, TranscriptSegment,
+    MeetingSummary, SegmentAnnotation, SegmentWord, Transcript, TranscriptGap, TranscriptSegment,
 };
 pub use events::{DiarizationInfo, MeetingEventHub, MeetingHudState};
 pub use export::{export_meeting, export_meeting_to_file, ExportFormat, ExportOptions};
@@ -2065,9 +2065,13 @@ impl MeetingDaemon {
             let context = self.last_chunk_text.get(&source).cloned();
             for segment in &mut result.segments {
                 if !segment.text.is_empty() {
-                    segment.text = post_processor
+                    let processed = post_processor
                         .process_with_context(&segment.text, context.as_deref())
                         .await;
+                    if processed != segment.text {
+                        segment.text = processed;
+                        segment.words.clear();
+                    }
                 }
             }
             // Update context for next chunk (per source), using the last non-empty
@@ -2090,6 +2094,7 @@ impl MeetingDaemon {
                 );
                 tracing::debug!("Collapsed line: {:?}", collapsed);
                 segment.text = collapsed;
+                segment.words.clear();
             }
         }
 
@@ -2106,11 +2111,18 @@ impl MeetingDaemon {
             }
         }
 
-        // Run diarization on the transcribed segments
+        // Run diarization on the transcribed segments, allowing frame-level
+        // diarizers to split lines at internal speaker changes when word
+        // timings are available (#1300).
         if let Some(ref diarizer) = self.diarizer {
             if !result.segments.is_empty() {
-                let diarized =
-                    diarizer.diarize(&samples, source, start_offset_ms, &result.segments);
+                let diarized = diarizer.diarize_segments(
+                    &samples,
+                    source,
+                    start_offset_ms,
+                    &mut result.segments,
+                    &mut self.next_segment_id,
+                );
                 for (seg, diar) in result.segments.iter_mut().zip(diarized.iter()) {
                     seg.speaker_id = Some(diar.speaker.display_name());
                     seg.confidence = Some(diar.confidence);
@@ -3303,6 +3315,7 @@ mod tests {
                         text: text.clone(),
                         start_secs: first as f32 * 0.03,
                         end_secs: (last + 1) as f32 * 0.03,
+                        words: Vec::new(),
                     });
                 }
             }
@@ -5507,5 +5520,110 @@ mod tests {
 
         let state = state.finalize();
         assert!(state.is_idle());
+    }
+
+    /// Issue #1300 end-to-end: a word-timed remote chunk containing an
+    /// unpunctuated speaker handoff (< 500 ms pause) splits into two distinct
+    /// transcript segments with unique IDs and accurate speaker labels.
+    #[tokio::test]
+    async fn meeting_daemon_splits_unpunctuated_remote_line_at_speaker_change() {
+        use crate::transcribe::lines::{lines_from_words, TimedWord};
+        use diarization::hybrid::HybridDiarizer;
+        use diarization::sortformer::{tests::FakeStream, SortformerDiarizer};
+
+        struct HandoffTranscriber;
+
+        impl Transcriber for HandoffTranscriber {
+            fn short_clips_are_cheap(&self) -> bool {
+                true
+            }
+
+            fn transcribe(&self, _samples: &[f32]) -> std::result::Result<String, TranscribeError> {
+                unreachable!("meeting chunks use transcribe_timed")
+            }
+
+            fn transcribe_timed(
+                &self,
+                _samples: &[f32],
+            ) -> std::result::Result<Vec<crate::transcribe::TimedSegment>, TranscribeError>
+            {
+                let words = vec![
+                    TimedWord {
+                        text: "Can".into(),
+                        start_secs: 0.2,
+                        end_secs: 0.5,
+                    },
+                    TimedWord {
+                        text: "you".into(),
+                        start_secs: 0.52,
+                        end_secs: 0.8,
+                    },
+                    TimedWord {
+                        text: "deploy".into(),
+                        start_secs: 0.82,
+                        end_secs: 1.3,
+                    },
+                    TimedWord {
+                        text: "today".into(),
+                        start_secs: 1.32,
+                        end_secs: 1.8,
+                    },
+                    TimedWord {
+                        text: "yes".into(),
+                        start_secs: 2.05,
+                        end_secs: 2.4,
+                    },
+                    TimedWord {
+                        text: "I".into(),
+                        start_secs: 2.42,
+                        end_secs: 2.6,
+                    },
+                    TimedWord {
+                        text: "can".into(),
+                        start_secs: 2.62,
+                        end_secs: 3.0,
+                    },
+                ];
+                Ok(lines_from_words(&words))
+            }
+        }
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let config = MeetingConfig {
+            enabled: true,
+            chunk_duration_secs: 30,
+            storage: StorageConfig {
+                storage_path: dir.path().to_path_buf(),
+                retain_audio: false,
+                max_meetings: 0,
+                my_name: None,
+            },
+            ..Default::default()
+        };
+        let stream = FakeStream::new(&[(0, 0, 1_900), (1, 2_000, 3_500)]);
+        let diarizer = Box::new(HybridDiarizer::new(Box::new(SortformerDiarizer::new(
+            Box::new(stream),
+        ))));
+        let (tx, _events) = event_channel();
+        let mut daemon =
+            MeetingDaemon::for_test(config, Arc::new(HandoffTranscriber), Some(diarizer), tx);
+        daemon
+            .start(Some("Deploy Sync".to_string()), None)
+            .await
+            .unwrap();
+
+        let loopback = track(4.0, &[(0.0, 4.0)]);
+        let mic = vec![0.0; loopback.len()];
+        daemon.process_pair(mic, loopback).await;
+
+        let meeting = daemon.current_meeting.as_ref().unwrap();
+        let segs = &meeting.transcript.segments;
+        assert_eq!(segs.len(), 2, "{segs:?}");
+        assert_ne!(segs[0].id, segs[1].id);
+        assert_eq!(segs[0].speaker_id.as_deref(), Some("Remote 1"));
+        assert_eq!(segs[0].text, "Can you deploy today");
+        assert_eq!(segs[1].speaker_id.as_deref(), Some("Remote 2"));
+        assert_eq!(segs[1].text, "yes I can");
+        assert!(segs[0].end_ms < segs[1].start_ms);
     }
 }

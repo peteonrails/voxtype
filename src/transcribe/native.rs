@@ -1915,6 +1915,7 @@ fn lines(text: &str, words: &[TimedWord], duration_secs: f32) -> Vec<TimedSegmen
         text: text.to_string(),
         start_secs: 0.0,
         end_secs: duration_secs,
+        words: Vec::new(),
     }]
 }
 

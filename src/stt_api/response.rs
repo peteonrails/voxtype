@@ -142,11 +142,13 @@ mod tests {
                     text: "Hello there.".into(),
                     start_secs: 0.0,
                     end_secs: 1.5,
+                    words: Vec::new(),
                 },
                 TimedSegment {
                     text: " General Kenobi.".into(),
                     start_secs: 1.5,
                     end_secs: 3725.25,
+                    words: Vec::new(),
                 },
             ],
             duration_secs: 3725.3,

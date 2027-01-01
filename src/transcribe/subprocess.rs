@@ -415,6 +415,7 @@ impl Transcriber for SubprocessTranscriber {
                 text: text.trim().to_string(),
                 start_secs: 0.0,
                 end_secs: duration,
+                words: Vec::new(),
             }]),
             _ => Ok(Vec::new()),
         }

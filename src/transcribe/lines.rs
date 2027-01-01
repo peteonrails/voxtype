@@ -7,7 +7,7 @@
 use super::TimedSegment;
 
 /// One word and when it was spoken, in seconds from the start of the clip.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TimedWord {
     pub text: String,
     pub start_secs: f32,
@@ -20,12 +20,32 @@ pub struct TimedWord {
 /// breaks the line.
 pub const LINE_PAUSE_SECS: f32 = 0.5;
 
+/// Join word tokens into a single transcript line, attaching punctuation-only
+/// tokens to the previous word without an intervening space.
+pub fn join_words<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+    let mut text = String::new();
+    for raw in words {
+        let piece = raw.trim();
+        if piece.is_empty() {
+            continue;
+        }
+        if !text.is_empty() && !piece.chars().all(|c| c.is_ascii_punctuation()) {
+            text.push(' ');
+        }
+        text.push_str(piece);
+    }
+    text
+}
+
 /// Lines from timed words: a new line after a word ending a sentence (. ? !)
 /// and after a pause of [`LINE_PAUSE_SECS`]. A line runs from its first word's
-/// start to its last word's end; one with no letters or digits is dropped.
+/// start to its last word's end and retains its constituent [`TimedWord`]s so
+/// downstream diarization can split at internal speaker changes; a line with
+/// no letters or digits is dropped.
 pub fn lines_from_words(words: &[TimedWord]) -> Vec<TimedSegment> {
     let mut lines = Vec::new();
     let mut text = String::new();
+    let mut line_words: Vec<TimedWord> = Vec::new();
     let mut start = 0.0f32;
     for (i, word) in words.iter().enumerate() {
         let piece = word.text.trim();
@@ -38,6 +58,11 @@ pub fn lines_from_words(words: &[TimedWord]) -> Vec<TimedSegment> {
             text.push(' ');
         }
         text.push_str(piece);
+        line_words.push(TimedWord {
+            text: piece.to_string(),
+            start_secs: word.start_secs,
+            end_secs: word.end_secs.max(word.start_secs),
+        });
         let sentence_end = piece.ends_with(['.', '?', '!']);
         let pause = words
             .get(i + 1)
@@ -48,9 +73,11 @@ pub fn lines_from_words(words: &[TimedWord]) -> Vec<TimedSegment> {
                     text: std::mem::take(&mut text),
                     start_secs: start,
                     end_secs: word.end_secs.max(start),
+                    words: std::mem::take(&mut line_words),
                 });
             }
             text.clear();
+            line_words.clear();
         }
     }
     lines
@@ -90,24 +117,33 @@ mod tests {
             ("3.5", 3.25, 3.70),
             ("ships?", 3.72, 4.10),
         ]);
+        let lines = lines_from_words(&w);
         assert_eq!(
-            spans(&lines_from_words(&w)),
+            spans(&lines),
             vec![
                 ("Okay, let's start.", 0.40, 1.40),
                 ("The build passed", 1.52, 2.30),
                 ("so 3.5 ships?", 3.10, 4.10),
             ]
         );
+        assert_eq!(lines[0].words.len(), 3);
+        assert_eq!(lines[1].words.len(), 3);
+        assert_eq!(lines[2].words.len(), 3);
+        for line in &lines {
+            assert_eq!(
+                join_words(line.words.iter().map(|w| w.text.as_str())),
+                line.text
+            );
+        }
     }
 
     #[test]
     fn short_gaps_and_wordless_lines() {
         // A 0.4 s gap is not a pause; punctuation rows join without a space.
         let w = words(&[("yes", 0.0, 0.3), ("right", 0.7, 1.0), (".", 1.0, 1.05)]);
-        assert_eq!(
-            spans(&lines_from_words(&w)),
-            vec![("yes right.", 0.0, 1.05)]
-        );
+        let lines = lines_from_words(&w);
+        assert_eq!(spans(&lines), vec![("yes right.", 0.0, 1.05)]);
+        assert_eq!(lines[0].words, w);
         assert!(lines_from_words(&words(&[("...", 0.0, 0.2)])).is_empty());
         assert!(lines_from_words(&words(&[(" ", 0.0, 0.2)])).is_empty());
         assert!(lines_from_words(&[]).is_empty());

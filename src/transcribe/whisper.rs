@@ -728,6 +728,10 @@ impl WhisperFlow {
                     for mut seg in chunk_segments {
                         seg.start_secs += chunk_start_secs;
                         seg.end_secs += chunk_start_secs;
+                        for w in &mut seg.words {
+                            w.start_secs += chunk_start_secs;
+                            w.end_secs += chunk_start_secs;
+                        }
                         all_segments.push(seg);
                     }
                 }
@@ -890,6 +894,7 @@ pub(super) fn timed_segments(raw: &[RawSegment], duration_secs: f32) -> Vec<Time
                 text: text.to_string(),
                 start_secs: start,
                 end_secs: end,
+                words: Vec::new(),
             })
         })
         .collect()

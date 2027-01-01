@@ -316,16 +316,38 @@ impl Diarizer for CrowdPolicy {
         chunk_start_ms: u64,
         transcript_segments: &[TranscriptSegment],
     ) -> Vec<DiarizedSegment> {
+        let mut segs = transcript_segments.to_vec();
+        let mut next_id = segs
+            .iter()
+            .map(|s| s.id)
+            .max()
+            .map_or(0, |m| m.saturating_add(1));
+        self.diarize_segments(samples, source, chunk_start_ms, &mut segs, &mut next_id)
+    }
+
+    fn diarize_segments(
+        &self,
+        samples: &[f32],
+        source: AudioSource,
+        chunk_start_ms: u64,
+        segments: &mut Vec<TranscriptSegment>,
+        next_segment_id: &mut u32,
+    ) -> Vec<DiarizedSegment> {
         let live = lock(&self.state).switched.is_none();
-        // Before the switch L2 labels and the shadow listens; after it, L2
-        // stops.
+        // Before the switch L2 labels (and may split lines at word-level
+        // speaker changes) and the shadow listens on the resulting segments;
+        // after the switch, L2 stops.
         let l2_out = live.then(|| {
             self.l2
-                .diarize(samples, source, chunk_start_ms, transcript_segments)
+                .diarize_segments(samples, source, chunk_start_ms, segments, next_segment_id)
         });
-        let shadow_out = self
-            .shadow
-            .diarize(samples, source, chunk_start_ms, transcript_segments);
+        let shadow_out = if live {
+            self.shadow
+                .diarize(samples, source, chunk_start_ms, segments)
+        } else {
+            self.shadow
+                .diarize_segments(samples, source, chunk_start_ms, segments, next_segment_id)
+        };
         let shadow_merges = self.shadow.merge_similar_speakers();
 
         let mut state = lock(&self.state);
@@ -381,8 +403,8 @@ impl Diarizer for CrowdPolicy {
             }
         }
 
-        let mut out = Vec::with_capacity(transcript_segments.len());
-        for (i, seg) in transcript_segments.iter().enumerate() {
+        let mut out = Vec::with_capacity(segments.len());
+        for (i, seg) in segments.iter().enumerate() {
             let l2 = l2_out
                 .as_ref()
                 .and_then(|o| o.get(i))
@@ -426,9 +448,7 @@ impl Diarizer for CrowdPolicy {
 
         if live {
             let flag = self.l2.take_notice();
-            let at = transcript_segments
-                .last()
-                .map_or(chunk_start_ms, |s| s.end_ms);
+            let at = segments.last().map_or(chunk_start_ms, |s| s.end_ms);
             let flagged = flag.is_some();
             // Until a switch, a flag only shows its note.
             if let Some(note) = flag {
@@ -456,13 +476,13 @@ impl Diarizer for CrowdPolicy {
             // This chunk's lines were labelled before the switch; give them
             // the shadow's labels too.
             if state.switched.is_some() {
-                let n = transcript_segments.len();
+                let n = segments.len();
                 let start = state.lines.len() - n;
                 for (j, d) in out.iter_mut().enumerate() {
                     let shown = state.lines[start + j].shown;
                     d.speaker = shown.map(SpeakerId::Auto).unwrap_or(SpeakerId::Unknown);
                 }
-                let ids: Vec<u32> = transcript_segments.iter().map(|s| s.id).collect();
+                let ids: Vec<u32> = segments.iter().map(|s| s.id).collect();
                 state.relabels.retain(|(id, _)| !ids.contains(id));
             }
         }

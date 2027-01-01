@@ -915,16 +915,19 @@ mod tests {
                 start_secs: 0.0,
                 end_secs: 2.1,
                 text: "Hello vox type".into(),
+                words: Vec::new(),
             },
             transcribe::TimedSegment {
                 start_secs: 2.4,
                 end_secs: 4.2,
                 text: "   ".into(),
+                words: Vec::new(),
             },
             transcribe::TimedSegment {
                 start_secs: 2.4,
                 end_secs: 4.2,
                 text: "how are you question mark".into(),
+                words: Vec::new(),
             },
         ];
 

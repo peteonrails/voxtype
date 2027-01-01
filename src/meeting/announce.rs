@@ -572,6 +572,7 @@ impl Window {
             Verdict::Rewrite(rest) => {
                 changed += 1;
                 seg.text = rest;
+                seg.words.clear();
                 true
             }
         });

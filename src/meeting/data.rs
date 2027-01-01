@@ -79,6 +79,16 @@ pub struct SegmentAnnotation {
     pub highlight: bool,
 }
 
+/// One word with meeting-relative millisecond timings, carried in memory until
+/// speaker assignment so diarizers can split a line at an internal speaker
+/// change. Omitted when persisting `transcript.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentWord {
+    pub text: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
 /// A single transcript segment with timing and speaker info
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TranscriptSegment {
@@ -121,6 +131,11 @@ pub struct TranscriptSegment {
     pub confidence: Option<f32>,
     /// Chunk number this segment belongs to
     pub chunk_id: u32,
+    /// Word-level timings on the meeting timeline, when supplied by the
+    /// transcription engine. Used in memory to split lines at internal speaker
+    /// changes during diarization; omitted from saved JSON.
+    #[serde(skip)]
+    pub words: Vec<SegmentWord>,
 }
 
 impl TranscriptSegment {
@@ -140,6 +155,7 @@ impl TranscriptSegment {
             deleted: false,
             confidence: None,
             chunk_id,
+            words: Vec::new(),
         }
     }
 

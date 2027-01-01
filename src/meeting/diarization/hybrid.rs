@@ -79,26 +79,28 @@ impl HybridDiarizer {
         &self,
         samples: &[f32],
         chunk_start_ms: u64,
-        transcript_segments: &[TranscriptSegment],
+        segments: &mut Vec<TranscriptSegment>,
+        next_segment_id: &mut u32,
     ) -> Vec<DiarizedSegment> {
-        let clustered = self.remote.diarize(
+        let clustered = self.remote.diarize_segments(
             samples,
             AudioSource::Loopback,
             chunk_start_ms,
-            transcript_segments,
+            segments,
+            next_segment_id,
         );
 
         let Ok(mut state) = self.state.lock() else {
             tracing::warn!("Hybrid diarizer state lock poisoned, labelling loopback as Remote");
-            return transcript_segments
+            return segments
                 .iter()
                 .map(|seg| labelled(seg, SINGLE_REMOTE.to_string(), 1.0))
                 .collect();
         };
 
         let before = state.clusters;
-        let mut clusters_by_segment = Vec::with_capacity(transcript_segments.len());
-        for (i, _) in transcript_segments.iter().enumerate() {
+        let mut clusters_by_segment = Vec::with_capacity(segments.len());
+        for (i, _) in segments.iter().enumerate() {
             let cluster = match clustered.get(i).map(|d| &d.speaker) {
                 Some(SpeakerId::Auto(n)) => {
                     state.clusters = state.clusters.max(n + 1);
@@ -119,7 +121,7 @@ impl HybridDiarizer {
                 .push((SINGLE_REMOTE.to_string(), Self::remote_name(0, clusters)));
         }
 
-        transcript_segments
+        segments
             .iter()
             .zip(clusters_by_segment)
             .enumerate()
@@ -153,8 +155,25 @@ impl Diarizer for HybridDiarizer {
         chunk_start_ms: u64,
         transcript_segments: &[TranscriptSegment],
     ) -> Vec<DiarizedSegment> {
+        let mut segs = transcript_segments.to_vec();
+        let mut next_id = segs
+            .iter()
+            .map(|s| s.id)
+            .max()
+            .map_or(0, |m| m.saturating_add(1));
+        self.diarize_segments(samples, source, chunk_start_ms, &mut segs, &mut next_id)
+    }
+
+    fn diarize_segments(
+        &self,
+        samples: &[f32],
+        source: AudioSource,
+        chunk_start_ms: u64,
+        segments: &mut Vec<TranscriptSegment>,
+        next_segment_id: &mut u32,
+    ) -> Vec<DiarizedSegment> {
         match source {
-            AudioSource::Microphone => transcript_segments
+            AudioSource::Microphone => segments
                 .iter()
                 .map(|seg| DiarizedSegment {
                     speaker: SpeakerId::You,
@@ -165,9 +184,9 @@ impl Diarizer for HybridDiarizer {
                 })
                 .collect(),
             AudioSource::Loopback => {
-                self.diarize_loopback(samples, chunk_start_ms, transcript_segments)
+                self.diarize_loopback(samples, chunk_start_ms, segments, next_segment_id)
             }
-            AudioSource::Unknown => transcript_segments
+            AudioSource::Unknown => segments
                 .iter()
                 .map(|seg| DiarizedSegment {
                     speaker: SpeakerId::Unknown,

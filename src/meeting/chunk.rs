@@ -4,7 +4,7 @@
 //! and coordinating transcription.
 
 use crate::error::TranscribeError;
-use crate::meeting::data::{AudioSource, TranscriptSegment};
+use crate::meeting::data::{AudioSource, SegmentWord, TranscriptSegment};
 use crate::transcribe::{TimedSegment, Transcriber};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -385,6 +385,12 @@ impl SpeechOnly {
             let end = self.to_chunk(segment.end_secs, true);
             segment.start_secs = start;
             segment.end_secs = end.max(start);
+            for word in &mut segment.words {
+                let ws = self.to_chunk(word.start_secs, false);
+                let we = self.to_chunk(word.end_secs, true);
+                word.start_secs = ws;
+                word.end_secs = we.max(ws);
+            }
         }
         Ok(segments)
     }
@@ -655,6 +661,23 @@ impl ChunkProcessor {
                     chunk_id,
                 );
                 segment.source = source;
+                segment.words = timed
+                    .words
+                    .iter()
+                    .filter(|w| !w.text.trim().is_empty())
+                    .map(|w| {
+                        let w_start = start_offset_ms
+                            + ((region_offset_secs + w.start_secs.max(0.0)) * 1000.0) as u64;
+                        let w_end = start_offset_ms
+                            + ((region_offset_secs + w.end_secs.max(w.start_secs).max(0.0))
+                                * 1000.0) as u64;
+                        SegmentWord {
+                            text: w.text.trim().to_string(),
+                            start_ms: w_start,
+                            end_ms: w_end.max(w_start),
+                        }
+                    })
+                    .collect();
 
                 segments.push(segment);
             }
@@ -837,6 +860,7 @@ mod tests {
                 text: text.to_string(),
                 start_secs: a,
                 end_secs: b,
+                words: Vec::new(),
             };
             Ok(if self.timed {
                 // Joined: 1.8-4.2 s at 0-2.4 s, a 0.3 s pause, then
@@ -952,6 +976,7 @@ mod tests {
                 text: text.to_string(),
                 start_secs: a,
                 end_secs: b,
+                words: Vec::new(),
             };
             Ok(vec![
                 seg("We ship Friday.", 2.0, 4.0),
@@ -1481,5 +1506,66 @@ mod tests {
             "speech found before enhancement is transcribed"
         );
         assert_eq!(checked.segments[0].text, "hello");
+    }
+
+    #[test]
+    fn word_timings_carry_chunk_and_utterance_offsets_and_stay_out_of_json() {
+        use crate::transcribe::lines::{lines_from_words, TimedWord};
+
+        struct WordTimedTranscriber;
+
+        impl Transcriber for WordTimedTranscriber {
+            fn short_clips_are_cheap(&self) -> bool {
+                true
+            }
+
+            fn transcribe(&self, _samples: &[f32]) -> Result<String, TranscribeError> {
+                unreachable!("meeting chunks use transcribe_timed")
+            }
+
+            fn transcribe_timed(
+                &self,
+                _samples: &[f32],
+            ) -> Result<Vec<TimedSegment>, TranscribeError> {
+                let words = vec![
+                    TimedWord {
+                        text: "Can".into(),
+                        start_secs: 0.2,
+                        end_secs: 0.5,
+                    },
+                    TimedWord {
+                        text: "you".into(),
+                        start_secs: 0.52,
+                        end_secs: 0.8,
+                    },
+                    TimedWord {
+                        text: "yes".into(),
+                        start_secs: 1.0,
+                        end_secs: 1.4,
+                    },
+                ];
+                Ok(lines_from_words(&words))
+            }
+        }
+
+        let mut processor =
+            ChunkProcessor::new(ChunkConfig::default(), Arc::new(WordTimedTranscriber));
+        let mut buffer = processor.new_buffer(2, AudioSource::Loopback, 60_000);
+        buffer.add_samples(&speech_at(10.0, &[(2.0, 5.0)]));
+
+        let result = processor.process_chunk(buffer).unwrap();
+        assert_eq!(result.segments.len(), 1);
+        let seg = &result.segments[0];
+        assert_eq!(seg.text, "Can you yes");
+        assert_eq!(seg.words.len(), 3);
+        // Utterance region starts near 1.8 s (2.0 s - 0.2 s pad), plus chunk offset 60_000 ms.
+        assert!(near(seg.words[0].start_ms, 62_000), "{:?}", seg.words);
+        assert!(near(seg.words[2].end_ms, 63_200), "{:?}", seg.words);
+        assert_eq!(seg.words[0].start_ms, seg.start_ms);
+        assert_eq!(seg.words[2].end_ms, seg.end_ms);
+
+        // Word timings stay in memory and do not bloat transcript.json.
+        let json = serde_json::to_string(seg).unwrap();
+        assert!(!json.contains("words"), "{json}");
     }
 }

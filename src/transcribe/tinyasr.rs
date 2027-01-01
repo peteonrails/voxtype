@@ -628,6 +628,7 @@ fn timed_segments_from_transcript(
             text: text.to_string(),
             start_secs: 0.0,
             end_secs: duration_secs.max(0.0),
+            words: Vec::new(),
         }]
     }
 }

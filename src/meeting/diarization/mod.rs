@@ -141,6 +141,26 @@ pub trait Diarizer: Send + Sync {
         transcript_segments: &[crate::meeting::TranscriptSegment],
     ) -> Vec<DiarizedSegment>;
 
+    /// Diarize `segments` in place, splitting any segment at word-level speaker
+    /// boundaries when word timings and frame-level speaker turns are
+    /// available.
+    ///
+    /// Sub-lines created by splitting receive unique IDs from
+    /// `next_segment_id`, and the returned `Vec<DiarizedSegment>` is 1-to-1
+    /// with the updated `segments`. Backends that only label whole segments
+    /// inherit this default implementation unchanged.
+    fn diarize_segments(
+        &self,
+        samples: &[f32],
+        source: AudioSource,
+        chunk_start_ms: u64,
+        segments: &mut Vec<crate::meeting::TranscriptSegment>,
+        next_segment_id: &mut u32,
+    ) -> Vec<DiarizedSegment> {
+        let _ = next_segment_id;
+        self.diarize(samples, source, chunk_start_ms, segments)
+    }
+
     /// Speaker IDs to rename in segments already diarized, as
     /// `(from, to)` pairs, collected once. A backend whose names depend on
     /// how many speakers it has seen (hybrid's "Remote" becoming "Remote 1")

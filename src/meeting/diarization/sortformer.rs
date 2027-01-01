@@ -356,6 +356,246 @@ impl State {
     }
 }
 
+/// Minimum overlap duration (ms) for an isolated single-word speaker change
+/// sandwiched between two runs of the same speaker (`A -> B -> A`) to survive
+/// as its own line when speaker `A` is not overlapping it.
+const MIN_ISLAND_WORD_MS: u64 = 400;
+
+/// Minimum overlap duration (ms) for a single-word boundary turn (`[B, A...]`
+/// or `[...A, B]`) to split when the neighboring speaker `A` also overlaps
+/// that word.
+const MIN_BOUNDARY_OVERLAP_WORD_MS: u64 = 200;
+
+/// Contiguous slice of a segment's words belonging to one speaker key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WordRun {
+    key: u32,
+    start_idx: usize,
+    end_idx: usize,
+}
+
+fn overlap_for_slot(turns: &[Turn], slot: u32, start_ms: u64, end_ms: u64) -> u64 {
+    let end_ms = end_ms.max(start_ms);
+    turns
+        .iter()
+        .filter(|t| t.slot == slot)
+        .map(|t| {
+            t.end_ms
+                .min(end_ms)
+                .saturating_sub(t.start_ms.max(start_ms))
+        })
+        .sum()
+}
+
+fn dominant_overlap(turns: &[Turn], start_ms: u64, end_ms: u64) -> Option<(u32, u64)> {
+    let end_ms = end_ms.max(start_ms);
+    if end_ms == start_ms {
+        return turns
+            .iter()
+            .filter(|t| t.start_ms <= start_ms && start_ms <= t.end_ms)
+            .map(|t| t.slot)
+            .min()
+            .map(|slot| (slot, 0));
+    }
+    let mut active: Vec<(u32, u64)> = Vec::new();
+    for t in turns {
+        let overlap = t
+            .end_ms
+            .min(end_ms)
+            .saturating_sub(t.start_ms.max(start_ms));
+        if overlap == 0 {
+            continue;
+        }
+        match active.iter_mut().find(|(s, _)| *s == t.slot) {
+            Some((_, total)) => *total += overlap,
+            None => active.push((t.slot, overlap)),
+        }
+    }
+    active
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+}
+
+fn distance_to_slot(turns: &[Turn], slot: u32, start_ms: u64, end_ms: u64) -> Option<u64> {
+    let end_ms = end_ms.max(start_ms);
+    turns
+        .iter()
+        .filter(|t| t.slot == slot)
+        .map(|t| {
+            if t.end_ms <= start_ms {
+                start_ms - t.end_ms
+            } else {
+                t.start_ms.saturating_sub(end_ms)
+            }
+        })
+        .min()
+}
+
+/// Partition a line's words into speaker runs when frame-level turns show a
+/// real speaker change inside the line (#1300).
+///
+/// Each element of `word_spans` is `(stream_start_ms, stream_end_ms, wordless)`
+/// where `wordless` is true for punctuation-only tokens that must stay attached
+/// to their adjacent word. Returns `None` when no split should happen (fewer
+/// than two words, fewer than two active speakers, or all switches were
+/// suppressed as single-word jitter), leaving callers on the exact line-level
+/// path.
+fn word_speaker_runs(turns: &[Turn], word_spans: &[(u64, u64, bool)]) -> Option<Vec<WordRun>> {
+    if word_spans.len() < 2 || turns.is_empty() {
+        return None;
+    }
+
+    // Step 1: direct turn overlap per alphanumeric word.
+    let direct: Vec<Option<u32>> = word_spans
+        .iter()
+        .map(|&(ws, we, wordless)| {
+            if wordless {
+                None
+            } else {
+                dominant_overlap(turns, ws, we).map(|(slot, _)| slot)
+            }
+        })
+        .collect();
+
+    // Step 2: only split when at least two distinct speakers have direct overlap.
+    let mut first_spk: Option<u32> = None;
+    let mut has_change = false;
+    for &spk in &direct {
+        if let Some(k) = spk {
+            match first_spk {
+                None => first_spk = Some(k),
+                Some(first) if first != k => {
+                    has_change = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    if !has_change {
+        return None;
+    }
+
+    // Step 3: attribute unassigned words (pauses/dips) and punctuation tokens
+    // cleanly to their nearest active speaker or neighbor.
+    let mut assigned: Vec<u32> = Vec::with_capacity(word_spans.len());
+    for i in 0..word_spans.len() {
+        if let Some(k) = direct[i] {
+            assigned.push(k);
+            continue;
+        }
+        let left_k = direct[..i].iter().rev().flatten().copied().next();
+        let right_k = direct[i + 1..].iter().flatten().copied().next();
+        let (ws, we, wordless) = word_spans[i];
+        let chosen = if wordless {
+            left_k.or(right_k)
+        } else {
+            match (left_k, right_k) {
+                (Some(l), Some(r)) if l == r => Some(l),
+                (Some(l), None) => Some(l),
+                (None, Some(r)) => Some(r),
+                (Some(l), Some(r)) => {
+                    let dl = distance_to_slot(turns, l, ws, we).unwrap_or(u64::MAX);
+                    let dr = distance_to_slot(turns, r, ws, we).unwrap_or(u64::MAX);
+                    match dl.cmp(&dr) {
+                        std::cmp::Ordering::Less => Some(l),
+                        std::cmp::Ordering::Greater => Some(r),
+                        std::cmp::Ordering::Equal => {
+                            let gap_left = i
+                                .checked_sub(1)
+                                .map_or(u64::MAX, |p| ws.saturating_sub(word_spans[p].1));
+                            let gap_right = word_spans
+                                .get(i + 1)
+                                .map_or(u64::MAX, |n| n.0.saturating_sub(we));
+                            if gap_right < gap_left {
+                                Some(r)
+                            } else {
+                                Some(l)
+                            }
+                        }
+                    }
+                }
+                (None, None) => None,
+            }
+        };
+        assigned.push(chosen?);
+    }
+
+    // Step 4: coalesce adjacent words with the same speaker into runs.
+    let mut runs: Vec<WordRun> = Vec::new();
+    for (idx, &key) in assigned.iter().enumerate() {
+        if let Some(last) = runs.last_mut().filter(|r| r.key == key) {
+            last.end_idx = idx + 1;
+        } else {
+            runs.push(WordRun {
+                key,
+                start_idx: idx,
+                end_idx: idx + 1,
+            });
+        }
+    }
+
+    // Step 5: suppress pathological single-word micro-jitter and boundary bleed.
+    let coalesce = |runs: &mut Vec<WordRun>| {
+        let mut merged: Vec<WordRun> = Vec::with_capacity(runs.len());
+        for run in runs.drain(..) {
+            if let Some(prev) = merged.last_mut().filter(|p| p.key == run.key) {
+                prev.end_idx = run.end_idx;
+            } else {
+                merged.push(run);
+            }
+        }
+        *runs = merged;
+    };
+
+    loop {
+        let mut changed = false;
+        for idx in 0..runs.len() {
+            let run = runs[idx];
+            let alnum_count = (run.start_idx..run.end_idx)
+                .filter(|&w| !word_spans[w].2)
+                .count();
+            if alnum_count == 0 && runs.len() > 1 {
+                let target = if idx > 0 { idx - 1 } else { idx + 1 };
+                runs[idx].key = runs[target].key;
+                changed = true;
+                break;
+            }
+            if alnum_count != 1 || runs.len() < 2 {
+                continue;
+            }
+            let rs = word_spans[run.start_idx].0;
+            let re = word_spans[run.end_idx - 1].1.max(rs);
+            if idx > 0 && idx + 1 < runs.len() && runs[idx - 1].key == runs[idx + 1].key {
+                let outer_key = runs[idx - 1].key;
+                let outer_overlap = overlap_for_slot(turns, outer_key, rs, re);
+                let inner_overlap = overlap_for_slot(turns, run.key, rs, re);
+                if outer_overlap > 0 || inner_overlap < MIN_ISLAND_WORD_MS {
+                    runs[idx].key = outer_key;
+                    changed = true;
+                    break;
+                }
+            } else if idx == 0 || idx + 1 == runs.len() {
+                let neighbor_idx = if idx == 0 { 1 } else { idx - 1 };
+                let neighbor_key = runs[neighbor_idx].key;
+                let neighbor_overlap = overlap_for_slot(turns, neighbor_key, rs, re);
+                let this_overlap = overlap_for_slot(turns, run.key, rs, re);
+                if neighbor_overlap > 0 && this_overlap < MIN_BOUNDARY_OVERLAP_WORD_MS {
+                    runs[idx].key = neighbor_key;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+        coalesce(&mut runs);
+    }
+
+    (runs.len() >= 2).then_some(runs)
+}
+
 /// The key a line from `start_ms` to `end_ms` goes to, and how sure.
 ///
 /// The key active longest inside the line wins (ties to the lower key);
@@ -511,9 +751,26 @@ impl Diarizer for SortformerDiarizer {
     fn diarize(
         &self,
         samples: &[f32],
-        _source: AudioSource,
+        source: AudioSource,
         chunk_start_ms: u64,
         transcript_segments: &[TranscriptSegment],
+    ) -> Vec<DiarizedSegment> {
+        let mut segs = transcript_segments.to_vec();
+        let mut next_id = segs
+            .iter()
+            .map(|s| s.id)
+            .max()
+            .map_or(0, |m| m.saturating_add(1));
+        self.diarize_segments(samples, source, chunk_start_ms, &mut segs, &mut next_id)
+    }
+
+    fn diarize_segments(
+        &self,
+        samples: &[f32],
+        _source: AudioSource,
+        chunk_start_ms: u64,
+        segments: &mut Vec<TranscriptSegment>,
+        next_segment_id: &mut u32,
     ) -> Vec<DiarizedSegment> {
         let mut source = lock(&self.source);
         let mut state = lock(&self.state);
@@ -536,32 +793,115 @@ impl Diarizer for SortformerDiarizer {
         drop(source);
         self.identify(&mut state);
 
-        let out = transcript_segments
-            .iter()
-            .map(|seg| {
-                let (s, e) = (state.to_stream(seg.start_ms), state.to_stream(seg.end_ms));
-                let last = state.last_key;
-                let (key, confidence) = state.label(s, e, last);
-                if key.is_some() {
-                    state.last_key = key;
+        let mut updated = Vec::with_capacity(segments.len());
+        let mut out = Vec::with_capacity(segments.len());
+
+        for seg in segments.iter() {
+            let (s, e) = (state.to_stream(seg.start_ms), state.to_stream(seg.end_ms));
+            let word_spans: Vec<(u64, u64, bool)> = seg
+                .words
+                .iter()
+                .map(|w| {
+                    let ws = state.to_stream(w.start_ms);
+                    let we = state.to_stream(w.end_ms).max(ws);
+                    let wordless = !w.text.chars().any(char::is_alphanumeric);
+                    (ws, we, wordless)
+                })
+                .collect();
+            let turns_s = word_spans
+                .iter()
+                .map(|w| w.0)
+                .min()
+                .map_or(s, |ws| ws.min(s));
+            let turns_e = word_spans
+                .iter()
+                .map(|w| w.1)
+                .max()
+                .map_or(e, |we| we.max(e));
+            let turns = state.activity(turns_s, turns_e);
+
+            if let Some(runs) = word_speaker_runs(&turns, &word_spans) {
+                for (run_idx, run) in runs.into_iter().enumerate() {
+                    let sub_words = seg.words[run.start_idx..run.end_idx].to_vec();
+                    let sub_text = crate::transcribe::lines::join_words(
+                        sub_words.iter().map(|w| w.text.as_str()),
+                    );
+                    let sub_start_ms = sub_words.first().map_or(seg.start_ms, |w| w.start_ms);
+                    let sub_end_ms = sub_words
+                        .last()
+                        .map_or(seg.end_ms, |w| w.end_ms)
+                        .max(sub_start_ms);
+                    let sub_id = if run_idx == 0 {
+                        seg.id
+                    } else {
+                        let id = *next_segment_id;
+                        *next_segment_id = next_segment_id.saturating_add(1);
+                        id
+                    };
+                    let sub_s = state.to_stream(sub_start_ms);
+                    let sub_e = state.to_stream(sub_end_ms).max(sub_s);
+                    let key = run.key;
+                    state.last_key = Some(key);
+                    let label = state.number(key);
+                    let span = (sub_e - sub_s).max(1);
+                    let overlap = overlap_for_slot(&turns, key, sub_s, sub_e);
+                    let confidence = if overlap > 0 {
+                        (overlap as f32 / span as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.5
+                    };
+                    state.recent.push_back(RecentLine {
+                        id: sub_id,
+                        start_ms: sub_s,
+                        end_ms: sub_e,
+                        key: Some(key),
+                        label: Some(label),
+                    });
+                    let mut sub_seg = TranscriptSegment::new(
+                        sub_id,
+                        sub_start_ms,
+                        sub_end_ms,
+                        sub_text.clone(),
+                        seg.chunk_id,
+                    );
+                    sub_seg.source = seg.source;
+                    sub_seg.words = sub_words;
+                    updated.push(sub_seg);
+                    out.push(DiarizedSegment {
+                        speaker: SpeakerId::Auto(label),
+                        start_ms: sub_start_ms,
+                        end_ms: sub_end_ms,
+                        text: sub_text,
+                        confidence,
+                    });
                 }
-                let label = key.map(|k| state.number(k));
-                state.recent.push_back(RecentLine {
-                    id: seg.id,
-                    start_ms: s,
-                    end_ms: e,
-                    key,
-                    label,
-                });
-                DiarizedSegment {
-                    speaker: label.map(SpeakerId::Auto).unwrap_or(SpeakerId::Unknown),
-                    start_ms: seg.start_ms,
-                    end_ms: seg.end_ms,
-                    text: seg.text.clone(),
-                    confidence,
-                }
-            })
-            .collect();
+                continue;
+            }
+
+            let last = state.last_key;
+            let (key, confidence) = label_line(&turns, s, e, state.resolve(last));
+            if key.is_some() {
+                state.last_key = key;
+            }
+            let label = key.map(|k| state.number(k));
+            state.recent.push_back(RecentLine {
+                id: seg.id,
+                start_ms: s,
+                end_ms: e,
+                key,
+                label,
+            });
+            updated.push(seg.clone());
+            out.push(DiarizedSegment {
+                speaker: label.map(SpeakerId::Auto).unwrap_or(SpeakerId::Unknown),
+                start_ms: seg.start_ms,
+                end_ms: seg.end_ms,
+                text: seg.text.clone(),
+                confidence,
+            });
+        }
+
+        *segments = updated;
         let now = state.stream_ms();
         state.forget_before(now.saturating_sub(KEEP_MS));
         out
@@ -1413,5 +1753,246 @@ pub(crate) mod tests {
             triggers.step_with_thresholds(&nine_speakers, false, 9, 8),
             Some(super::super::crowd::Reason::Crowd)
         );
+    }
+
+    // ---- word-level speaker change splitting (#1300) -----------------------
+
+    fn timed_line(id: u32, words: &[(&str, u64, u64)]) -> TranscriptSegment {
+        use crate::meeting::data::SegmentWord;
+        let start_ms = words.first().map_or(0, |w| w.1);
+        let end_ms = words.last().map_or(0, |w| w.2);
+        let text = crate::transcribe::lines::join_words(words.iter().map(|w| w.0));
+        let mut seg = TranscriptSegment::new(id, start_ms, end_ms, text, 0);
+        seg.source = AudioSource::Loopback;
+        seg.words = words
+            .iter()
+            .map(|&(t, s, e)| SegmentWord {
+                text: t.to_string(),
+                start_ms: s,
+                end_ms: e,
+            })
+            .collect();
+        seg
+    }
+
+    /// Issue #1300: two remote speakers inside one unpunctuated line with a
+    /// < 500 ms pause split cleanly at the speaker boundary, preserving every
+    /// word once in order with accurate timestamps; without word timings the
+    /// exact same input stays a single line-level segment.
+    #[test]
+    fn unpunctuated_speaker_handoff_splits_when_word_timings_are_present() {
+        let script = [(0, 0, 2_000), (1, 2_100, 3_500)];
+        let handoff_words = [
+            ("Can", 100, 400),
+            ("you", 420, 680),
+            ("deploy", 700, 1_200),
+            ("today", 1_220, 1_900),
+            ("yes", 2_150, 2_500),
+            ("I", 2_520, 2_700),
+            ("can", 2_720, 3_200),
+        ];
+
+        // With word timings: splits into two correctly labelled lines.
+        let d = SortformerDiarizer::new(Box::new(FakeStream::new(&script)));
+        let mut segs = vec![timed_line(4, &handoff_words)];
+        let mut next_id = 5;
+        let out = d.diarize_segments(
+            &secs(4.0),
+            AudioSource::Loopback,
+            0,
+            &mut segs,
+            &mut next_id,
+        );
+
+        assert_eq!(out.len(), 2);
+        assert_eq!(segs.len(), 2);
+        assert_eq!(next_id, 6);
+        assert_eq!(
+            out.iter()
+                .map(|s| (s.speaker.clone(), s.text.as_str(), s.start_ms, s.end_ms))
+                .collect::<Vec<_>>(),
+            vec![
+                (SpeakerId::Auto(0), "Can you deploy today", 100, 1_900),
+                (SpeakerId::Auto(1), "yes I can", 2_150, 3_200),
+            ]
+        );
+        assert_eq!(segs[0].id, 4);
+        assert_eq!(segs[1].id, 5);
+        // Every word survives once, in order.
+        let surviving: Vec<&str> = out.iter().flat_map(|s| s.text.split_whitespace()).collect();
+        let expected: Vec<&str> = handoff_words.iter().map(|w| w.0).collect();
+        assert_eq!(surviving, expected);
+
+        // Without word timings: existing line-level behavior preserved verbatim.
+        let d_plain = SortformerDiarizer::new(Box::new(FakeStream::new(&script)));
+        let mut plain_seg = timed_line(4, &handoff_words);
+        plain_seg.words.clear();
+        let plain_out = d_plain.diarize(&secs(4.0), AudioSource::Loopback, 0, &[plain_seg]);
+        assert_eq!(plain_out.len(), 1);
+        assert_eq!(plain_out[0].speaker, SpeakerId::Auto(0));
+        assert_eq!(plain_out[0].text, "Can you deploy today yes I can");
+        assert_eq!(plain_out[0].start_ms, 100);
+        assert_eq!(plain_out[0].end_ms, 3_200);
+    }
+
+    /// Standalone punctuation stays attached to the preceding word and gap
+    /// words without direct turn overlap attach to the closer speaker turn.
+    #[test]
+    fn gap_words_and_punctuation_stay_with_their_speaker() {
+        let script = [(0, 0, 1_500), (1, 2_200, 3_400)];
+        let d = SortformerDiarizer::new(Box::new(FakeStream::new(&script)));
+        let seg = timed_line(
+            0,
+            &[
+                ("Can", 100, 400),
+                ("you", 420, 700),
+                ("deploy", 720, 1_400),
+                // Falls in the dip after slot 0 ends (50 ms away vs 400 ms from slot 1).
+                ("today", 1_550, 1_800),
+                (",", 1_800, 1_820),
+                ("yes", 2_200, 2_550),
+                ("sure", 2_580, 3_100),
+            ],
+        );
+        let out = d.diarize(&secs(4.0), AudioSource::Loopback, 0, &[seg]);
+        assert_eq!(
+            out.iter()
+                .map(|s| (s.speaker.clone(), s.text.as_str(), s.start_ms, s.end_ms))
+                .collect::<Vec<_>>(),
+            vec![
+                (SpeakerId::Auto(0), "Can you deploy today,", 100, 1_820),
+                (SpeakerId::Auto(1), "yes sure", 2_200, 3_100),
+            ]
+        );
+    }
+
+    /// Brief single-word micro-jitter inside a speaker's sentence and tiny
+    /// boundary bleed do not shatter a single turn into fragments, while a
+    /// clean single-word reply at the end of a line still splits.
+    #[test]
+    fn micro_jitter_is_suppressed_while_clean_short_reply_splits() {
+        // Mid-sentence 1-word flicker (180 ms blip in slot 1 while slot 0 dips).
+        let jitter_script = [(0, 0, 980), (1, 1_000, 1_180), (0, 1_220, 2_500)];
+        let d_jitter = SortformerDiarizer::new(Box::new(FakeStream::new(&jitter_script)));
+        let jitter_seg = timed_line(
+            0,
+            &[
+                ("We", 100, 400),
+                ("should", 420, 900),
+                ("ship", 1_000, 1_180),
+                ("it", 1_220, 1_500),
+                ("today", 1_520, 2_200),
+            ],
+        );
+        let out = d_jitter.diarize(&secs(3.0), AudioSource::Loopback, 0, &[jitter_seg]);
+        assert_eq!(out.len(), 1, "1-word flicker should stay one line: {out:?}");
+        assert_eq!(out[0].speaker, SpeakerId::Auto(0));
+        assert_eq!(out[0].text, "We should ship it today");
+
+        // Tiny trailing boundary bleed (slot 0 still overlaps "today", slot 1 < 200 ms).
+        let bleed_script = [(0, 0, 1_900), (1, 1_900, 2_500)];
+        let d_bleed = SortformerDiarizer::new(Box::new(FakeStream::new(&bleed_script)));
+        let bleed_seg = timed_line(
+            0,
+            &[
+                ("Can", 100, 400),
+                ("you", 420, 700),
+                ("deploy", 720, 1_400),
+                ("today", 1_820, 2_020),
+            ],
+        );
+        let out = d_bleed.diarize(&secs(3.0), AudioSource::Loopback, 0, &[bleed_seg]);
+        assert_eq!(
+            out.len(),
+            1,
+            "tiny boundary bleed should not split: {out:?}"
+        );
+        assert_eq!(out[0].speaker, SpeakerId::Auto(0));
+
+        // Clean single-word reply with no overlap from the first speaker splits.
+        let reply_script = [(0, 0, 1_800), (1, 2_000, 2_500)];
+        let d_reply = SortformerDiarizer::new(Box::new(FakeStream::new(&reply_script)));
+        let reply_seg = timed_line(
+            0,
+            &[
+                ("Ready", 200, 700),
+                ("to", 720, 900),
+                ("go", 950, 1_600),
+                ("yes", 2_000, 2_400),
+            ],
+        );
+        let out = d_reply.diarize(&secs(3.0), AudioSource::Loopback, 0, &[reply_seg]);
+        assert_eq!(
+            out.iter()
+                .map(|s| (s.speaker.clone(), s.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (SpeakerId::Auto(0), "Ready to go"),
+                (SpeakerId::Auto(1), "yes"),
+            ]
+        );
+    }
+
+    /// Hybrid + CrowdPolicy + Sortformer keeps split lines aligned with unique
+    /// IDs on loopback and never splits microphone lines.
+    #[test]
+    fn hybrid_and_crowd_preserve_split_remote_lines_and_unique_ids() {
+        let script = [(0, 0, 2_000), (1, 2_100, 3_500)];
+        let l2 = Box::new(SortformerDiarizer::new(Box::new(FakeStream::new(&script))));
+        let shadow = Box::new(super::super::simple::SimpleDiarizer::new());
+        let crowd = Box::new(super::super::crowd::CrowdPolicy::new(l2, shadow));
+        let hybrid = super::super::hybrid::HybridDiarizer::new(crowd);
+
+        let handoff = timed_line(
+            10,
+            &[
+                ("Can", 100, 400),
+                ("you", 420, 680),
+                ("deploy", 700, 1_200),
+                ("today", 1_220, 1_900),
+                ("yes", 2_150, 2_500),
+                ("I", 2_520, 2_700),
+                ("can", 2_720, 3_200),
+            ],
+        );
+        let mut segs = vec![handoff.clone()];
+        let mut next_id = 11;
+        let out = hybrid.diarize_segments(
+            &secs(4.0),
+            AudioSource::Loopback,
+            0,
+            &mut segs,
+            &mut next_id,
+        );
+        assert_eq!(next_id, 12);
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[0].id, 10);
+        assert_eq!(segs[1].id, 11);
+        assert_eq!(
+            out.iter()
+                .map(|d| (d.speaker.display_name(), d.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Remote 1".to_string(), "Can you deploy today"),
+                ("Remote 2".to_string(), "yes I can"),
+            ]
+        );
+
+        // Microphone track is always "You" and never splits.
+        let mut mic_seg = handoff;
+        mic_seg.source = AudioSource::Microphone;
+        let mut mic_segs = vec![mic_seg];
+        let mut mic_next = 20;
+        let mic_out = hybrid.diarize_segments(
+            &secs(4.0),
+            AudioSource::Microphone,
+            0,
+            &mut mic_segs,
+            &mut mic_next,
+        );
+        assert_eq!(mic_out.len(), 1);
+        assert_eq!(mic_segs.len(), 1);
+        assert_eq!(mic_next, 20);
+        assert_eq!(mic_out[0].speaker, SpeakerId::You);
     }
 }

@@ -1275,6 +1275,7 @@ fn one_segment(text: String, duration_secs: f32) -> Vec<TimedSegment> {
             text: text.to_string(),
             start_secs: 0.0,
             end_secs: duration_secs,
+            words: Vec::new(),
         }]
     }
 }
@@ -1306,6 +1307,7 @@ fn verbose_segments(json: &serde_json::Value, duration_secs: f32) -> Option<Vec<
             text: text.to_string(),
             start_secs: start,
             end_secs: end.clamp(start, duration_secs),
+            words: Vec::new(),
         });
     }
     Some(out)

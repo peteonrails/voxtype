@@ -108,11 +108,13 @@ impl Transcriber for FakeEngine {
                 text: format!(" {}", words[..half].join(" ")),
                 start_secs: 0.0,
                 end_secs: mid,
+                words: Vec::new(),
             },
             TimedSegment {
                 text: format!(" {}", words[half..].join(" ")),
                 start_secs: mid,
                 end_secs: end,
+                words: Vec::new(),
             },
         ])
     }

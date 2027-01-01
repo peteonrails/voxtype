@@ -395,6 +395,7 @@ mod tests {
             text: text.to_string(),
             start_secs: a,
             end_secs: b,
+            words: Vec::new(),
         };
         let r = WorkerResponse::timed(vec![seg("One.", 0.0, 1.5), seg("Two.", 2.0, 3.0)], None);
         let json = serde_json::to_string(&r).unwrap();
