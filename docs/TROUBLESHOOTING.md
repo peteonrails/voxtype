@@ -1468,6 +1468,18 @@ mode = "paste"      # Copies to clipboard, then simulates Ctrl+V
 
 ---
 
+### Portal driver falls back to clipboard for accented or non-ASCII text on GNOME
+
+**Symptom:** On GNOME Wayland with `driver_order = ["portal", "clipboard"]`, plain English types directly while text with umlauts, accents, or other characters outside your active keyboard layout (for example `"Grüße"` on a plain US layout) falls back to the clipboard.
+
+**Cause:** GNOME Shell / mutter's `NotifyKeyboardKeysym` implementation only maps keysyms that exist in the currently active XKB layout group and silently drops all others. To prevent partial words (such as `"Gre"` for `"Grüße"`), Voxtype checks GNOME's active layout via `gsettings` (`org.gnome.desktop.input-sources`) and `libxkbcommon` before sending keystrokes, and declines cleanly when a character cannot be produced so the next driver in `driver_order` delivers the complete text.
+
+**Solution:**
+- **Type umlauts/accents directly via `portal` on GNOME:** Switch GNOME's active input source to a layout that contains those characters (such as `"German (no dead keys)"` or `"English (intl., with AltGr dead keys)"`).
+- **Keep automatic fallback:** Keep `"clipboard"` after `"portal"` in `driver_order` (e.g., `driver_order = ["portal", "clipboard"]`), or use `mode = "paste"` for arbitrary Unicode on any layout.
+
+---
+
 ### Text output not working on X11
 
 **Symptom:** You're running X11 (not Wayland) and see errors like:
