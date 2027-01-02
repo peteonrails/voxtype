@@ -2,45 +2,66 @@
 
 **[English](README.md)** | **[简体中文](README.zh-CN.md)**
 
-[![Voxtype - Voice to Text for Linux](website/images/og-preview.png)](https://voxtype.io)
+[![Voxtype 2.0 - Private Voice to Text for Linux and macOS](website/images/og-preview.png)](https://voxtype.io)
 
-**[voxtype.io](https://voxtype.io)**
+**[voxtype.io](https://voxtype.io)** · **[Download](https://voxtype.io/download/)** · **[Compare (vs Superwhisper, Wispr Flow, Handy, Meetily)](https://voxtype.io/compare/)** · **[2.0 Release Notes](https://voxtype.io/news/#v200)** · **[Docs](https://voxtype.io/docs)**
 
-Voice-to-text for Linux and macOS. One unified binary backed by `voxasr`. Local by default.
+Private voice-to-text and bot-free local meeting transcription for Linux and macOS. One unified pure-Rust binary backed by [`voxasr`](https://github.com/peteonrails/voxasr). Local by default.
 
-Hold a hotkey (default: ScrollLock) while speaking, release to transcribe and output the text at your cursor position. Voxtype 2.0 runs every local speech model in-process as native GGUF via `voxasr` with runtime-dispatched CPU SIMD, `dlopen` Vulkan GPU acceleration on `x86_64` and `aarch64`, and Hexagon NPU detection on Snapdragon X. No ONNX Runtime, CUDA, or ROCm companion libraries. No cloud by default, no subscription, no telemetry. Optional Voxtype Cloud (Free / Early Tester today, Pro and Enterprise coming soon), Deepgram, Soniox, ElevenLabs, AssemblyAI, and xAI are built in when you want them.
+Hold a key, speak, let go. Your words land at your cursor - in your terminal, editor, browser, or chat. Voxtype 2.0 drops ONNX Runtime, `whisper-rs`, `parakeet-rs`, and 11 Linux binary variants for two unified pure-Rust binaries (`linux-x86_64` 38.6 MiB, `linux-aarch64` 33.1 MiB) with 4 `ldd` deps, runtime-dispatched CPU SIMD, `dlopen` Vulkan GPU acceleration across AMD, NVIDIA, and Intel, and Snapdragon X Hexagon NPU detection. Zero Python, zero subscription, zero telemetry. Optional Voxtype Cloud (Free / Early Tester today, Pro and Enterprise coming soon), Deepgram, Soniox, ElevenLabs, AssemblyAI, and xAI are built in when you want them.
 
 ## Features
 
 ### Speed and engines
 
-- **One unified binary per architecture.** `voxtype-2.0.0-linux-x86_64` and `voxtype-2.0.0-linux-aarch64` auto-detect AVX-512, AVX2, ARM64 NEON/DotProd/I8MM, `dlopen` Vulkan GPUs across AMD, NVIDIA, and Intel, and Hexagon NPU on Snapdragon X. Zero ONNX Runtime, CUDA, or ROCm companion libraries, and no separate GGUF worker process.
-- **Cohere Transcribe at 9-11× realtime on CPU.** Native GGUF quantization with punctuation, capitalization, and inverse text normalization out of the box. Runs faster than realtime on Zen 4 and Snapdragon X.
-- **Full native GGUF engine lineup.** Whisper, Parakeet (TDT, Ultra, and Nemotron streaming), Cohere v1/v2 (with `[cohere] transcript_mode = "clean" | "verbatim"`), NVIDIA Canary-1B-v2 (with speech translation), Qwen3-ASR, Voxtral Mini, Kyutai STT, Paraformer, Moonshine, SenseVoice, GigaAM v3/v4, Omnilingual (1600+ languages), and Dolphin. Plus native Sortformer + ECAPA diarization, GTCRN denoising, XLM-R punctuation, and Silero VAD.
-- **Configuration Advisor & Guided Voice Calibration.** `voxtype advise` checks your effective config, hardware, and session to suggest safe, undoable improvements; `voxtype info recommend --language <lang>` ranks models by language and hardware; and `voxtype setup calibrate` benchmarks installed models on your own microphone and voice.
-- **1.x-to-2.0 Migration.** `voxtype doctor` and `voxtype setup migrate` detect leftover 1.x multi-binary/shim/systemd artifacts (`--cleanup-binaries`) and retired ONNX or deprecated Whisper quantization models, mapping each to its 2.0 GGUF successor without ever auto-deleting existing model files.
-- **Optional cloud engines and Voxtype Cloud.** Voxtype Cloud offers a Free / Early Tester tier today via `voxtype cloud trial` (160 min/mo, no account), with Voxtype Cloud Pro and Voxtype Enterprise coming soon (`voxtype cloud plans`). Deepgram, Soniox, ElevenLabs, AssemblyAI, and xAI are also built in.
-- **Text processing and unified `[vocabulary]` built in.** Spoken punctuation (`"comma"` → `,`), unified `[vocabulary]` (`terms` / `terms_file`) across engines and profiles, per-user replacement tables (`voxtype learn`), and an optional post-processing pipe through any LLM or shell script.
+- **One unified binary per architecture.** `voxtype-2.0.0-linux-x86_64` (38.6 MiB) and `voxtype-2.0.0-linux-aarch64` (33.1 MiB) auto-detect AVX-512, AVX2, ARM64 NEON/DotProd/I8MM, `dlopen` Vulkan GPUs across AMD, NVIDIA, and Intel (including ARM64 NVIDIA boxes like DGX Spark), and Hexagon NPU on Snapdragon X. Only 4 shared libraries in `ldd` (`GLIBC_2.34+`), zero ONNX Runtime, CUDA, or ROCm companion libraries, and no separate GGUF worker process.
+- **Zero-daemon `--oneshot` dictation and stdin piping.** Run `voxtype --oneshot record toggle` (or `voxtype dictate`) for 0 MB idle RAM, ~2 ms cold `mmap` weight loads (`VXPC0001`), and crash-safe `flock()` locking. Pipe WAV or raw 16 kHz PCM straight into `voxtype transcribe --raw --plain -`.
+- **13 local GGUF engine families in one binary.** Whisper (all 14 standard 1.x ggml quantizations load natively), Parakeet (TDT, Ultra, and Nemotron streaming), Cohere v1/v2 (9-11× realtime on CPU, `[cohere] transcript_mode = "clean" | "verbatim"`), NVIDIA Canary-1B-v2 (25 EU languages + live `en->es`/`de`/`fr` translation), Qwen3-ASR, Mistral Voxtral Mini 3B (zero Python/vLLM), Kyutai STT 1B, Paraformer, Moonshine, SenseVoice, GigaAM v3/v4, Omnilingual (1,600+ languages), and Dolphin.
+- **Pure-Rust disfluency cleanup and unified `[vocabulary]`.** Built-in int8 ELECTRA (`u8 x i8` AVX-512 VNNI / AVX2, ~3.3 ms warm for 15 words) strips fillers and false starts across English (`DCL1`) and 14 languages (`DCL2`). Pair with unified `[vocabulary]` phonetic matching, `voxtype learn`, spoken punctuation (`"comma"` → `,`), or an optional LLM shell pipe.
+- **Bot-free local meeting mode.** Captures your mic and system loopback locally - no recording bot joins your Zoom, Meet, or Teams call. Up to 8-speaker NVIDIA Nemotron-3 + Sortformer + ECAPA diarization, 194 KB GTCRN denoising, XLM-R punctuation, Silero VAD, Ollama / OpenAI-compatible summaries, and export to Markdown, JSON, SRT, or VTT.
+- **Configuration Advisor & Guided Voice Calibration.** `voxtype advise` inspects your effective config and applies safe, undoable tuning fixes; `voxtype info recommend --language <lang>` ranks models by language and hardware; and `voxtype setup calibrate` benchmarks installed models on your own microphone and voice.
+- **1.x-to-2.0 Migration.** `voxtype doctor` and `voxtype setup migrate` detect leftover 1.x shims/systemd overrides (`--cleanup-binaries`) and retired ONNX models, mapping each to its 2.0 GGUF successor without ever auto-deleting existing model files.
+- **Optional cloud engines and Voxtype Cloud.** Voxtype Cloud offers a Free / Early Tester tier today via `voxtype cloud trial` (160 min/mo, no account), with Voxtype Cloud Pro and Voxtype Enterprise coming soon (`voxtype cloud plans`). Deepgram, Soniox, ElevenLabs, AssemblyAI, and xAI are also built in with automatic local fallback.
 - **Dynamic per-engine model loading.** Configure any engine and pay memory only for the active one. Models load on first use and unload when idle.
-- **Meeting mode.** Continuous transcription with chunked processing, Sortformer + ECAPA speaker diarization, GTCRN denoising, and export to Markdown, JSON, SRT, or VTT.
 
-### Native Linux integration
+### Native desktop integration
 
-- **Hyprland, Niri, Sway, River, GNOME, KDE.** Compositor keybindings everywhere, evdev fallback for X11, Wayland-first typing via `wtype` with full CJK support, `kwin-type` / `kwtype` / XDG Portal support on KDE Plasma Wayland, and fallback through `dotool` → `ydotool` → `clipboard`.
-- **Pauses your music.** Auto-pauses Spotify, Plasma media players, anything that speaks MPRIS the moment you start dictating. Resumes on release.
-- **Floating waveform OSD.** Matches your swayosd band by default - same vertical position as volume and brightness - so the level meter sits where you already look for system feedback.
-- **Interactive TUI configure.** `voxtype configure` (also surfaces in Walker / fuzzel / rofi) edits every option in `~/.config/voxtype/config.toml` for you without hand-editing TOML. Auto-downloads missing models, configures Local and Cloud setups, and restarts the daemon when needed.
+- **Hyprland, Niri, Sway, River, GNOME, KDE, and macOS.** Compositor keybindings everywhere, evdev fallback for X11, Wayland-first typing via `wtype` with full CJK support, `kwin-type` / XDG RemoteDesktop `portal` / `uinput` / `fcitx5` support, fallback through `dotool` → `ydotool` → `clipboard`, and macOS Homebrew support.
+- **Pauses your music.** Auto-pauses or ducks Spotify, Plasma media players, and anything speaking MPRIS the moment you start dictating. Resumes on release.
+- **Floating waveform OSD.** Matches your swayosd band by default - same vertical position as volume and brightness - in Quickshell or GTK4.
+- **Interactive TUI configure.** `voxtype configure` (also surfaces in Walker / fuzzel / rofi) edits every option in `~/.config/voxtype/config.toml` without hand-editing TOML. Auto-downloads missing models, configures Local and Cloud setups, and restarts the daemon when needed.
 - **Push-to-talk or toggle.** Hold to record, or press once to start/stop. Optional audio cues when recording starts/stops.
-- **Dictation lands where you started.** Optional `return_to_start_window` hands focus back to the window you pressed record in before the text is typed, so you can wander off to other windows or desktops mid-sentence without losing your place. Hyprland, sway, i3, X11 and macOS. Elsewhere it stays inactive.
+- **Dictation lands where you started.** Optional `return_to_start_window` hands focus back to the window you pressed record in before text is typed, so you can switch windows or desktops mid-sentence without losing your place. Hyprland, sway, i3, X11, and macOS.
 
-### Trust
+### Trust & packaging
 
-- **Local by default. No cloud. No subscription. No telemetry.** Optional Voxtype Cloud or remote Whisper servers when you want them. Your audio stays on your machine until you choose otherwise.
-- **MIT licensed.** AUR (`voxtype`, `voxtype-bin`, plus `voxtype-bin-rc` for testers who want pre-release builds - see [docs/INSTALL.md](docs/INSTALL.md#arch-linux)), `.deb` (`amd64`, `arm64`), `.rpm` (`x86_64`, `aarch64`), Homebrew on macOS. Signed release binaries from a reproducible Docker pipeline.
+- **Local by default. No cloud. No subscription. No telemetry.** Optional Voxtype Cloud or remote Whisper servers only when you opt in. Your audio stays on your machine until you choose otherwise.
+- **MIT licensed, signed releases everywhere.** AUR (`voxtype-bin`, `voxtype`, `voxtype-bin-rc`), `.deb` (`amd64`, `arm64`), cross-distro `.rpm` (`x86_64`, `aarch64` for Fedora, openSUSE, AlmaLinux/RHEL 9+), static-FUSE3 AppImages with Gear Lever `.zsync` for Fedora Silverblue and Bazzite, NixOS flake + [Cachix](https://voxtype.cachix.org), and Homebrew (Linux + macOS). Built with 143 human contributors.
 
 ## Quick Start
 
-Most users should install a [pre-built package](docs/INSTALL.md). The steps below are for building from source.
+Install a [pre-built package](https://voxtype.io/download/) (see [docs/INSTALL.md](docs/INSTALL.md) for GPG verification and distro notes):
+
+| Platform | Install Command |
+|---|---|
+| **Arch / Omarchy (AUR)** | `paru -S voxtype-bin` (or `yay -S voxtype-bin`) |
+| **Debian / Ubuntu (22.04+)** | Download `.deb` from [Releases](https://github.com/peteonrails/voxtype/releases/latest) → `sudo apt install ./voxtype_*.deb` |
+| **Fedora / openSUSE / RHEL 9+** | Download `.rpm` from [Releases](https://github.com/peteonrails/voxtype/releases/latest) → `sudo dnf install ./voxtype-*.rpm` |
+| **Silverblue / Bazzite (AppImage)** | Download `.AppImage` from [Releases](https://github.com/peteonrails/voxtype/releases/latest) → `chmod +x` → move to `~/.local/bin/voxtype.AppImage` |
+| **NixOS (Cachix)** | `nix profile install github:peteonrails/voxtype/v2.0.0` (cache: `https://voxtype.cachix.org`) |
+| **macOS / Linux (Homebrew)** | `brew install --cask peteonrails/voxtype/voxtype` (macOS) or `brew install peteonrails/voxtype/voxtype` (Linux) |
+
+Then run guided setup (or jump straight into zero-daemon `--oneshot` mode):
+
+```bash
+voxtype configure                 # Pick language/model, calibrate mic, set up service
+# Or run with 0 MB idle RAM:
+voxtype --oneshot record toggle
+```
+
+### Building from source
+
+If you prefer to build from source instead of installing a pre-built package:
 
 ```bash
 # 1. Install build dependencies
