@@ -1483,6 +1483,8 @@ mod tests {
     /// A fake Wayland clipboard and keyboard in a scratch PATH: wl-copy,
     /// wl-paste and wtype are shell scripts over files in `$HOME/clip`, so
     /// the test never touches the real clipboard or types anything.
+    /// Linux/Unix-Wayland only: macOS `clipboard_restore::snapshot()` uses `pbpaste`.
+    #[cfg(not(target_os = "macos"))]
     mod fake_clipboard {
         use super::*;
         use crate::output::clipboard_restore::{wait_pending, RestoreOutcome};

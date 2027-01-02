@@ -92,7 +92,10 @@ fn is_zombie(pid: i32) -> bool {
             size,
         )
     };
-    ret == size && info.pbi_status == libc::SZOMB
+    if ret == size {
+        return info.pbi_status == libc::SZOMB;
+    }
+    ret <= 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]

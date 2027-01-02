@@ -472,6 +472,17 @@ mod tests {
             assert!(saw_zombie, "expected child {child_pid} to be a zombie");
         }
 
+        // On macOS XNU, exit1() closes file descriptors (releasing flock)
+        // before setting p_stat = SZOMB, so wait briefly for the zombie
+        // transition just as the Linux /proc check above does.
+        #[cfg(target_os = "macos")]
+        {
+            let stat_deadline = Instant::now() + Duration::from_secs(2);
+            while crate::daemon_status::is_running(child_pid) && Instant::now() < stat_deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
         // The unreaped zombie's PID is still in voxtype.lock, and kill(pid, 0)
         // still returns 0, yet daemon_status and InstanceLock must treat it as
         // dead and immediately allow takeover (#1316).
