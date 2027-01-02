@@ -5400,7 +5400,7 @@ dependencies = [
 
 [[package]]
 name = "voxtype"
-version = "2.1.0-rc.1"
+version = "2.1.0-rc.2"
 dependencies = [
  "anyhow",
  "async-trait",

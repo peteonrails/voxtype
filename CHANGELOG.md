@@ -2,6 +2,23 @@
 
 All notable changes to Voxtype are documented in this file.
 
+## [2.1.0-rc.2] - 2027-01-02
+
+### Engines (`voxasr` `c2eb3aa7`)
+
+- Add Qualcomm Hexagon cDSP HVX execution backend in `voxasr-hexagon` (incorporating `#1250` toward `#1279` and `#1280`, co-authored with `@TechLuddite`): dynamically loads `libcdsprpc.so(.1)` via `dlopen` (zero link-time Qualcomm SDK dependencies), sets up unsigned PD FastRPC and `rpcmem` / `/dev/dma_heap/system` shared buffers with leak-free RAII cleanup, ships freestanding LLVM-compiled 128B HVX DSP skeletons (`v73`/`v75`/`v79`) for core quantized/FP16/FP32 ops with zero-copy CPU SIMD fallback, and routes opt-in `[inference] device = "hexagon"` / `gguf_backend = "hexagon"` with full diagnostics in `voxtype setup npu --status`, `voxtype info accel`, and `voxtype doctor`. Auto selection remains on CPU until Snapdragon X hardware gates confirm a speedup.
+
+### Meeting mode
+
+- Add `voxtype meeting trim` (`--start`, `--end`, `--start-line`, `--end-line`, `--regenerate-summary`, `--json`), `voxtype meeting duplicate`, and two-phase crash-safe `voxtype meeting split` (`--at`, `--at-line`) across storage, Opus/WAV audio slicing, waveform rebuild, FTS5 search reindexing, stale summary tracking, Quickshell UI, and GTK4 meetings window (`#1247`).
+- Split meeting transcript lines at word-level speaker changes across Sortformer, Nemotron-3, `CrowdPolicy`, and `HybridDiarizer` when engines provide word timings, preserving single-line behavior when word timings are absent (`#1300`).
+
+### Output, packaging, macOS, and documentation
+
+- Check GNOME Wayland's active XKB layout via `gsettings` and `dlopen("libxkbcommon.so.0")` in the `portal` output driver before emitting keystrokes, cleanly declining characters absent from the active layout so fallback drivers deliver the full text instead of silently dropping letters (`#1320`), and expose `pkgs.libxkbcommon` in the Nix wrapper and `checkPhase`.
+- Align `COHERE_LANGUAGE_CHOICES` (`el`/`pl`/`vi` replacing `hi`/`ru`/`tr`) across schema and TUI, fix `check_app_bundle` in `src/setup/macos.rs` to look for `Contents/MacOS/voxtype-bin`, and fix macOS CI clippy and test issues (`daemon_status`, `lock`, `paste`, `transcribe_cli`, `v2_upgrade_migration`, `vad::streaming`).
+- Document `voxtype dictate` / `--oneshot`, `wait_for_modifier_release`, `external_trigger_speech_threshold_dbfs` (`-20.0`), and 32 previously undocumented CLI override flags across `docs/USER_MANUAL.md`, `docs/CONFIGURATION.md`, and `docs/TROUBLESHOOTING.md`.
+
 ## [2.1.0-rc.1] - 2026-12-31
 
 ### Engines (`voxasr` `f0869a60`)
