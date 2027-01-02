@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Compare Voxtype and Handy for open-source offline speech-to-text. Native Rust daemon and 13 GGUF engines vs cross-platform Tauri desktop app.">
+    <title>Voxtype vs Handy | Open-Source Offline Speech-to-Text Comparison</title>
+    <link rel="stylesheet" href="../css/style.css">
+    <link rel="stylesheet" href="../css/compare.css">
+    <link rel="icon" type="image/svg+xml" href="../images/favicon.svg">
+</head>
+<body>
+    <nav class="navbar">
+        <div class="nav-container">
+            <a href="../" class="nav-logo">
+                <svg class="logo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                    <line x1="12" y1="19" x2="12" y2="23"/>
+                    <line x1="8" y1="23" x2="16" y2="23"/>
+                </svg>
+                <span>Voxtype</span>
+            </a>
+            <div class="nav-links">
+                <a href="../#modes">Features</a>
+                <a href="../#demo">Demo</a>
+                <a href="../download/">Download</a>
+                <a href="./" class="active">Compare</a>
+                <a href="../news/">News</a>
+                <a href="https://voxtype.io/docs">Docs</a>
+                <a href="https://github.com/peteonrails/voxtype" class="nav-github">GitHub</a>
+            </div>
+        </div>
+    </nav>
+
+    <article class="compare-article container">
+        <a href="./" class="back-link">&larr; All Comparisons</a>
+
+        <h1>Voxtype vs Handy</h1>
+        <p class="lead">Two MIT-licensed Rust speech-to-text projects with very different philosophies: a cross-platform Tauri desktop app vs a Wayland-native daemon and CLI.</p>
+
+        <h2>Where Handy Wins</h2>
+        <p>Handy is a great open-source project. If you run Windows, or if you want a clean double-clickable GUI app on macOS and Windows with minimal setup, Handy nails that experience. Its Tauri shell gives non-terminal users an approachable settings window from the first click.</p>
+
+        <h2>At a Glance</h2>
+        <table class="inline-table">
+            <tr>
+                <th>Aspect</th>
+                <th>Voxtype 2.0</th>
+                <th>Handy</th>
+            </tr>
+            <tr>
+                <td>License</td>
+                <td>MIT</td>
+                <td>MIT</td>
+            </tr>
+            <tr>
+                <td>Architecture</td>
+                <td>Native Rust daemon + CLI + optional TUI / Quickshell / GTK4 (zero webview)</td>
+                <td>Tauri desktop app (Rust + web frontend)</td>
+            </tr>
+            <tr>
+                <td>Platforms</td>
+                <td>Linux (x86_64 &amp; aarch64), macOS</td>
+                <td><strong>Windows, macOS, Linux</strong></td>
+            </tr>
+            <tr>
+                <td>Inference Runtime</td>
+                <td><strong><code>voxasr</code></strong> (pure Rust, 4 <code>ldd</code> deps, runtime SIMD + <code>dlopen</code> Vulkan)</td>
+                <td>Whisper / Parakeet / Moonshine / SenseVoice / GigaAM backends</td>
+            </tr>
+            <tr>
+                <td>Local Engine Count</td>
+                <td><strong>13 native GGUF families</strong> (adds Cohere v1/v2, Canary-1B-v2 + translation, Qwen3-ASR, Voxtral Mini 3B, Kyutai STT, Paraformer, Dolphin, Omnilingual)</td>
+                <td>Core Whisper + Parakeet + selected models</td>
+            </tr>
+            <tr>
+                <td>Wayland Typing &amp; Keybinds</td>
+                <td><strong>Deep native support</strong> (<code>wtype</code> CJK, <code>kwin-type</code>, XDG <code>portal</code>, <code>dotool</code>, <code>ydotool</code>, compositor binds, modifier-release guard)</td>
+                <td>Basic Linux paste / typing</td>
+            </tr>
+            <tr>
+                <td>Zero-Daemon Mode</td>
+                <td><strong>Yes</strong> (<code>--oneshot</code>, 0 MB idle RAM)</td>
+                <td>Resident GUI app</td>
+            </tr>
+            <tr>
+                <td>Bot-Free Meeting Mode</td>
+                <td><strong>Built in</strong> (8-speaker Nemotron-3 diarization, GTCRN, summaries)</td>
+                <td>Dictation focused</td>
+            </tr>
+            <tr>
+                <td>Disfluency Cleanup</td>
+                <td><strong>Built-in pure-Rust ELECTRA (~3.3 ms, 14 languages)</strong></td>
+                <td>External LLM post-processing</td>
+            </tr>
+        </table>
+
+        <h2>Where Voxtype Fits Better</h2>
+        <ul>
+            <li><strong>Wayland actually works cleanly:</strong> On Hyprland, Sway, River, Niri, GNOME, and KDE Plasma, Voxtype integrates with compositor keybinds, handles CJK via <code>wtype</code>, auto-configures XDG Portal on Silverblue/Bazzite, and avoids modifier-release chord leaks.</li>
+            <li><strong>Lean native footprint:</strong> No WebKitGTK/webview process sitting in RAM. Use daemon mode for instant warm dictation or <code>--oneshot</code> for 0 MB idle RAM.</li>
+            <li><strong>Full local speech suite:</strong> 13 GGUF engine families, pure-Rust 3.3 ms disfluency cleanup, Configuration Advisor (<code>voxtype advise</code>), Voice Calibration (<code>voxtype setup calibrate</code>), pipeable stdin transcription, and local 8-speaker meeting mode.</li>
+            <li><strong>Distro-native packaging:</strong> AUR (<code>voxtype-bin</code>), <code>.deb</code>, cross-distro <code>.rpm</code>, static-FUSE3 AppImage with Gear Lever <code>.zsync</code>, NixOS flake + Cachix, and Homebrew.</li>
+        </ul>
+
+        <div class="verdict-box">
+            <h3>The Short Version</h3>
+            <p>Choose <strong>Handy</strong> if you need Windows support or want a simple cross-platform Tauri GUI. Choose <strong>Voxtype</strong> if you daily-drive Linux (especially Wayland), want 0 MB idle RAM or CLI scriptability, or want 13 native engines plus local meeting transcription in one binary.</p>
+        </div>
+
+        <p><a href="../download/" class="btn btn-primary">Download Voxtype 2.0</a></p>
+    </article>
+
+    <footer class="footer">
+        <div class="container">
+            <div class="footer-content">
+                <p>&copy; 2024, 2025, 2026 Voxtype. MIT License. <a href="./">All Comparisons</a></p>
+            </div>
+        </div>
+    </footer>
+    <script src="../js/main.js"></script>
+</body>
+</html>

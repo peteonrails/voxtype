@@ -3,9 +3,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="Looking for a nerd-dictation alternative for Wayland? Compare Voxtype with nerd-dictation, Speech Note, Blurt, and other Linux speech-to-text tools. Honest feature comparison.">
-    <meta name="keywords" content="nerd-dictation alternative, speech to text linux wayland, wayland voice dictation, whisper linux, offline speech recognition linux, hyprland voice typing, sway dictation">
-    <title>Nerd-Dictation Alternative for Wayland | Linux Speech-to-Text Comparison</title>
+    <meta name="description" content="Compare Voxtype against Superwhisper, Wispr Flow, Handy, Meetily, hyprwhspr, nerd-dictation, and other voice-to-text tools. Honest feature and tradeoff comparisons.">
+    <meta name="keywords" content="superwhisper linux alternative, wispr flow local alternative, handy vs voxtype, meetily alternative, nerd-dictation alternative, speech to text linux wayland, offline voice dictation">
+    <meta property="og:title" content="Compare Voxtype | Open-Source Local Voice-to-Text for Linux and macOS">
+    <meta property="og:description" content="Honest comparisons between Voxtype 2.0 and Superwhisper, Wispr Flow, Handy, Meetily, and Linux open-source dictation tools.">
+    <meta property="og:image" content="https://voxtype.io/images/og-preview.png">
+    <title>Compare Voxtype | Open-Source Local Voice-to-Text for Linux &amp; macOS</title>
     <link rel="stylesheet" href="../css/style.css">
     <link rel="stylesheet" href="../css/compare.css">
     <link rel="icon" type="image/svg+xml" href="../images/favicon.svg">
@@ -24,7 +27,7 @@
                 <span>Voxtype</span>
             </a>
             <div class="nav-links">
-                <a href="../#features">Features</a>
+                <a href="../#modes">Features</a>
                 <a href="../#demo">Demo</a>
                 <a href="../download/">Download</a>
                 <a href="./" class="active">Compare</a>
@@ -37,30 +40,65 @@
                     GitHub
                 </a>
             </div>
+            <button class="nav-toggle" aria-label="Toggle menu">
+                <span></span>
+                <span></span>
+                <span></span>
+            </button>
         </div>
     </nav>
 
     <!-- Page Header -->
     <header class="compare-hero">
         <div class="container">
-            <h1>Linux Speech-to-Text Tools</h1>
+            <h1>Compare Voxtype</h1>
             <p class="hero-subtitle">
-                An honest comparison to help you find the right tool for your setup.
-                We want you to succeed with voice input, even if Voxtype isn't the right fit.
+                Honest comparisons against commercial dictation apps, open-source meeting assistants,
+                and Linux speech-to-text tools. Pick the tool that actually fits your workflow.
             </p>
         </div>
     </header>
 
+    <!-- Commercial & Cross-Platform Comparisons -->
+    <section class="detailed-compare">
+        <div class="container">
+            <h2>Commercial &amp; Cross-Platform Alternatives</h2>
+            <p class="section-subtitle">Evaluating Voxtype against Superwhisper, Wispr Flow, Handy, or Meetily?</p>
+            <div class="compare-links compare-links-featured">
+                <a href="superwhisper.html" class="compare-link-card">
+                    <h3>Voxtype vs Superwhisper</h3>
+                    <p>MIT open source, $0 local forever, 13 engines, and Wayland-first Linux vs polished proprietary GUI.</p>
+                    <span class="link-arrow">&rarr;</span>
+                </a>
+                <a href="wispr-flow.html" class="compare-link-card">
+                    <h3>Voxtype vs Wispr Flow</h3>
+                    <p>100% local pure-Rust dictation &amp; disfluency cleanup vs cloud-only macOS/Windows subscription.</p>
+                    <span class="link-arrow">&rarr;</span>
+                </a>
+                <a href="handy.html" class="compare-link-card">
+                    <h3>Voxtype vs Handy</h3>
+                    <p>Native Linux/Wayland daemon + 0 MB --oneshot + 13 engines + meetings vs cross-platform Tauri GUI.</p>
+                    <span class="link-arrow">&rarr;</span>
+                </a>
+                <a href="meetily.html" class="compare-link-card">
+                    <h3>Voxtype vs Meetily</h3>
+                    <p>Push-to-talk dictation + bot-free 8-speaker meetings in one native binary vs dedicated Tauri meeting notebook.</p>
+                    <span class="link-arrow">&rarr;</span>
+                </a>
+            </div>
+        </div>
+    </section>
+
     <!-- Quick Matrix -->
     <section class="comparison-matrix">
         <div class="container">
-            <h2>Quick Comparison</h2>
+            <h2>Linux Speech-to-Text Quick Matrix</h2>
             <div class="matrix-wrapper">
                 <table class="matrix-table">
                     <thead>
                         <tr>
                             <th>Tool</th>
-                            <th>Engine</th>
+                            <th>Engines</th>
                             <th>Offline</th>
                             <th>GPU</th>
                             <th>Wayland</th>
@@ -71,13 +109,23 @@
                     </thead>
                     <tbody>
                         <tr class="highlight-row">
-                            <td><strong>Voxtype</strong></td>
-                            <td>Multi</td>
+                            <td><strong>Voxtype 2.0</strong></td>
+                            <td>13 GGUF (voxasr)</td>
                             <td><span class="check">Yes</span></td>
-                            <td><span class="check">Vulkan/CUDA</span></td>
+                            <td><span class="check">Vulkan (auto)</span></td>
                             <td><span class="check">Native</span></td>
                             <td><span class="check">Yes (wtype)</span></td>
                             <td><span class="check">Yes</span></td>
+                            <td>Easy</td>
+                        </tr>
+                        <tr>
+                            <td>Handy</td>
+                            <td>Whisper / Parakeet</td>
+                            <td><span class="check">Yes</span></td>
+                            <td><span class="check">Vulkan / Metal</span></td>
+                            <td><span class="partial">Partial</span></td>
+                            <td><span class="partial">Clipboard</span></td>
+                            <td><span class="check">Tauri GUI</span></td>
                             <td>Easy</td>
                         </tr>
                         <tr>
@@ -141,16 +189,6 @@
                             <td>Hard</td>
                         </tr>
                         <tr>
-                            <td>ibus-speech-to-text</td>
-                            <td>VOSK</td>
-                            <td><span class="check">Yes</span></td>
-                            <td><span class="no">No</span></td>
-                            <td><span class="partial">Varies</span></td>
-                            <td><span class="check">Yes (IBus)</span></td>
-                            <td><span class="partial">IBus req.</span></td>
-                            <td>Hard</td>
-                        </tr>
-                        <tr>
                             <td>hyprwhspr</td>
                             <td>Whisper</td>
                             <td><span class="check">Yes</span></td>
@@ -195,8 +233,8 @@
                             <td>Multi</td>
                             <td><span class="check">Yes</span></td>
                             <td><span class="partial">Via local server</span></td>
-                            <td><span class="check">Yes (XDG Desktop Portal)</span></td>
-                            <td><span class="check">Yes (XDG Desktop Portal)</span></td>
+                            <td><span class="check">Yes (Portal)</span></td>
+                            <td><span class="check">Yes (Portal)</span></td>
                             <td><span class="check">Yes</span></td>
                             <td>Easy</td>
                         </tr>
@@ -206,268 +244,121 @@
         </div>
     </section>
 
-    <!-- Recommendations -->
-    <section class="recommendations">
-        <div class="container">
-            <h2>Which Tool Should You Use?</h2>
-            <div class="rec-grid">
-                <div class="rec-card highlight">
-                    <div class="rec-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <circle cx="12" cy="12" r="10"/>
-                            <line x1="2" y1="12" x2="22" y2="12"/>
-                            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
-                        </svg>
-                    </div>
-                    <h3>Korean, Chinese, Japanese</h3>
-                    <p>Need to dictate in CJK languages?</p>
-                    <p class="rec-answer"><strong>Voxtype on Wayland</strong> - one of the only tools that correctly outputs CJK characters. Uses wtype for native text injection. Most alternatives rely on ydotool which cannot type non-ASCII characters. (Note: CJK output requires Wayland; X11 falls back to ydotool.)</p>
-                </div>
-                <div class="rec-card highlight">
-                    <div class="rec-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <rect x="3" y="11" width="18" height="10" rx="2"/>
-                            <rect x="7" y="7" width="3" height="4"/>
-                            <rect x="14" y="7" width="3" height="4"/>
-                            <line x1="12" y1="3" x2="12" y2="7"/>
-                        </svg>
-                    </div>
-                    <h3>Hyprland / Sway Users</h3>
-                    <p>Want native compositor keybindings?</p>
-                    <p class="rec-answer"><strong>Voxtype</strong> - use <code>bind</code>/<code>bindr</code> or <code>bindsym --release</code> for push-to-talk. No <code>input</code> group required. Bind any key combo like <code>Super+V</code>.</p>
-                </div>
-                <div class="rec-card">
-                    <div class="rec-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <rect x="3" y="3" width="18" height="18" rx="2"/>
-                            <path d="M3 9h18"/>
-                        </svg>
-                    </div>
-                    <h3>Any Linux Desktop</h3>
-                    <p>Using GNOME, KDE, or other desktops?</p>
-                    <p class="rec-answer"><strong>Voxtype</strong> - works on Wayland and X11 with kernel-level hotkey detection. Optimized for Wayland.</p>
-                </div>
-                <div class="rec-card">
-                    <div class="rec-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <circle cx="12" cy="12" r="10"/>
-                            <path d="M12 6v6l4 2"/>
-                        </svg>
-                    </div>
-                    <h3>GNOME Users</h3>
-                    <p>Running GNOME?</p>
-                    <p class="rec-answer"><strong>Voxtype</strong> - works on GNOME Wayland and X11 with the same engine roster (Cohere, Parakeet, Whisper, +4 more). Native GNOME alternatives if you'd prefer Shell-integrated UX: <strong>Blurt</strong> (Shell extension, clipboard-only) or <strong>Speed of Sound</strong> (GTK4/Adwaita app on Flathub/Snapcraft).</p>
-                </div>
-                <div class="rec-card">
-                    <div class="rec-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
-                            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
-                        </svg>
-                    </div>
-                    <h3>KDE Plasma Users</h3>
-                    <p>KDE has no built-in STT.</p>
-                    <p class="rec-answer"><strong>Voxtype</strong> - works perfectly on KDE Wayland with full features.</p>
-                </div>
-                <div class="rec-card">
-                    <div class="rec-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-                            <polyline points="14 2 14 8 20 8"/>
-                        </svg>
-                    </div>
-                    <h3>File Transcription</h3>
-                    <p>Need to transcribe recordings?</p>
-                    <p class="rec-answer"><strong>Voxtype</strong> - <code>voxtype transcribe meeting.wav --engine cohere</code> works on any 16kHz mono WAV. Pick from 7 engines, batch via shell, no GUI needed. Prefer a GUI? <strong>Speech Note</strong> covers the same ground with a desktop app and broader format support.</p>
-                </div>
-                <div class="rec-card">
-                    <div class="rec-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
-                            <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
-                        </svg>
-                    </div>
-                    <h3>Accessibility</h3>
-                    <p>Need hands-free computer control?</p>
-                    <p class="rec-answer"><strong>Numen Voice</strong> - designed for full voice control, not just dictation.</p>
-                </div>
-                <div class="rec-card">
-                    <div class="rec-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <polyline points="16 18 22 12 16 6"/>
-                            <polyline points="8 6 2 12 8 18"/>
-                        </svg>
-                    </div>
-                    <h3>Hackers & Tinkerers</h3>
-                    <p>Want to customize everything?</p>
-                    <p class="rec-answer"><strong>Nerd-dictation</strong> - single Python file with powerful hooks.</p>
-                </div>
-                <div class="rec-card">
-                    <div class="rec-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
-                        </svg>
-                    </div>
-                    <h3>Cross-Platform</h3>
-                    <p>Use Linux + macOS, or need Windows?</p>
-                    <p class="rec-answer"><strong>Voxtype</strong> - covers Linux + macOS (Apple Silicon and Intel) with one config, native binaries on each. If you need Windows in the mix, <strong>WhisperWriter</strong> is a Python app that runs on Windows + Linux.</p>
-                </div>
-                <div class="rec-card">
-                    <div class="rec-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <rect x="2" y="3" width="20" height="4" rx="1"/>
-                            <rect x="4" y="9" width="4" height="4" rx="1"/>
-                            <rect x="10" y="9" width="4" height="4" rx="1"/>
-                            <rect x="16" y="9" width="4" height="4" rx="1"/>
-                        </svg>
-                    </div>
-                    <h3>Tiling WM + Waybar</h3>
-                    <p>Want status bar integration?</p>
-                    <p class="rec-answer"><strong>Voxtype</strong> - built-in Waybar module shows recording state. Runs as systemd service.</p>
-                </div>
-            </div>
-        </div>
-    </section>
-
     <!-- Engine Comparison -->
     <section class="engine-section">
         <div class="container">
             <h2>Offline Speech Recognition Engines</h2>
-            <p class="section-subtitle">The main offline speech recognition engines used by Linux dictation tools</p>
+            <p class="section-subtitle">How the main local ASR architectures compare in 2.0</p>
             <div class="engine-grid">
                 <div class="engine-card">
+                    <h3>Cohere Transcribe 2.0</h3>
+                    <p class="engine-tagline">Fast CPU accuracy with punctuation</p>
+                    <ul class="engine-list">
+                        <li><span class="pro">+</span> 9-11&times; realtime on Zen 4 and Snapdragon X CPU</li>
+                        <li><span class="pro">+</span> Punctuation, ITN, and Clean Verbatim mode</li>
+                        <li><span class="pro">+</span> 14 languages with auto language detection</li>
+                        <li><span class="con">-</span> Larger weights (528 MB Nano - 2.35 GB full)</li>
+                    </ul>
+                    <p class="engine-tools"><strong>Used by:</strong> Voxtype (native GGUF via voxasr)</p>
+                </div>
+                <div class="engine-card">
+                    <h3>Parakeet Ultra / Canary-1B-v2</h3>
+                    <p class="engine-tagline">25 European languages + translation</p>
+                    <ul class="engine-list">
+                        <li><span class="pro">+</span> FastConformer speed on CPU and Vulkan (99&times; RT Canary)</li>
+                        <li><span class="pro">+</span> Punctuation and capitalization built in</li>
+                        <li><span class="pro">+</span> Canary adds live <code>en&rarr;es/de/fr</code> translation</li>
+                        <li><span class="con">-</span> Focused on English + European languages</li>
+                    </ul>
+                    <p class="engine-tools"><strong>Used by:</strong> Voxtype (native GGUF via voxasr), Handy (Parakeet)</p>
+                </div>
+                <div class="engine-card">
                     <h3>Whisper (OpenAI)</h3>
-                    <p class="engine-tagline">Maximum accuracy</p>
+                    <p class="engine-tagline">99 languages from one family</p>
                     <ul class="engine-list">
-                        <li><span class="pro">+</span> Superior accuracy (95-99%)</li>
-                        <li><span class="pro">+</span> 99+ languages from one model</li>
-                        <li><span class="pro">+</span> Automatic punctuation & caps</li>
-                        <li><span class="pro">+</span> Handles accents beautifully</li>
-                        <li><span class="con">-</span> Higher CPU usage</li>
-                        <li><span class="con">-</span> Larger models (300MB-6GB)</li>
+                        <li><span class="pro">+</span> Broad 99-language coverage</li>
+                        <li><span class="pro">+</span> All 14 standard ggml quants load natively in 2.0</li>
+                        <li><span class="pro">+</span> Handles heavy accents well</li>
+                        <li><span class="con">-</span> Slower on CPU than Parakeet/Cohere/Moonshine</li>
                     </ul>
-                    <p class="engine-tools"><strong>Used by:</strong> Voxtype, Blurt, WhisperWriter, Speech Note</p>
+                    <p class="engine-tools"><strong>Used by:</strong> Voxtype, Handy, Superwhisper, Blurt, WhisperWriter</p>
                 </div>
                 <div class="engine-card">
-                    <h3>Parakeet (NVIDIA)</h3>
-                    <p class="engine-tagline">Fast CPU inference with punctuation</p>
+                    <h3>Moonshine / Qwen3-ASR / SenseVoice</h3>
+                    <p class="engine-tagline">Ultra-lightweight and CJK/multilingual</p>
                     <ul class="engine-list">
-                        <li><span class="pro">+</span> 30x realtime on CPU (AVX-512)</li>
-                        <li><span class="pro">+</span> Proper punctuation & capitalization</li>
-                        <li><span class="pro">+</span> CUDA/TensorRT acceleration</li>
-                        <li><span class="pro">+</span> ONNX Runtime (portable)</li>
-                        <li><span class="con">-</span> English only</li>
-                        <li><span class="con">-</span> Larger models (670MB+)</li>
+                        <li><span class="pro">+</span> Moonshine tiny/base fit in 28 MB / 63 MB GGUF</li>
+                        <li><span class="pro">+</span> Qwen3-ASR runs at 75&times; RT on Vulkan</li>
+                        <li><span class="pro">+</span> SenseVoice &amp; Paraformer excel on CJK</li>
+                        <li><span class="con">-</span> Varies by language coverage per model</li>
                     </ul>
-                    <p class="engine-tools"><strong>Used by:</strong> Voxtype</p>
-                </div>
-                <div class="engine-card">
-                    <h3>Moonshine (Useful Sensors)</h3>
-                    <p class="engine-tagline">Ultra-fast, tiny models</p>
-                    <ul class="engine-list">
-                        <li><span class="pro">+</span> 200x faster than Whisper on CPU</li>
-                        <li><span class="pro">+</span> Small models (100-237MB)</li>
-                        <li><span class="pro">+</span> Variable-length input (no 30s padding)</li>
-                        <li><span class="pro">+</span> MIT-licensed (English models)</li>
-                        <li><span class="con">-</span> No punctuation or capitalization</li>
-                        <li><span class="con">-</span> Lower accuracy than Whisper/Parakeet</li>
-                    </ul>
-                    <p class="engine-tools"><strong>Used by:</strong> Voxtype</p>
-                </div>
-                <div class="engine-card">
-                    <h3>VOSK (Alpha Cephei)</h3>
-                    <p class="engine-tagline">Lightweight & fast</p>
-                    <ul class="engine-list">
-                        <li><span class="pro">+</span> Very lightweight (~50MB/language)</li>
-                        <li><span class="pro">+</span> Low CPU usage</li>
-                        <li><span class="pro">+</span> Real-time streaming</li>
-                        <li><span class="pro">+</span> Works on Raspberry Pi</li>
-                        <li><span class="con">-</span> Lower accuracy (85-95%)</li>
-                        <li><span class="con">-</span> All lowercase output</li>
-                    </ul>
-                    <p class="engine-tools"><strong>Used by:</strong> Nerd-dictation, Numen, ibus-speech-to-text, Speech Note</p>
+                    <p class="engine-tools"><strong>Used by:</strong> Voxtype (native GGUF via voxasr)</p>
                 </div>
             </div>
         </div>
     </section>
 
-    <!-- Detailed Comparisons -->
+    <!-- Detailed Linux Comparisons -->
     <section class="detailed-compare">
         <div class="container">
-            <h2>Detailed Comparisons</h2>
-            <p class="section-subtitle">Deep dives into how Voxtype compares with each alternative</p>
+            <h2>Linux Open-Source Comparisons</h2>
+            <p class="section-subtitle">Deep dives into how Voxtype compares with other Linux voice tools</p>
             <div class="compare-links">
-                <a href="nerd-dictation.html" class="compare-link-card">
-                    <h3>Voxtype vs Nerd-dictation</h3>
-                    <p>Multi-engine accuracy vs VOSK hackability. Daemon vs manual activation.</p>
+                <a href="hyprwhspr.html" class="compare-link-card">
+                    <h3>Voxtype vs hyprwhspr</h3>
+                    <p>13 native engines vs Whisper-only. Universal Linux vs Arch/Hyprland-focused.</p>
                     <span class="link-arrow">&rarr;</span>
                 </a>
-                <a href="blurt.html" class="compare-link-card">
-                    <h3>Voxtype vs Blurt</h3>
-                    <p>Multi-engine vs Whisper-only. Desktop-agnostic vs GNOME-native.</p>
+                <a href="nerd-dictation.html" class="compare-link-card">
+                    <h3>Voxtype vs Nerd-dictation</h3>
+                    <p>Multi-engine accuracy vs VOSK hackability. Daemon/--oneshot vs manual script.</p>
                     <span class="link-arrow">&rarr;</span>
                 </a>
                 <a href="speech-note.html" class="compare-link-card">
                     <h3>Voxtype vs Speech Note</h3>
-                    <p>Push-to-talk daemon vs GUI transcription suite.</p>
-                    <span class="link-arrow">&rarr;</span>
-                </a>
-                <a href="numen.html" class="compare-link-card">
-                    <h3>Voxtype vs Numen Voice</h3>
-                    <p>Dictation vs full hands-free computer control.</p>
-                    <span class="link-arrow">&rarr;</span>
-                </a>
-                <a href="whisperwriter.html" class="compare-link-card">
-                    <h3>Voxtype vs WhisperWriter</h3>
-                    <p>Linux-native vs cross-platform Python app.</p>
+                    <p>Push-to-talk daemon &amp; CLI vs GUI transcription suite.</p>
                     <span class="link-arrow">&rarr;</span>
                 </a>
                 <a href="vocalinux.html" class="compare-link-card">
                     <h3>Voxtype vs Vocalinux</h3>
-                    <p>Daemon vs foreground. Both have audio feedback and cursor injection.</p>
-                    <span class="link-arrow">&rarr;</span>
-                </a>
-                <a href="hyprwhspr.html" class="compare-link-card">
-                    <h3>Voxtype vs hyprwhspr</h3>
-                    <p>Multi-engine vs Whisper-only. Universal vs Arch/Hyprland-focused.</p>
-                    <span class="link-arrow">&rarr;</span>
-                </a>
-                <a href="waystt.html" class="compare-link-card">
-                    <h3>Voxtype vs waystt</h3>
-                    <p>Both Rust. Daemon vs signal-driven. Offline vs cloud default.</p>
-                    <span class="link-arrow">&rarr;</span>
-                </a>
-                <a href="voxinput.html" class="compare-link-card">
-                    <h3>Voxtype vs VoxInput</h3>
-                    <p>Multi-engine (local) vs LocalAI API. Simple vs flexible.</p>
-                    <span class="link-arrow">&rarr;</span>
-                </a>
-                <a href="voxd.html" class="compare-link-card">
-                    <h3>Voxtype vs VOXD</h3>
-                    <p>CLI daemon vs multi-UI app. Both use whisper.cpp offline.</p>
+                    <p>Single Rust binary vs Python daemon. Both support Wayland cursor typing.</p>
                     <span class="link-arrow">&rarr;</span>
                 </a>
                 <a href="speedofsound.html" class="compare-link-card">
                     <h3>Voxtype vs Speed of Sound</h3>
-                    <p>CLI daemon vs GUI app. Both are offline and multi-engine.</p>
+                    <p>Native CLI/daemon/OSD vs GTK4/Adwaita desktop app.</p>
                     <span class="link-arrow">&rarr;</span>
                 </a>
-            </div>
-        </div>
-    </section>
-
-    <!-- Privacy Note -->
-    <section class="privacy-note">
-        <div class="container">
-            <div class="privacy-card">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="privacy-icon">
-                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-                    <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-                </svg>
-                <div>
-                    <h3>All These Tools Respect Your Privacy</h3>
-                    <p>Every tool compared here supports fully offline operation. Your voice never leaves your computer. No cloud accounts, no subscriptions, no data collection. This is how speech recognition should work.</p>
-                </div>
+                <a href="blurt.html" class="compare-link-card">
+                    <h3>Voxtype vs Blurt</h3>
+                    <p>Desktop-agnostic multi-engine vs GNOME Shell extension.</p>
+                    <span class="link-arrow">&rarr;</span>
+                </a>
+                <a href="waystt.html" class="compare-link-card">
+                    <h3>Voxtype vs waystt</h3>
+                    <p>Both Rust. Local-first multi-engine vs signal-driven Whisper.</p>
+                    <span class="link-arrow">&rarr;</span>
+                </a>
+                <a href="numen.html" class="compare-link-card">
+                    <h3>Voxtype vs Numen Voice</h3>
+                    <p>Dictation &amp; meetings vs full hands-free voice computer control.</p>
+                    <span class="link-arrow">&rarr;</span>
+                </a>
+                <a href="whisperwriter.html" class="compare-link-card">
+                    <h3>Voxtype vs WhisperWriter</h3>
+                    <p>Native Rust binary vs cross-platform Python app (includes Windows).</p>
+                    <span class="link-arrow">&rarr;</span>
+                </a>
+                <a href="voxinput.html" class="compare-link-card">
+                    <h3>Voxtype vs VoxInput</h3>
+                    <p>In-process voxasr engines vs LocalAI server client.</p>
+                    <span class="link-arrow">&rarr;</span>
+                </a>
+                <a href="voxd.html" class="compare-link-card">
+                    <h3>Voxtype vs VOXD</h3>
+                    <p>Single unified binary with 13 engines vs whisper.cpp multi-UI wrapper.</p>
+                    <span class="link-arrow">&rarr;</span>
+                </a>
             </div>
         </div>
     </section>
@@ -475,7 +366,7 @@
     <!-- CTA -->
     <section class="compare-cta">
         <div class="container">
-            <h2>Ready to Try Voxtype?</h2>
+            <h2>Try Voxtype on your own machine</h2>
             <p>Hold a key. Speak. Release. Your words appear at the cursor.</p>
             <div class="cta-buttons">
                 <a href="../download/" class="btn btn-primary btn-large">Download Voxtype</a>
@@ -489,9 +380,10 @@
         <div class="container">
             <div class="footer-content">
                 <p>&copy; 2024, 2025, 2026 Voxtype. MIT License. <a href="../privacy/">Privacy Policy</a> | <a href="../terms/">Terms of Service</a></p>
-                <p>Made with care for the Linux community.</p>
+                <p>Made by Faster Agile, Peter Jackson, and 143 contributors.</p>
             </div>
         </div>
     </footer>
+    <script src="../js/main.js"></script>
 </body>
 </html>

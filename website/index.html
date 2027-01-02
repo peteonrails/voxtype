@@ -3,20 +3,26 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="Voxtype 2.0 - Push-to-talk voice-to-text for Linux and macOS. One unified binary backed by voxasr with native GGUF speech engines. Local by default.">
-    <meta name="keywords" content="voice to text, speech recognition, wayland, linux, voxasr, gguf, whisper, parakeet, cohere, offline, open source">
+    <meta name="description" content="Voxtype 2.0 - Private, open-source voice-to-text and bot-free local meeting transcription for Linux and macOS. One unified pure-Rust binary backed by voxasr.">
+    <meta name="keywords" content="voice to text, speech recognition, wayland, linux, macos, voxasr, gguf, whisper, parakeet, cohere, canary, superwhisper alternative, offline, open source">
     <meta name="author" content="Peter Jackson">
 
     <!-- Open Graph -->
-    <meta property="og:title" content="Voxtype - Voice to Text for Linux and macOS">
-    <meta property="og:description" content="Push-to-talk voice-to-text for Linux and macOS. One unified binary backed by voxasr with native GGUF speech engines. No ONNX Runtime, no Python dependencies.">
+    <meta property="og:title" content="Voxtype 2.0 - Private Voice-to-Text for Linux and macOS">
+    <meta property="og:description" content="Hold a key, speak, let go. Push-to-talk dictation and bot-free local meeting transcription in one pure-Rust binary. 13 local GGUF engines, 0 MB idle --oneshot mode, MIT licensed.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://voxtype.io">
     <meta property="og:image" content="https://voxtype.io/images/og-preview.png">
     <meta property="og:image:width" content="1200">
-    <meta property="og:image:height" content="627">
+    <meta property="og:image:height" content="630">
 
-    <title>Voxtype - Push-to-Talk Voice-to-Text for Linux and macOS</title>
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Voxtype 2.0 - Private Voice-to-Text for Linux and macOS">
+    <meta name="twitter:description" content="11 Linux binaries down to 2. Pure-Rust voxasr with 13 local GGUF speech engines, 0 MB idle --oneshot mode, and bot-free 8-speaker meeting transcription.">
+    <meta name="twitter:image" content="https://voxtype.io/images/og-preview.png">
+
+    <title>Voxtype - Private Voice-to-Text for Linux and macOS</title>
     <link rel="stylesheet" href="css/style.css">
     <link rel="stylesheet" href="css/demo.css">
     <link rel="icon" type="image/svg+xml" href="images/favicon.svg">
@@ -35,8 +41,9 @@
                 <span>Voxtype</span>
             </a>
             <div class="nav-links">
-                <a href="#features">Features</a>
+                <a href="#modes">Features</a>
                 <a href="#demo">Demo</a>
+                <a href="#models">Engines</a>
                 <a href="download/">Download</a>
                 <a href="compare/">Compare</a>
                 <a href="news/">News</a>
@@ -59,440 +66,261 @@
     <!-- Hero Section -->
     <header class="hero">
         <div class="hero-content">
-            <h1>Voice to Text for <span class="highlight">Linux</span> and <span class="highlight">macOS</span></h1>
+            <a href="news/#v200" class="hero-eyebrow">
+                <span class="hero-eyebrow-dot"></span>
+                Voxtype 2.0.0 is out - Eleven Linux binaries down to two &rarr;
+            </a>
+            <h1>Private voice-to-text for <span class="highlight">Linux</span> and <span class="highlight">macOS</span>.</h1>
             <p class="hero-subtitle">
-                One unified binary backed by <code>voxasr</code>. Local by default.
-                Runtime-dispatched CPU SIMD and <code>dlopen</code> Vulkan GPU acceleration on
-                x86_64 and aarch64, plus Hexagon NPU detection on Snapdragon X. Zero ONNX Runtime,
-                CUDA, or ROCm companion libraries.
+                Hold a key, speak, let go. Your words land at your cursor - in your terminal,
+                editor, browser, or chat. Local by default, MIT-licensed, zero Python, and zero
+                subscription. One pure-Rust binary runs 13 speech engines on CPU or Vulkan GPU,
+                plus bot-free local meeting transcription.
             </p>
-            <div class="hero-badges">
-                <span class="badge">v2.0.0</span>
-                <span class="badge">Single Binary</span>
-                <span class="badge">Local by Default</span>
-                <span class="badge">Open Source</span>
-            </div>
             <div class="hero-cta">
-                <a href="download/" class="btn btn-primary">Download</a>
-                <a href="https://github.com/peteonrails/voxtype" class="btn btn-secondary">View on GitHub</a>
+                <a href="#install" class="btn btn-primary btn-large">Install Voxtype</a>
+                <a href="https://github.com/peteonrails/voxtype" class="btn btn-secondary btn-large">View on GitHub</a>
+                <a href="news/#v200" class="btn btn-secondary btn-large">2.0 Release Notes</a>
             </div>
-            <div class="hero-terminal">
-                <div class="terminal-header">
-                    <span class="terminal-dot red"></span>
-                    <span class="terminal-dot yellow"></span>
-                    <span class="terminal-dot green"></span>
-                    <span class="terminal-title">Terminal</span>
+
+            <div class="hero-stats">
+                <div class="hero-stat">
+                    <div class="hero-stat-val">11 <span>&rarr;</span> 2</div>
+                    <div class="hero-stat-lbl">Linux binaries (~39 MB x86_64)</div>
                 </div>
-                <div class="terminal-body">
-                    <pre><code><span class="prompt">$</span> voxtype
-<span class="info">[INFO]</span> Voxtype v2.0.0 starting...
-<span class="info">[INFO]</span> Engine: cohere (voxasr native GGUF, Vulkan GPU)
-<span class="info">[INFO]</span> Hotkey: SCROLLLOCK
-<span class="info">[INFO]</span> Ready! Hold SCROLLLOCK to record.
+                <div class="hero-stat">
+                    <div class="hero-stat-val"><span>0</span> MB</div>
+                    <div class="hero-stat-lbl">Idle RAM in <code>--oneshot</code> mode</div>
+                </div>
+                <div class="hero-stat">
+                    <div class="hero-stat-val"><span>13</span> Engines</div>
+                    <div class="hero-stat-lbl">Local GGUF models in-process</div>
+                </div>
+                <div class="hero-stat">
+                    <div class="hero-stat-val"><span>143</span> Devs</div>
+                    <div class="hero-stat-lbl">Contributors &middot; MIT licensed</div>
+                </div>
+            </div>
 
-<span class="comment"># User holds ScrollLock and speaks for 4.75s...</span>
-<span class="info">[INFO]</span> Recording started...
-<span class="info">[INFO]</span> Recording stopped (4.75s)
+            <div class="hero-showcase">
+                <div class="showcase-tabs">
+                    <button class="showcase-tab-btn active" data-hero-tab="dictation">Push-to-Talk</button>
+                    <button class="showcase-tab-btn" data-hero-tab="ldd">ldd &amp; voxasr</button>
+                    <button class="showcase-tab-btn" data-hero-tab="oneshot">Zero-Daemon --oneshot</button>
+                </div>
+
+                <div id="hero-dictation" class="showcase-panel active">
+                    <div class="hero-terminal">
+                        <div class="terminal-header">
+                            <span class="terminal-dot red"></span>
+                            <span class="terminal-dot yellow"></span>
+                            <span class="terminal-dot green"></span>
+                            <span class="terminal-title">voxtype v2.0.0 - push-to-talk</span>
+                        </div>
+                        <div class="osd-strip">
+                            <span class="osd-strip-status"><span class="osd-strip-dot"></span>LISTENING</span>
+                            <div class="osd-wave" aria-hidden="true">
+                                <span style="height:28%"></span><span style="height:52%"></span>
+                                <span style="height:82%"></span><span style="height:64%"></span>
+                                <span style="height:100%"></span><span style="height:76%"></span>
+                                <span style="height:48%"></span><span style="height:90%"></span>
+                                <span style="height:68%"></span><span style="height:42%"></span>
+                                <span style="height:58%"></span><span style="height:26%"></span>
+                            </div>
+                            <span class="osd-strip-meta">cohere-v2 &middot; Vulkan GPU</span>
+                        </div>
+                        <div class="terminal-body">
+                            <pre><code><span class="prompt">$</span> voxtype
+<span class="info">[INFO]</span> Voxtype v2.0.0 starting (voxasr native GGUF, Vulkan GPU)
+<span class="info">[INFO]</span> Ready! Hold hotkey to record.
+
+<span class="comment"># Hold hotkey, speak for 4.75s, release:</span>
 <span class="info">[INFO]</span> Cohere transcription completed in 0.45s (82 chars)
-<span class="success">[INFO]</span> Transcribed 82 chars (cohere engine)
+<span class="info">[INFO]</span> ELECTRA cleanup: removed 2 fillers in 3.3ms
+<span class="success">[INFO]</span> Typed 82 chars at cursor via wtype
 
-<span class="comment"># The words go to your cursor, not to the log:</span>
-<span class="output">This is a longer test of voice activity detection with multiple words and phrases.</span></code></pre>
+<span class="comment"># Words land directly in your active window:</span>
+<span class="output">Ship the migration behind a feature flag and verify the rollback path before noon.</span></code></pre>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="hero-ldd" class="showcase-panel">
+                    <div class="hero-terminal">
+                        <div class="terminal-header">
+                            <span class="terminal-dot red"></span>
+                            <span class="terminal-dot yellow"></span>
+                            <span class="terminal-dot green"></span>
+                            <span class="terminal-title">ldd &amp; hardware dispatch</span>
+                        </div>
+                        <div class="terminal-body">
+                            <pre><code><span class="prompt">$</span> ldd /usr/bin/voxtype
+  libasound.so.2 =&gt; /usr/lib/libasound.so.2
+  libgcc_s.so.1  =&gt; /usr/lib/libgcc_s.so.1
+  libm.so.6      =&gt; /usr/lib/libm.so.6
+  libc.so.6      =&gt; /usr/lib/libc.so.6      <span class="comment"># GLIBC_2.34+ (Ubuntu 22.04+)</span>
+
+<span class="comment"># Zero libstdc++, zero libonnxruntime, zero libggml.</span>
+<span class="comment"># libvulkan.so.1 loads via dlopen at runtime.</span>
+
+<span class="prompt">$</span> voxtype info accel
+<span class="info">CPU SIMD:</span> AVX-512 (runtime dispatched)
+<span class="info">GPU:</span>      Vulkan via dlopen (AMD / NVIDIA / Intel)
+<span class="info">Core:</span>     voxasr (#![forbid(unsafe_code)] core + SIMD + SPIR-V)</code></pre>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="hero-oneshot" class="showcase-panel">
+                    <div class="hero-terminal">
+                        <div class="terminal-header">
+                            <span class="terminal-dot red"></span>
+                            <span class="terminal-dot yellow"></span>
+                            <span class="terminal-dot green"></span>
+                            <span class="terminal-title">zero-daemon --oneshot &amp; stdin pipe</span>
+                        </div>
+                        <div class="terminal-body">
+                            <pre><code><span class="comment"># 0 MB idle RAM - no background daemon required (~2 ms mmap panel load):</span>
+<span class="prompt">$</span> voxtype --oneshot record toggle
+
+<span class="comment"># Pipe raw audio straight from PipeWire into Voxtype's full pipeline:</span>
+<span class="prompt">$</span> pw-record --raw --rate=16000 --channels=1 --format=s16 - \
+    | voxtype transcribe --raw --plain -
+<span class="output">Transcribed directly to stdout with VAD, vocabulary, and cleanup.</span></code></pre>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
     </header>
 
-    <!-- Features Section -->
-    <section id="features" class="features">
+    <!-- Two Modes Section -->
+    <section id="modes" class="two-modes">
         <div class="container">
-            <h2>What makes Voxtype different</h2>
-            <p class="section-subtitle">Built specifically for the modern Linux desktop. Fast on every machine.</p>
+            <h2>Two modes, one binary</h2>
+            <p class="section-subtitle">Daily dictation at your cursor and local meeting transcripts, without running two separate apps.</p>
 
-            <div class="feature-grid">
-                <div class="feature-card">
-                    <div class="feature-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-                            <polyline points="9 12 12 15 16 10"/>
-                        </svg>
-                    </div>
-                    <h3>Local by default</h3>
+            <div class="modes-grid">
+                <div class="mode-card">
+                    <span class="mode-kicker">Mode 1 &middot; Dictation</span>
+                    <h3>Push-to-talk and zero-daemon one-shot</h3>
                     <p>
-                        Your audio stays on your machine. No cloud, no subscription, no telemetry.
-                        Optional Voxtype Cloud (Free / Early Tester today, Pro and Enterprise coming soon)
-                        or remote Whisper servers when you want them - never required.
+                        Dictate prompts into coding agents, write docs, or answer Slack messages
+                        faster than you type. Run the daemon for instant warm response, or use
+                        <code>--oneshot</code> for 0 MB idle RAM.
                     </p>
+                    <ul class="mode-list">
+                        <li><strong>Pure-Rust disfluency cleanup:</strong> int8 ELECTRA strips "ums" and false starts in ~3.3 ms across 14 languages.</li>
+                        <li><strong>Pauses or ducks your music:</strong> talks to MPRIS directly so Spotify and podcasts get out of the way.</li>
+                        <li><strong>Lands where you started:</strong> optional <code>return_to_start_window</code> puts text back in the window you triggered from.</li>
+                        <li><strong>Pipeable CLI &amp; local STT API:</strong> feed stdin PCM/WAV or point scripts at the local OpenAI-compatible endpoint.</li>
+                    </ul>
+                    <div class="mode-cmd">voxtype --oneshot record toggle</div>
                 </div>
 
-                <div class="feature-card">
-                    <div class="feature-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <path d="M9 18V5l12-2v13"/>
-                            <circle cx="6" cy="18" r="3"/>
-                            <circle cx="18" cy="16" r="3"/>
-                        </svg>
-                    </div>
-                    <h3>Pauses your music</h3>
+                <div class="mode-card">
+                    <span class="mode-kicker">Mode 2 &middot; Meetings</span>
+                    <h3>Bot-free local meeting transcription</h3>
                     <p>
-                        Auto-pauses Spotify, Plasma media players, and anything that speaks MPRIS
-                        the moment you start dictating. Resumes on release. No more accidentally
-                        dictating over a podcast.
+                        Captures your microphone and system audio locally on your machine. No
+                        uninvited recording bot joins your Zoom, Google Meet, or Teams call.
                     </p>
-                </div>
-
-                <div class="feature-card">
-                    <div class="feature-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
-                        </svg>
-                    </div>
-                    <h3>Meeting mode</h3>
-                    <p>
-                        Continuous transcription with chunked processing, speaker attribution,
-                        and export to Markdown, JSON, SRT, or VTT. Optional LLM post-processing
-                        pipes transcripts through Ollama for cleanup or summarization.
-                    </p>
-                </div>
-
-                <div class="feature-card">
-                    <div class="feature-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <line x1="3" y1="12" x2="6" y2="12"/>
-                            <line x1="6" y1="9" x2="6" y2="15"/>
-                            <line x1="9" y1="6" x2="9" y2="18"/>
-                            <line x1="12" y1="3" x2="12" y2="21"/>
-                            <line x1="15" y1="6" x2="15" y2="18"/>
-                            <line x1="18" y1="9" x2="18" y2="15"/>
-                            <line x1="21" y1="12" x2="18" y2="12"/>
-                        </svg>
-                    </div>
-                    <h3>Floating waveform OSD</h3>
-                    <p>
-                        Matches your <code>swayosd</code> band by default - same vertical
-                        position as volume and brightness panels - so the level meter sits
-                        where you already look for system feedback.
-                    </p>
-                </div>
-
-                <div class="feature-card">
-                    <div class="feature-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
-                            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-                            <line x1="12" y1="19" x2="12" y2="23"/>
-                            <line x1="8" y1="23" x2="16" y2="23"/>
-                        </svg>
-                    </div>
-                    <h3>Full native GGUF engine lineup</h3>
-                    <p>
-                        Whisper &middot; Parakeet TDT/Ultra/Nemotron streaming &middot; Cohere v1/v2 &middot;
-                        Canary-1B-v2 &middot; Qwen3-ASR &middot; Voxtral Mini &middot; Kyutai STT &middot;
-                        Paraformer &middot; Moonshine &middot; SenseVoice &middot; GigaAM v3/v4 &middot;
-                        Omnilingual &middot; Dolphin. Plus Sortformer + ECAPA diarization, GTCRN, XLM-R
-                        punctuation, and Silero VAD in-process.
-                    </p>
-                </div>
-
-                <div class="feature-card">
-                    <div class="feature-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <circle cx="12" cy="12" r="3"/>
-                            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-                        </svg>
-                    </div>
-                    <h3>Interactive TUI configure</h3>
-                    <p>
-                        <code>voxtype configure</code> edits every option in
-                        <code>~/.config/voxtype/config.toml</code> for you - no
-                        hand-editing TOML. Auto-downloads missing models, configures Local and
-                        Cloud setups, and restarts the daemon when needed. Surfaces in
-                        Walker, fuzzel, and rofi as &ldquo;Voxtype Configuration&rdquo;.
-                    </p>
-                </div>
-
-                <div class="feature-card">
-                    <div class="feature-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>
-                        </svg>
-                    </div>
-                    <h3>Cohere Transcribe at 9-11&times; realtime on CPU</h3>
-                    <p>
-                        Quantized to GGUF so it loads fast and runs faster than realtime
-                        on a plain Zen 4 CPU or Snapdragon X ARM64 laptop. Punctuation,
-                        capitalization, and inverse text normalization out of the box.
-                    </p>
-                </div>
-
-                <div class="feature-card">
-                    <div class="feature-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <rect x="4" y="4" width="16" height="16" rx="2"/>
-                            <rect x="8" y="8" width="8" height="8"/>
-                            <line x1="4" y1="12" x2="8" y2="12"/>
-                            <line x1="16" y1="12" x2="20" y2="12"/>
-                            <line x1="12" y1="4" x2="12" y2="8"/>
-                            <line x1="12" y1="16" x2="12" y2="20"/>
-                        </svg>
-                    </div>
-                    <h3>One binary for every GPU and CPU</h3>
-                    <p>
-                        Voxtype 2.0 ships one unified binary per architecture (<code>x86_64</code> and
-                        <code>aarch64</code>) backed by <code>voxasr</code>. Runtime CPU SIMD dispatch,
-                        <code>dlopen</code> Vulkan GPU across AMD, NVIDIA, and Intel, and Hexagon NPU
-                        detection on Snapdragon X. Zero ONNX Runtime, CUDA, or ROCm companion libraries.
-                    </p>
-                </div>
-
-                <div class="feature-card">
-                    <div class="feature-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/>
-                            <line x1="8" y1="21" x2="16" y2="21"/>
-                            <line x1="12" y1="17" x2="12" y2="21"/>
-                        </svg>
-                    </div>
-                    <h3>Hyprland, Niri, Sway, River, GNOME, KDE</h3>
-                    <p>
-                        Compositor keybindings everywhere, evdev fallback for X11, Wayland-first
-                        typing via wtype with full CJK support. Falls back through dotool
-                        &rarr; ydotool &rarr; clipboard if any layer is unavailable.
-                    </p>
-                </div>
-
-                <div class="feature-card">
-                    <div class="feature-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <circle cx="12" cy="12" r="10"/>
-                            <polyline points="12 6 12 12 16 14"/>
-                        </svg>
-                    </div>
-                    <h3>Dynamic per-engine model loading</h3>
-                    <p>
-                        Configure any engine, pay memory only for the one you're actually
-                        using. Models load on first use and unload when idle so you can switch
-                        engines mid-day without restarting the daemon.
-                    </p>
-                </div>
-
-                <div class="feature-card">
-                    <div class="feature-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <path d="M4 7V4h16v3"/>
-                            <path d="M9 20h6"/>
-                            <path d="M12 4v16"/>
-                        </svg>
-                    </div>
-                    <h3>Text processing built in</h3>
-                    <p>
-                        Spoken punctuation (<code>"comma"</code> &rarr; <code>,</code>),
-                        per-user replacement tables for common mistranscriptions, and an optional
-                        post-processing pipe through any LLM or shell script. Fix domain terms,
-                        drop filler words, polish grammar - all without leaving voxtype.
-                    </p>
-                </div>
-
-                <div class="feature-card">
-                    <div class="feature-icon">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <rect x="2" y="2" width="20" height="8" rx="2" ry="2"/>
-                            <rect x="2" y="14" width="20" height="8" rx="2" ry="2"/>
-                            <line x1="6" y1="6" x2="6.01" y2="6"/>
-                            <line x1="6" y1="18" x2="6.01" y2="18"/>
-                        </svg>
-                    </div>
-                    <h3>One package on every distro</h3>
-                    <p>
-                        AUR (<code>voxtype</code>, <code>voxtype-bin</code>),
-                        <code>.deb</code>, <code>.rpm</code>, Homebrew on macOS. Signed release
-                        binaries from a reproducible Docker pipeline so what you install is what
-                        we built. MIT licensed.
-                    </p>
+                    <ul class="mode-list">
+                        <li><strong>Up to 8-speaker neural diarization:</strong> NVIDIA Nemotron-3, Sortformer, and ECAPA run locally on CPU or Vulkan.</li>
+                        <li><strong>Echo and noise removal:</strong> in-process 194 KB GTCRN GGUF cleans mic bleed before transcription.</li>
+                        <li><strong>Local or BYOK summaries:</strong> generate action items and notes via Ollama or any OpenAI-compatible LLM server.</li>
+                        <li><strong>Portable exports:</strong> save transcripts as Markdown, JSON, SRT, or VTT, stored in local SQLite + files.</li>
+                    </ul>
+                    <div class="mode-cmd">voxtype meeting start --title "Weekly standup"</div>
                 </div>
             </div>
         </div>
     </section>
 
-    <!-- Latest News Section -->
-    <section id="news-preview" class="news-preview">
+    <!-- Architecture & Benchmarks Section -->
+    <section id="architecture" class="architecture">
         <div class="container">
-            <h2>Latest news</h2>
-            <p class="section-subtitle">Recent releases and what they bring</p>
+            <h2>Eleven Linux binaries down to two</h2>
+            <p class="section-subtitle">
+                ONNX Runtime and CUDA are great for datacenter serving. For a desktop voice tool,
+                making users match CUDA 12 against CUDA 13 just to dictate a message was the wrong
+                tradeoff. So 2.0 replaced the C++ glue with <code>voxasr</code>.
+            </p>
 
-            <div class="news-preview-grid">
-                <a href="news/#v200" class="news-preview-card">
-                    <div class="news-preview-meta">
-                        <time datetime="2026-12-29">December 29, 2026</time>
-                        <span class="news-preview-tag">Release</span>
+            <div class="arch-compare">
+                <div class="arch-card arch-old">
+                    <div class="arch-label">Before &middot; Voxtype 1.x</div>
+                    <h3>11 Linux variants + C++ wrappers</h3>
+                    <div class="pill-cloud">
+                        <span class="pill-old">baseline</span>
+                        <span class="pill-old">avx2</span>
+                        <span class="pill-old">avx512</span>
+                        <span class="pill-old">vulkan</span>
+                        <span class="pill-old">onnx-avx2</span>
+                        <span class="pill-old">onnx-avx512</span>
+                        <span class="pill-old">onnx-cuda-12</span>
+                        <span class="pill-old">onnx-cuda-13</span>
+                        <span class="pill-old">onnx-migraphx</span>
+                        <span class="pill-old">aarch64-cpu</span>
+                        <span class="pill-old">aarch64-onnx</span>
                     </div>
-                    <h3>v2.0.0: One Unified Binary, Zero-Daemon Mode, Native GGUF Engines</h3>
-                    <p>One binary per architecture backed by voxasr with runtime CPU SIMD, dlopen Vulkan GPU, and zero ONNX Runtime or GPU companion libraries. Adds zero-daemon <code>--oneshot</code> dictation, pure-Rust ELECTRA disfluency cleanup, 8-speaker Nemotron-3 diarization, Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai STT, Configuration Advisor, Voice Calibration, FUSE3 AppImages, cross-distro RPMs, Cachix, and Homebrew.</p>
-                    <span class="news-preview-link">Read more &rarr;</span>
-                </a>
+                    <ul class="arch-list">
+                        <li>61.5 MB binary plus separate <code>voxtype-gguf-worker</code> helper</li>
+                        <li>Dragged <code>libonnxruntime</code>, <code>libggml</code>, and <code>libstdc++</code></li>
+                        <li>Required matching CUDA 12 vs 13 or ROCm driver versions</li>
+                        <li>No out-of-the-box ARM64 NVIDIA GPU acceleration</li>
+                    </ul>
+                </div>
 
-                <a href="news/#v140" class="news-preview-card">
-                    <div class="news-preview-meta">
-                        <time datetime="2026-12-23">December 23, 2026</time>
-                        <span class="news-preview-tag">Release</span>
+                <div class="arch-card arch-new">
+                    <div class="arch-label">Now &middot; Voxtype 2.0 (voxasr)</div>
+                    <h3>2 unified pure-Rust binaries</h3>
+                    <div class="pill-cloud">
+                        <span class="pill-new">linux-x86_64 (38.6 MiB)</span>
+                        <span class="pill-new">linux-aarch64 (33.1 MiB)</span>
                     </div>
-                    <h3>v1.4.0: Native Engine, Snapdragon X Acceleration, Voxtype Cloud</h3>
-                    <p>Plain-Rust speech inference (voxasr) runs in-process by default with Vulkan GPU, AVX-512/AVX2, and Snapdragon X NEON i8mm acceleration out of the box. Adds Local and Cloud setups, the Voxtype Cloud free tier (160 min/month), 20ms paste defaults, four new providers, and a local STT API.</p>
-                    <span class="news-preview-link">Read more &rarr;</span>
-                </a>
-
-                <a href="news/#v132" class="news-preview-card">
-                    <div class="news-preview-meta">
-                        <time datetime="2026-11-27">November 27, 2026</time>
-                        <span class="news-preview-tag">Release</span>
-                    </div>
-                    <h3>v1.3.2: Soniox Handshake Auth, Streaming Recovery, Omarchy's Local Model</h3>
-                    <p>Soniox keys move into the WebSocket handshake ahead of Soniox's January 15 cutoff, and EU, Japan and India projects work. A failed stream recovers through batch transcription, a dead microphone stops the recording, and Omarchy's local model can write meeting summaries.</p>
-                    <span class="news-preview-link">Read more &rarr;</span>
-                </a>
-
-                <a href="news/#v131" class="news-preview-card">
-                    <div class="news-preview-meta">
-                        <time datetime="2026-11-21">November 21, 2026</time>
-                        <span class="news-preview-tag">Release</span>
-                    </div>
-                    <h3>v1.3.1: Dictation History, Paste Last, and Fixes</h3>
-                    <p>Every dictation, including failed and cancelled ones, is kept on your machine, where you can search it, copy it, send it again or correct it. A paste-last key sends the last dictation again, and ten contributor fixes land alongside quieter, easier-to-follow meetings.</p>
-                    <span class="news-preview-link">Read more &rarr;</span>
-                </a>
-
-                <a href="news/#v130" class="news-preview-card">
-                    <div class="news-preview-meta">
-                        <time datetime="2026-11-18">November 18, 2026</time>
-                        <span class="news-preview-tag">Release</span>
-                    </div>
-                    <h3>v1.3.0: Meetings, Failure Notifications and voxtype doctor</h3>
-                    <p>A meeting streams its transcript to a live view as it records, keeps speaker echo out of your lines, and ends with a summary, action items and notes you can share. Failures that only reached the log now show a notification that names the fix, and voxtype doctor checks the whole setup.</p>
-                    <span class="news-preview-link">Read more &rarr;</span>
-                </a>
-
-                <a href="news/#v121" class="news-preview-card">
-                    <div class="news-preview-meta">
-                        <time datetime="2026-11-10">November 10, 2026</time>
-                        <span class="news-preview-tag">Release</span>
-                    </div>
-                    <h3>v1.2.1: Omarchy Settings panel in the packages, smaller AUR downloads</h3>
-                    <p>The deb, rpm and AUR packages now ship the Omarchy Settings panel, and the daemon links it on first start. AUR voxtype-bin downloads only the variants your machine uses, about 170 MB instead of 914 MB. Package users get install hints that match their install instead of rebuild instructions.</p>
-                    <span class="news-preview-link">Read more &rarr;</span>
-                </a>
-
-                <a href="news/#v120" class="news-preview-card">
-                    <div class="news-preview-meta">
-                        <time datetime="2026-11-09">November 9, 2026</time>
-                        <span class="news-preview-tag">Release</span>
-                    </div>
-                    <h3>v1.2.0: GGUF models in every build, model upgrades, text cleanup</h3>
-                    <p>Every release binary now runs GGUF models through transcribe.cpp, including Parakeet Ultra, Qwen3-ASR, SenseVoice and Nemotron. ONNX Parakeet and Cohere users get an upgrade offer in the tray and Settings. Dictation cleanup, a native tray with language selection, mouse-button hotkeys and longer recordings round it out.</p>
-                    <span class="news-preview-link">Read more &rarr;</span>
-                </a>
-
-                <a href="news/#v111" class="news-preview-card">
-                    <div class="news-preview-meta">
-                        <time datetime="2026-10-14">October 14, 2026</time>
-                        <span class="news-preview-tag">Release</span>
-                    </div>
-                    <h3>v1.1.1: GPU selection, paste mode, safer config, instant clipboard</h3>
-                    <p>Hybrid-GPU laptops get the GPU they ask for, and a daemon started at login waits for the graphics driver instead of falling back to CPU. Paste mode follows your driver order and pastes in terminals. Quiet microphones stop losing short dictations, config edits stop breaking your file, and clipboard output copies in under 2 ms instead of about 760.</p>
-                    <span class="news-preview-link">Read more &rarr;</span>
-                </a>
-
-                <a href="news/#v110" class="news-preview-card">
-                    <div class="news-preview-meta">
-                        <time datetime="2026-09-23">September 23, 2026</time>
-                        <span class="news-preview-tag">Release</span>
-                    </div>
-                    <h3>v1.1.0: Whisper on Intel NPUs, text rules everywhere, and an OSD that dresses itself</h3>
-                    <p>A new OpenVINO engine runs Whisper on Intel CPU, iGPU, and the Core Ultra NPU, with 33 models a download away. Text replacements and spoken punctuation now apply on every output path, not just hotkey dictation. The Quickshell OSD follows Omarchy theme switches live and takes swappable style packages and recipes. A baseline binary covers CPUs without AVX2, verified by real inference on Ivy Bridge hardware.</p>
-                    <span class="news-preview-link">Read more &rarr;</span>
-                </a>
-
-                <a href="news/#v101" class="news-preview-card">
-                    <div class="news-preview-meta">
-                        <time datetime="2026-08-30">August 30, 2026</time>
-                        <span class="news-preview-tag">Release</span>
-                    </div>
-                    <h3>v1.0.1: Cleaner audio, resumable downloads, and the first-week fixes</h3>
-                    <p>A band-limited resampler replaces the linear interpolation that was folding everything above 8kHz back into the speech band on any microphone not already running at 16kHz. Media ducking fades instead of jumping, without holding up the microphone. Model downloads resume where they stopped. Three separate faults that left push-to-talk stuck are fixed, and idle model eviction runs for the first time.</p>
-                    <span class="news-preview-link">Read more &rarr;</span>
-                </a>
-
-                <a href="news/#v075" class="news-preview-card">
-                    <div class="news-preview-meta">
-                        <time datetime="2026-05-28">May 28, 2026</time>
-                        <span class="news-preview-tag">Release</span>
-                    </div>
-                    <h3>v0.7.5: Quickshell OSD, Soniox streaming, meeting-mode rework</h3>
-                    <p>An opt-in Quickshell OSD frontend with a QML-native waveform, engine picker, and meeting controls. A Soniox cloud streaming backend for low-latency dictation. A meeting-mode rebuild around source diarization, VAD sub-windows, and a per-meeting <code>--diarization</code> flag. Release artifacts are now signed end to end in CI by a dedicated release key that <code>yay</code> auto-fetches on first upgrade.</p>
-                    <span class="news-preview-link">Read more &rarr;</span>
-                </a>
-
-                <a href="news/#v073" class="news-preview-card">
-                    <div class="news-preview-meta">
-                        <time datetime="2026-05-19">May 19, 2026</time>
-                        <span class="news-preview-tag">Release</span>
-                    </div>
-                    <h3>v0.7.3: Kaby Lake Vulkan SIGILL fix, RTX 5090 Blackwell support</h3>
-                    <p>A two-issue hotfix. The Vulkan binary now runs on pre-Cascade-Lake Intel CPUs that lack SSE4a (the bug that crashed the i7-7700HQ). The CUDA 13 binary now ships Microsoft's Blackwell-capable ONNX Runtime so the RTX 5090 transcribes without <code>cudaErrorNoKernelImageForDevice</code>. The CI ISA-floor gate is widened so the same class of regression cannot slip through again.</p>
-                    <span class="news-preview-link">Read more &rarr;</span>
-                </a>
-
-                <a href="news/#v072" class="news-preview-card">
-                    <div class="news-preview-meta">
-                        <time datetime="2026-05-17">May 17, 2026</time>
-                        <span class="news-preview-tag">Release</span>
-                    </div>
-                    <h3>v0.7.2: Streaming Dictation, Modifier-Release Guard, Notification Cleanup</h3>
-                    <p>Parakeet streaming types text at the cursor as you speak (toggle activation only). A new evdev-based modifier-release guard stops chord hotkeys from triggering on the first typed letter. Notifications now overwrite in place instead of stacking. Experimental aarch64 binaries land for Raspberry Pi, Ampere, and Snapdragon X.</p>
-                    <span class="news-preview-link">Read more &rarr;</span>
-                </a>
-
-                <a href="news/#v071" class="news-preview-card">
-                    <div class="news-preview-meta">
-                        <time datetime="2026-05-11">May 11, 2026</time>
-                        <span class="news-preview-tag">Release</span>
-                    </div>
-                    <h3>v0.7.1: NixOS source build hotfix</h3>
-                    <p>Moves <code>tray-icon</code> and <code>rdev</code> under <code>cfg(target_os = "macos")</code> so Linux builds stop pulling in the GTK3 toolchain. Two community contributions land alongside: <code>osdNative</code> and <code>osdGtk4</code> as flake outputs, and a GTK4 OSD startup-visibility fix.</p>
-                    <span class="news-preview-link">Read more &rarr;</span>
-                </a>
-
-                <a href="news/#v070" class="news-preview-card">
-                    <div class="news-preview-meta">
-                        <time datetime="2026-05-09">May 9, 2026</time>
-                        <span class="news-preview-tag">Release</span>
-                    </div>
-                    <h3>v0.7.0: Cohere, macOS, on-screen visualizer, configuration TUI</h3>
-                    <p>Cohere as the eighth engine, full macOS support via Homebrew, GTK4 visualizer that follows swayosd convention, MIGraphX replacing ROCm on AMD, CUDA 12/13 split, and a new interactive <code>voxtype configure</code> TUI.</p>
-                    <span class="news-preview-link">Read more &rarr;</span>
-                </a>
-
-                <a href="news/#v066" class="news-preview-card">
-                    <div class="news-preview-meta">
-                        <time datetime="2026-04-18">April 18, 2026</time>
-                        <span class="news-preview-tag">Release</span>
-                    </div>
-                    <h3>v0.6.6: Media Pause, Audio Feedback, KDE Support</h3>
-                    <p>Auto-pause your music while dictating. Audio cues when transcription finishes. KDE Plasma compositor keybindings documented. Seven bug fixes across output drivers, text processing, and the remote backend.</p>
-                    <span class="news-preview-link">Read more &rarr;</span>
-                </a>
+                    <ul class="arch-list">
+                        <li>Runtime CPU SIMD: <code>AVX-512</code>, <code>AVX2</code>, ARM64 <code>NEON</code> / <code>dotprod</code> / <code>i8mm</code></li>
+                        <li><code>dlopen("libvulkan.so.1")</code> across AMD, NVIDIA, Intel, and ARM64 DGX Spark</li>
+                        <li>4 <code>ldd</code> deps only (<code>GLIBC_2.34+</code>), zero <code>libstdc++</code></li>
+                        <li>Snapdragon X Hexagon NPU detection + <code>VXPC0001</code> ~2 ms cold <code>mmap</code> cache</li>
+                    </ul>
+                </div>
             </div>
 
-            <div class="news-preview-cta">
-                <a href="news/" class="btn btn-secondary">All releases &rarr;</a>
+            <div class="bench-strip">
+                <div class="bench-card">
+                    <div class="bench-num">9-11&times; RT</div>
+                    <div class="bench-title">Cohere Transcribe on CPU</div>
+                    <div class="bench-meta">Zen 4 &amp; Snapdragon X; 3.5&times; faster v2 CPU decoding in 2.0</div>
+                </div>
+                <div class="bench-card">
+                    <div class="bench-num">99&times; RT</div>
+                    <div class="bench-title">NVIDIA Canary-1B-v2</div>
+                    <div class="bench-meta">152 ms for 15s on Vulkan + live <code>en&rarr;es/de/fr</code> translation</div>
+                </div>
+                <div class="bench-card">
+                    <div class="bench-num">75&times; RT</div>
+                    <div class="bench-title">Qwen3-ASR (Vulkan)</div>
+                    <div class="bench-meta">84 ms for 4s of audio locally, zero Python or vLLM</div>
+                </div>
+                <div class="bench-card">
+                    <div class="bench-num">3.3 ms</div>
+                    <div class="bench-title">ELECTRA Disfluency Cleanup</div>
+                    <div class="bench-meta">Pure-Rust <code>u8 &times; i8</code> AVX-512 VNNI across 14 languages</div>
+                </div>
             </div>
+            <p class="bench-footnote">
+                Measured on my test rigs; hardware varies. Run <code>voxtype setup calibrate</code> to benchmark installed models on your own microphone and machine.
+            </p>
         </div>
     </section>
 
     <!-- Demo Section -->
     <section id="demo" class="demo">
         <div class="container">
-            <h2>See It In Action</h2>
-            <p class="section-subtitle">Watch Voxtype transform voice into text</p>
+            <h2>See it in action</h2>
+            <p class="section-subtitle">Real desktop dictation on Wayland, plus an interactive walkthrough</p>
 
             <!-- Video Demo -->
             <div class="video-demo-inline">
@@ -509,7 +337,7 @@
             </div>
 
             <!-- Interactive Demos -->
-            <h3 class="interactive-demos-header">Interactive Demos</h3>
+            <h3 class="interactive-demos-header">Interactive Desktop Walkthrough</h3>
 
             <!-- Scenario Selector -->
             <div class="scenario-selector">
@@ -539,7 +367,6 @@
 
             <!-- Desktop Simulation -->
             <div class="desktop-container">
-                <!-- Hyprland-style bar -->
                 <div class="desktop-bar">
                     <div class="bar-left">
                         <span class="workspace active">1</span>
@@ -561,9 +388,7 @@
                     </div>
                 </div>
 
-                <!-- Desktop Area -->
                 <div class="desktop-area">
-                    <!-- Window: AI Agent Terminal -->
                     <div class="window window-agent active" id="window-agent">
                         <div class="window-header">
                             <div class="window-controls">
@@ -585,7 +410,6 @@
                         </div>
                     </div>
 
-                    <!-- Window: Document Editor -->
                     <div class="window window-editor" id="window-editor">
                         <div class="window-header">
                             <div class="window-controls">
@@ -611,7 +435,6 @@
                         </div>
                     </div>
 
-                    <!-- Window: Neovim -->
                     <div class="window window-vim" id="window-vim">
                         <div class="window-header">
                             <div class="window-controls">
@@ -638,11 +461,9 @@
                         </div>
                     </div>
 
-                    <!-- Notifications -->
                     <div class="notifications" id="notifications"></div>
                 </div>
 
-                <!-- Hotkey Indicator -->
                 <div class="hotkey-indicator" id="hotkey-indicator">
                     <div class="key-visual">
                         <span class="key-cap">HOME</span>
@@ -651,7 +472,6 @@
                 </div>
             </div>
 
-            <!-- Demo Controls -->
             <div class="demo-controls">
                 <button class="control-btn" id="play-btn">
                     <svg viewBox="0 0 24 24" fill="currentColor">
@@ -668,537 +488,570 @@
                 </button>
             </div>
 
-            <!-- Scenario Description -->
             <div class="scenario-description" id="scenario-description">
                 <h3>Dictate an AI Prompt</h3>
-                <p>Watch as Voxtype captures speech and types a prompt directly into an AI coding assistant. Perfect for hands-free interaction with agentic tools.</p>
+                <p>Watch Voxtype capture speech and type a prompt directly into an AI coding assistant. Works anywhere you have a cursor.</p>
             </div>
-
         </div>
     </section>
 
-    <!-- Models Section -->
+    <!-- Models / Engines Section -->
     <section id="models" class="models">
         <div class="container">
-            <h2>Choose Your Model</h2>
-            <p class="section-subtitle">Balance speed and accuracy for your needs. With GPU acceleration, even large-v3 achieves sub-second inference!</p>
-
-            <h3 class="model-category">Whisper Models (English-only)</h3>
-            <div class="model-table-wrapper">
-                <table class="model-table">
-                    <thead>
-                        <tr>
-                            <th>Model</th>
-                            <th>Size</th>
-                            <th>Speed</th>
-                            <th>Accuracy</th>
-                            <th>Best For</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr>
-                            <td><code>tiny.en</code></td>
-                            <td>39 MB</td>
-                            <td>
-                                <div class="speed-bar">
-                                    <div class="speed-fill" style="width: 100%"></div>
-                                </div>
-                            </td>
-                            <td>
-                                <div class="accuracy-bar">
-                                    <div class="accuracy-fill" style="width: 60%"></div>
-                                </div>
-                            </td>
-                            <td>Quick notes, low-end hardware</td>
-                        </tr>
-                        <tr class="recommended">
-                            <td><code>base.en</code> <span class="rec-badge">Recommended</span></td>
-                            <td>142 MB</td>
-                            <td>
-                                <div class="speed-bar">
-                                    <div class="speed-fill" style="width: 85%"></div>
-                                </div>
-                            </td>
-                            <td>
-                                <div class="accuracy-bar">
-                                    <div class="accuracy-fill" style="width: 75%"></div>
-                                </div>
-                            </td>
-                            <td>Most users</td>
-                        </tr>
-                        <tr>
-                            <td><code>small.en</code></td>
-                            <td>466 MB</td>
-                            <td>
-                                <div class="speed-bar">
-                                    <div class="speed-fill" style="width: 60%"></div>
-                                </div>
-                            </td>
-                            <td>
-                                <div class="accuracy-bar">
-                                    <div class="accuracy-fill" style="width: 85%"></div>
-                                </div>
-                            </td>
-                            <td>Higher accuracy needs</td>
-                        </tr>
-                        <tr>
-                            <td><code>medium.en</code></td>
-                            <td>1.5 GB</td>
-                            <td>
-                                <div class="speed-bar">
-                                    <div class="speed-fill" style="width: 35%"></div>
-                                </div>
-                            </td>
-                            <td>
-                                <div class="accuracy-bar">
-                                    <div class="accuracy-fill" style="width: 92%"></div>
-                                </div>
-                            </td>
-                            <td>Professional transcription</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-
-            <h3 class="model-category">Whisper Models (Multilingual)</h3>
-            <div class="model-table-wrapper">
-                <table class="model-table">
-                    <thead>
-                        <tr>
-                            <th>Model</th>
-                            <th>Size</th>
-                            <th>Speed</th>
-                            <th>Accuracy</th>
-                            <th>Best For</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr>
-                            <td><code>tiny</code></td>
-                            <td>75 MB</td>
-                            <td>
-                                <div class="speed-bar">
-                                    <div class="speed-fill" style="width: 95%"></div>
-                                </div>
-                            </td>
-                            <td>
-                                <div class="accuracy-bar">
-                                    <div class="accuracy-fill" style="width: 55%"></div>
-                                </div>
-                            </td>
-                            <td>Quick notes, any language</td>
-                        </tr>
-                        <tr>
-                            <td><code>base</code></td>
-                            <td>142 MB</td>
-                            <td>
-                                <div class="speed-bar">
-                                    <div class="speed-fill" style="width: 80%"></div>
-                                </div>
-                            </td>
-                            <td>
-                                <div class="accuracy-bar">
-                                    <div class="accuracy-fill" style="width: 70%"></div>
-                                </div>
-                            </td>
-                            <td>General multilingual use</td>
-                        </tr>
-                        <tr>
-                            <td><code>small</code></td>
-                            <td>466 MB</td>
-                            <td>
-                                <div class="speed-bar">
-                                    <div class="speed-fill" style="width: 55%"></div>
-                                </div>
-                            </td>
-                            <td>
-                                <div class="accuracy-bar">
-                                    <div class="accuracy-fill" style="width: 82%"></div>
-                                </div>
-                            </td>
-                            <td>Better multilingual accuracy</td>
-                        </tr>
-                        <tr>
-                            <td><code>medium</code></td>
-                            <td>1.5 GB</td>
-                            <td>
-                                <div class="speed-bar">
-                                    <div class="speed-fill" style="width: 30%"></div>
-                                </div>
-                            </td>
-                            <td>
-                                <div class="accuracy-bar">
-                                    <div class="accuracy-fill" style="width: 90%"></div>
-                                </div>
-                            </td>
-                            <td>Professional multilingual</td>
-                        </tr>
-                        <tr>
-                            <td><code>large-v3</code></td>
-                            <td>3.1 GB</td>
-                            <td>
-                                <div class="speed-bar">
-                                    <div class="speed-fill" style="width: 20%"></div>
-                                </div>
-                            </td>
-                            <td>
-                                <div class="accuracy-bar">
-                                    <div class="accuracy-fill" style="width: 100%"></div>
-                                </div>
-                            </td>
-                            <td>Maximum accuracy</td>
-                        </tr>
-                        <tr class="recommended">
-                            <td><code>large-v3-turbo</code> <span class="rec-badge">GPU Recommended</span></td>
-                            <td>1.6 GB</td>
-                            <td>
-                                <div class="speed-bar">
-                                    <div class="speed-fill" style="width: 75%"></div>
-                                </div>
-                            </td>
-                            <td>
-                                <div class="accuracy-bar">
-                                    <div class="accuracy-fill" style="width: 95%"></div>
-                                </div>
-                            </td>
-                            <td>Fast + accurate</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-
-            <h3 class="model-category">Native GGUF Engines (included in every binary via voxasr)</h3>
-            <div class="model-table-wrapper">
-                <table class="model-table">
-                    <thead>
-                        <tr>
-                            <th>Engine / Model</th>
-                            <th>Highlights</th>
-                            <th>Best For</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr class="recommended">
-                            <td><code>Parakeet TDT / Ultra / Nemotron</code> <span class="rec-badge">English + Streaming</span></td>
-                            <td>FastConformer TDT, 25-language v3, live Nemotron streaming</td>
-                            <td>Fast daily dictation with built-in punctuation</td>
-                        </tr>
-                        <tr class="recommended">
-                            <td><code>Cohere Transcribe (v1 / v2)</code> <span class="rec-badge">Fast CPU</span></td>
-                            <td>14 languages, punctuation and ITN out of the box</td>
-                            <td>9-11x realtime on CPU and Snapdragon X</td>
-                        </tr>
-                        <tr>
-                            <td><code>NVIDIA Canary-1B-v2</code></td>
-                            <td>25 European languages, ASR plus speech translation</td>
-                            <td>Multilingual dictation and translation</td>
-                        </tr>
-                        <tr>
-                            <td><code>Qwen3-ASR</code></td>
-                            <td>Multilingual LLM-backed ASR in native GGUF</td>
-                            <td>High-accuracy multilingual dictation</td>
-                        </tr>
-                        <tr>
-                            <td><code>Voxtral Mini</code></td>
-                            <td>Mistral speech model in native GGUF</td>
-                            <td>Multilingual dictation and long-form speech</td>
-                        </tr>
-                        <tr>
-                            <td><code>Kyutai STT</code></td>
-                            <td>Low-latency streaming architecture in native GGUF</td>
-                            <td>Responsive English and French dictation</td>
-                        </tr>
-                        <tr>
-                            <td><code>Moonshine</code></td>
-                            <td>Compact encoder-decoder GGUF</td>
-                            <td>Low memory and fast CPU inference</td>
-                        </tr>
-                        <tr class="recommended">
-                            <td><code>SenseVoice</code> <span class="rec-badge">CJK</span></td>
-                            <td>Chinese, Japanese, Korean, Cantonese, English</td>
-                            <td>Fast CJK and multilingual dictation</td>
-                        </tr>
-                        <tr>
-                            <td><code>Paraformer</code></td>
-                            <td>Non-autoregressive GGUF</td>
-                            <td>Chinese + English bilingual</td>
-                        </tr>
-                        <tr>
-                            <td><code>GigaAM v3 / v4</code></td>
-                            <td>Compact Russian and English dictation</td>
-                            <td>Short push-to-talk utterances</td>
-                        </tr>
-                        <tr>
-                            <td><code>Dolphin</code></td>
-                            <td>40 languages + 22 Chinese dialects</td>
-                            <td>Eastern languages</td>
-                        </tr>
-                        <tr>
-                            <td><code>Omnilingual</code></td>
-                            <td>1600+ languages</td>
-                            <td>Rare and low-resource languages</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-            <p class="model-note">
-                <strong>Every engine runs in-process from the same binary.</strong> Sortformer + ECAPA diarization, GTCRN denoising, XLM-R punctuation, and Silero VAD also run natively via <code>voxasr</code>. Download any model with <code>voxtype setup model</code>.
+            <h2>13 local GGUF engines in one binary</h2>
+            <p class="section-subtitle">
+                Every model runs in-process via <code>voxasr</code> on CPU SIMD or Vulkan GPU, with zero Python or external servers.
             </p>
+
+            <div class="engine-tabs">
+                <button class="engine-tab-btn active" data-engine-tab="daily">Daily English &amp; All-Rounders</button>
+                <button class="engine-tab-btn" data-engine-tab="multilingual">Multilingual &amp; Translation</button>
+                <button class="engine-tab-btn" data-engine-tab="lightweight">Fast CPU &amp; Low RAM</button>
+                <button class="engine-tab-btn" data-engine-tab="pipeline">Streaming &amp; Audio Pipeline</button>
+            </div>
+
+            <div id="engines-daily" class="engine-panel active">
+                <div class="model-table-wrapper">
+                    <table class="model-table">
+                        <thead>
+                            <tr>
+                                <th>Engine / Model</th>
+                                <th>Size (GGUF)</th>
+                                <th>Highlights</th>
+                                <th>Best For</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr class="recommended">
+                                <td><code>Parakeet Ultra / TDT v3</code> <span class="rec-badge">Recommended</span></td>
+                                <td>486 MB - 740 MB</td>
+                                <td>FastConformer TDT, 25 European languages, built-in punctuation</td>
+                                <td>Fast daily dictation on CPU or Vulkan</td>
+                            </tr>
+                            <tr class="recommended">
+                                <td><code>Cohere Transcribe v1 / 2.0</code> <span class="rec-badge">Fast CPU</span></td>
+                                <td>528 MB - 2.35 GB</td>
+                                <td>14 languages, auto-lang, clean verbatim mode, 9-11&times; RT on CPU</td>
+                                <td>Top accuracy on Zen 4 and Snapdragon X CPUs</td>
+                            </tr>
+                            <tr>
+                                <td><code>Whisper (tiny to large-v3-turbo)</code></td>
+                                <td>39 MB - 3.1 GB</td>
+                                <td>99 languages; all 14 standard 1.x ggml quants load natively</td>
+                                <td>Broad language support and existing Whisper setups</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div id="engines-multilingual" class="engine-panel">
+                <div class="model-table-wrapper">
+                    <table class="model-table">
+                        <thead>
+                            <tr>
+                                <th>Engine / Model</th>
+                                <th>Size (GGUF)</th>
+                                <th>Highlights</th>
+                                <th>Best For</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr class="recommended">
+                                <td><code>NVIDIA Canary-1B-v2</code> <span class="rec-badge">New in 2.0</span></td>
+                                <td>610 MB - 1.03 GB</td>
+                                <td>25 European languages + live <code>en&rarr;es/de/fr</code> translation (99&times; RT Vulkan)</td>
+                                <td>Multilingual dictation and speech translation</td>
+                            </tr>
+                            <tr class="recommended">
+                                <td><code>Qwen3-ASR (0.6B / 1.7B)</code> <span class="rec-badge">New in 2.0</span></td>
+                                <td>581 MB - 2.19 GB</td>
+                                <td>Multilingual LLM-backed ASR, 75&times; RT on Vulkan</td>
+                                <td>High-accuracy multilingual dictation</td>
+                            </tr>
+                            <tr>
+                                <td><code>Mistral Voxtral Mini 3B</code></td>
+                                <td>2.85 GB - 4.98 GB</td>
+                                <td>4.68B parameter speech model, zero Python or vLLM required</td>
+                                <td>Long-form and multilingual accuracy on GPU</td>
+                            </tr>
+                            <tr>
+                                <td><code>SenseVoice &amp; Paraformer</code></td>
+                                <td>220 MB - 253 MB</td>
+                                <td>CJK + English, ~465&times; RT on Vulkan</td>
+                                <td>Chinese, Japanese, Korean, Cantonese</td>
+                            </tr>
+                            <tr>
+                                <td><code>GigaAM v3 / v4</code></td>
+                                <td>~255 MB</td>
+                                <td>Compact Russian and English RNNT/Zapformer</td>
+                                <td>Fast Russian + English push-to-talk</td>
+                            </tr>
+                            <tr>
+                                <td><code>Dolphin &amp; Omnilingual 300M</code></td>
+                                <td>77 MB - 331 MB</td>
+                                <td>40 Eastern languages + 22 dialects / 1,600+ global languages</td>
+                                <td>Asian dialects and low-resource languages</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div id="engines-lightweight" class="engine-panel">
+                <div class="model-table-wrapper">
+                    <table class="model-table">
+                        <thead>
+                            <tr>
+                                <th>Engine / Model</th>
+                                <th>Size (GGUF)</th>
+                                <th>Highlights</th>
+                                <th>Best For</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr class="recommended">
+                                <td><code>Moonshine tiny / base</code> <span class="rec-badge">Ultra-Light</span></td>
+                                <td>28 MB / 63 MB</td>
+                                <td>390&times; RT on Vulkan, tiny RAM footprint</td>
+                                <td>Older laptops, low-RAM machines, instant <code>--oneshot</code></td>
+                            </tr>
+                            <tr>
+                                <td><code>Cohere 2.0 Nano</code></td>
+                                <td>528 MB</td>
+                                <td>Clean verbatim + auto language detection in half a gigabyte</td>
+                                <td>CPU-only laptops wanting punctuation and ITN</td>
+                            </tr>
+                            <tr>
+                                <td><code>Parakeet Ultra Q4_K_M</code></td>
+                                <td>486 MB</td>
+                                <td>Quantized FastConformer with <code>VXPC0001</code> ~2 ms mmap load</td>
+                                <td>Balanced speed, size, and European language coverage</td>
+                            </tr>
+                            <tr>
+                                <td><code>Whisper tiny.en / base.en</code></td>
+                                <td>39 MB / 142 MB</td>
+                                <td>Standard ggml weights including Q5_0 / Q4_0 quants</td>
+                                <td>Quick English notes on minimal hardware</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div id="engines-pipeline" class="engine-panel">
+                <div class="model-table-wrapper">
+                    <table class="model-table">
+                        <thead>
+                            <tr>
+                                <th>Component</th>
+                                <th>Size</th>
+                                <th>Role</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr class="recommended">
+                                <td><code>Nemotron 3.5 Streaming &amp; Kyutai STT 1B</code> <span class="rec-badge">Streaming</span></td>
+                                <td>633 MB - 1.12 GB</td>
+                                <td>Type words live as you speak via stateful streaming inference</td>
+                            </tr>
+                            <tr>
+                                <td><code>Nemotron-3 / Sortformer / ECAPA</code></td>
+                                <td>In-process GGUF</td>
+                                <td>Up to 8-speaker neural meeting diarization on CPU or Vulkan</td>
+                            </tr>
+                            <tr>
+                                <td><code>ELECTRA Disfluency Cleanup</code></td>
+                                <td>~110 MB int8</td>
+                                <td>Pure-Rust VNNI/AVX2 filler removal (~3.3 ms, English + 14-lang DCL2)</td>
+                            </tr>
+                            <tr>
+                                <td><code>GTCRN + Silero VAD + XLM-R</code></td>
+                                <td>194 KB / 290 MB</td>
+                                <td>Denoising (0.000000 diff vs ORT), speech gating, and multilingual punctuation</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="calibrate-callout">
+                Not sure which model fits your machine? Run <code>voxtype info recommend --language en</code> for a hardware-matched pick, or <code>voxtype setup calibrate</code> to benchmark installed models on your own microphone and voice.
+            </div>
+        </div>
+    </section>
+
+    <!-- Features Section (6 focused cards) -->
+    <section id="features" class="features">
+        <div class="container">
+            <h2>Built for real desktops</h2>
+            <p class="section-subtitle">Wayland-first Linux integration, macOS support, and zero hidden dependencies.</p>
+
+            <div class="feature-grid">
+                <div class="feature-card">
+                    <div class="feature-icon">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/>
+                            <line x1="8" y1="21" x2="16" y2="21"/>
+                            <line x1="12" y1="17" x2="12" y2="21"/>
+                        </svg>
+                    </div>
+                    <h3>Every Wayland desktop, X11, and macOS</h3>
+                    <p>
+                        Native compositor keybinds for Hyprland, Sway, Niri, River, GNOME, and KDE.
+                        Wayland-first typing via <code>wtype</code> (full CJK), <code>kwin-type</code>,
+                        XDG RemoteDesktop <code>portal</code>, <code>dotool</code>, <code>ydotool</code>,
+                        <code>uinput</code>, <code>fcitx5</code>, and macOS Homebrew.
+                    </p>
+                </div>
+
+                <div class="feature-card">
+                    <div class="feature-icon">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <line x1="3" y1="12" x2="6" y2="12"/>
+                            <line x1="6" y1="9" x2="6" y2="15"/>
+                            <line x1="9" y1="6" x2="9" y2="18"/>
+                            <line x1="12" y1="3" x2="12" y2="21"/>
+                            <line x1="15" y1="6" x2="15" y2="18"/>
+                            <line x1="18" y1="9" x2="18" y2="15"/>
+                            <line x1="21" y1="12" x2="18" y2="12"/>
+                        </svg>
+                    </div>
+                    <h3>Waveform OSD and settings UI</h3>
+                    <p>
+                        Floating waveform OSD matches your <code>swayosd</code> band in Quickshell
+                        or GTK4. Edit every setting without hand-writing TOML via
+                        <code>voxtype configure</code> (TUI) or the Omarchy Settings panel.
+                    </p>
+                </div>
+
+                <div class="feature-card">
+                    <div class="feature-icon">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <circle cx="12" cy="12" r="3"/>
+                            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                        </svg>
+                    </div>
+                    <h3>Configuration Advisor &amp; safe upgrades</h3>
+                    <p>
+                        <code>voxtype advise</code> spots slow defaults and applies undoable fixes.
+                        <code>voxtype doctor</code> and <code>voxtype setup migrate</code> move
+                        1.x ONNX setups to 2.0 GGUFs without ever auto-deleting files.
+                    </p>
+                </div>
+
+                <div class="feature-card">
+                    <div class="feature-icon">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M4 7V4h16v3"/>
+                            <path d="M9 20h6"/>
+                            <path d="M12 4v16"/>
+                        </svg>
+                    </div>
+                    <h3>Smart text pipeline &amp; vocabulary</h3>
+                    <p>
+                        Unified <code>[vocabulary]</code> with phonetic matching across every engine
+                        and profile, <code>voxtype learn</code> from edits, spoken punctuation,
+                        14-language ELECTRA disfluency cleanup, and an optional LLM shell pipe.
+                    </p>
+                </div>
+
+                <div class="feature-card">
+                    <div class="feature-icon">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                            <polyline points="9 12 12 15 16 10"/>
+                        </svg>
+                    </div>
+                    <h3>Local by default, cloud optional</h3>
+                    <p>
+                        Your audio stays on your machine with zero telemetry. When you want hosted
+                        transcription, Voxtype Cloud Free (160 min/mo, no account via
+                        <code>voxtype cloud trial</code>), Deepgram, Soniox, ElevenLabs, AssemblyAI,
+                        and xAI are built in with local fallback.
+                    </p>
+                </div>
+
+                <div class="feature-card">
+                    <div class="feature-icon">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <polyline points="4 17 10 11 4 5"/>
+                            <line x1="12" y1="19" x2="20" y2="19"/>
+                        </svg>
+                    </div>
+                    <h3>Scriptable and pipeable</h3>
+                    <p>
+                        <code>voxtype config schema</code> and <code>config set</code> expose the
+                        whole config to scripts and coding agents. Run <code>voxtype setup skill</code>
+                        for agent-assisted tuning, or pipe raw PCM straight into
+                        <code>voxtype transcribe -</code>.
+                    </p>
+                </div>
+            </div>
         </div>
     </section>
 
     <!-- Install Section -->
     <section id="install" class="install">
         <div class="container">
-            <h2>Installation</h2>
-            <p class="section-subtitle">Get up and running in minutes</p>
-            <p class="install-pitch">
-                Other Linux voice typing tools require you to clone a repo, run an install script,
-                set up a Python virtual environment, and remember to activate it every time you reboot.
-                Voxtype is different: it's a single binary. Install it from your package manager,
-                download a Whisper model, and enable the systemd user service. No virtual environments,
-                no dependency conflicts, no activation scripts. It just works, every time you log in.
-            </p>
-
-            <p class="install-note" style="margin-bottom: 1.5rem;">
-                <strong>Architecture:</strong> Voxtype 2.0 ships one unified binary per architecture (<code>x86_64</code> and <code>aarch64</code>) backed by <code>voxasr</code>. CPU SIMD kernels (AVX-512, AVX2, NEON, DotProd, I8MM) and Vulkan GPU (<code>libvulkan</code> via <code>dlopen</code>) are detected at runtime, with Hexagon NPU detection on Snapdragon X.
-            </p>
+            <h2>Install in 60 seconds</h2>
+            <p class="section-subtitle">One package on your distro. No Python virtual environments, no CUDA driver hunt.</p>
 
             <div class="install-tabs">
-                <button class="tab-btn active" data-tab="arch">Arch Linux</button>
-                <button class="tab-btn" data-tab="debian">Debian/Ubuntu</button>
-                <button class="tab-btn" data-tab="fedora">Fedora</button>
-                <button class="tab-btn" data-tab="macos">macOS</button>
-                <button class="tab-btn" data-tab="nixos">NixOS</button>
-                <button class="tab-btn" data-tab="appimage">AppImage</button>
+                <button class="tab-btn active" data-tab="arch">Arch / Omarchy</button>
+                <button class="tab-btn" data-tab="debian">Debian / Ubuntu</button>
+                <button class="tab-btn" data-tab="fedora">Fedora / RHEL / openSUSE</button>
+                <button class="tab-btn" data-tab="appimage">Silverblue / AppImage</button>
+                <button class="tab-btn" data-tab="nixos">NixOS (Cachix)</button>
+                <button class="tab-btn" data-tab="macos">macOS (Homebrew)</button>
                 <button class="tab-btn" data-tab="source">From Source</button>
             </div>
 
             <div class="install-content">
                 <div id="arch" class="tab-content active">
-                    <p class="install-note">Two AUR packages: <code>voxtype-bin</code> (prebuilt binaries, install in seconds) and <code>voxtype</code> (builds from source via cargo, 20+ minutes). Most users want <code>voxtype-bin</code>.</p>
+                    <p class="install-note">Use <code>voxtype-bin</code> (prebuilt signed binary, installs in seconds) or <code>voxtype</code> (builds from source). On Omarchy, install directly from <code>Install &rarr; AI &rarr; Dictation</code>.</p>
                     <div class="code-block">
                         <div class="code-header">
-                            <span>Install from AUR</span>
-                            <button class="copy-btn" data-copy="paru -S voxtype-bin">Copy</button>
+                            <span>Arch Linux (AUR)</span>
+                            <button class="copy-btn">Copy</button>
                         </div>
-                        <pre><code><span class="comment"># Prebuilt binaries (recommended)</span>
+                        <pre><code><span class="comment"># Prebuilt signed binary (recommended)</span>
 paru -S voxtype-bin       <span class="comment"># or: yay -S voxtype-bin</span>
 
-<span class="comment"># Or build from source</span>
-paru -S voxtype           <span class="comment"># or: yay -S voxtype</span>
+<span class="comment"># Recommended Wayland typing &amp; OSD dependencies</span>
+sudo pacman -S wtype wl-clipboard libnotify gtk4-layer-shell
 
-<span class="comment"># Recommended optional dependencies</span>
-sudo pacman -S wtype wl-clipboard libnotify gtk4-layer-shell</code></pre>
+<span class="comment"># Guided setup (picks language/model, sets up systemd)</span>
+voxtype configure</code></pre>
                     </div>
-                    <p class="install-note" style="margin-top: 1rem;"><strong>Next:</strong> <a href="#quick-start">First-run setup</a> below.</p>
                 </div>
 
                 <div id="debian" class="tab-content">
-                    <p class="install-note">Core <code>voxtype</code> runs on Ubuntu 22.04+ and Debian 12+ (glibc 2.34+). Optional GTK4 companions require Ubuntu 24.04+ or Debian 13+. Both <code>amd64</code> and <code>arm64</code> packages are published.</p>
+                    <p class="install-note">Core <code>voxtype</code> links <code>GLIBC_2.34+</code> and runs on Ubuntu 22.04+ and Debian 12+ (<code>amd64</code> and <code>arm64</code>). Optional GTK4 companions need Ubuntu 24.04+ / Debian 13+.</p>
                     <div class="code-block">
                         <div class="code-header">
-                            <span>Install .deb package</span>
-                            <button class="copy-btn" data-copy="sudo apt install ./voxtype_2.0.0-1_amd64.deb">Copy</button>
+                            <span>Debian / Ubuntu (.deb)</span>
+                            <button class="copy-btn">Copy</button>
                         </div>
-                        <pre><code><span class="comment"># Download and install (x86_64)</span>
+                        <pre><code><span class="comment"># Download and install (swap amd64 for arm64 on ARM64 / Snapdragon X)</span>
 wget https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype_2.0.0-1_amd64.deb
 sudo apt install ./voxtype_2.0.0-1_amd64.deb
 
-<span class="comment"># Or ARM64 / Snapdragon X</span>
-wget https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype_2.0.0-1_arm64.deb
-sudo apt install ./voxtype_2.0.0-1_arm64.deb
+<span class="comment"># Recommended Wayland utilities</span>
+sudo apt install wtype wl-clipboard libnotify-bin pipewire-alsa
 
-<span class="comment"># Recommended optional dependencies</span>
-sudo apt install wtype wl-clipboard libnotify-bin pipewire-alsa playerctl</code></pre>
+<span class="comment"># Guided setup</span>
+voxtype configure</code></pre>
                     </div>
-                    <p class="install-note" style="margin-top: 1rem;"><strong>Next:</strong> <a href="#quick-start">First-run setup</a> below.</p>
                 </div>
 
                 <div id="fedora" class="tab-content">
-                    <p class="install-note">Installs on Fedora 39+, openSUSE, and AlmaLinux / RHEL 9+ (glibc 2.34+ for core <code>voxtype</code>). Both <code>x86_64</code> and <code>aarch64</code> packages are published.</p>
+                    <p class="install-note">Cross-distro ELF-soname RPM runs on Fedora 39+, openSUSE, and AlmaLinux / RHEL 9+ (<code>x86_64</code> and <code>aarch64</code>, <code>GLIBC_2.34+</code>).</p>
                     <div class="code-block">
                         <div class="code-header">
-                            <span>Install RPM package</span>
-                            <button class="copy-btn" data-copy="sudo dnf install ./voxtype-2.0.0-1.x86_64.rpm">Copy</button>
+                            <span>Fedora / RHEL / openSUSE (.rpm)</span>
+                            <button class="copy-btn">Copy</button>
                         </div>
-                        <pre><code><span class="comment"># Download and install (x86_64)</span>
+                        <pre><code><span class="comment"># Fedora / AlmaLinux / RHEL (swap x86_64 for aarch64 on ARM64)</span>
 wget https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-1.x86_64.rpm
 sudo dnf install ./voxtype-2.0.0-1.x86_64.rpm
 
-<span class="comment"># Or ARM64 / Snapdragon X</span>
-wget https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-1.aarch64.rpm
-sudo dnf install ./voxtype-2.0.0-1.aarch64.rpm
+<span class="comment"># openSUSE</span>
+sudo zypper install --allow-unsigned-rpm ./voxtype-2.0.0-1.x86_64.rpm
 
-<span class="comment"># Recommended optional dependencies</span>
-sudo dnf install wtype wl-clipboard libnotify pipewire-alsa playerctl</code></pre>
-                    </div>
-                    <p class="install-note" style="margin-top: 1rem;"><strong>Next:</strong> <a href="#quick-start">First-run setup</a> below.</p>
-                </div>
-
-                <div id="macos" class="tab-content">
-                    <p class="install-note">Universal binary: Apple Silicon and Intel. Runs all local GGUF engines natively via <code>voxasr</code> with zero ONNX Runtime companion libraries.</p>
-                    <div class="code-block">
-                        <div class="code-header">
-                            <span>Install via Homebrew</span>
-                            <button class="copy-btn" data-copy="brew install --cask peteonrails/voxtype/voxtype">Copy</button>
-                        </div>
-                        <pre><code><span class="comment"># Voxtype is not in Homebrew core yet, so install from the tap</span>
-brew install --cask peteonrails/voxtype/voxtype
-
-<span class="comment"># Pick a model, set the hotkey, grant permissions</span>
+<span class="comment"># Guided setup</span>
 voxtype configure</code></pre>
                     </div>
-                    <p class="install-note" style="margin-top: 1rem;">Or download <code>voxtype-2.0.0-macos-universal.dmg</code> from the <a href="https://github.com/peteonrails/voxtype/releases/tag/v2.0.0">v2.0.0 release</a>.</p>
-                </div>
-
-                <div id="nixos" class="tab-content">
-                    <p class="install-note">NixOS users get a flake with the unified <code>voxasr</code> engine and runtime Vulkan loading built in.</p>
-                    <div class="code-block">
-                        <div class="code-header">
-                            <span>Install via flake</span>
-                            <button class="copy-btn" data-copy="nix profile install github:peteonrails/voxtype/v2.0.0">Copy</button>
-                        </div>
-                        <pre><code><span class="comment"># Imperative install</span>
-nix profile install github:peteonrails/voxtype/v2.0.0
-
-<span class="comment"># Optional GTK4 helpers</span>
-nix build github:peteonrails/voxtype/v2.0.0#meetings-gtk4
-
-<span class="comment"># Or pin in your flake inputs</span>
-inputs.voxtype.url = "github:peteonrails/voxtype/v2.0.0";</code></pre>
-                    </div>
-                    <p class="install-note" style="margin-top: 1rem;"><strong>Next:</strong> <a href="#quick-start">First-run setup</a> below.</p>
                 </div>
 
                 <div id="appimage" class="tab-content">
-                    <p class="install-note">Official GPG-signed FUSE3 AppImages ship for <code>x86_64</code> and <code>aarch64</code> (works on Fedora Silverblue, Bazzite, Bluefin, and Aurora without <code>libfuse.so.2</code>).</p>
+                    <p class="install-note">Official GPG-signed static-FUSE3 AppImages (<code>x86_64</code> and <code>aarch64</code>) run on Fedora Silverblue, Bazzite, Bluefin, and Aurora with zero layered packages and Gear Lever <code>.zsync</code> updates.</p>
                     <div class="code-block">
                         <div class="code-header">
-                            <span>Install AppImage</span>
-                            <button class="copy-btn" data-copy="curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-x86_64.AppImage">Copy</button>
+                            <span>Fedora Silverblue / Bazzite / Atomic Linux</span>
+                            <button class="copy-btn">Copy</button>
                         </div>
-                        <pre><code><span class="comment"># Download (x86_64; swap x86_64 for aarch64 on ARM64)</span>
+                        <pre><code><span class="comment"># Download static-FUSE3 AppImage (swap x86_64 for aarch64 on ARM64)</span>
 curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-x86_64.AppImage
 chmod +x voxtype-2.0.0-x86_64.AppImage
 mkdir -p ~/.local/bin
 mv voxtype-2.0.0-x86_64.AppImage ~/.local/bin/voxtype.AppImage
-ln -sf ~/.local/bin/voxtype.AppImage ~/.local/bin/voxtype</code></pre>
+ln -sf ~/.local/bin/voxtype.AppImage ~/.local/bin/voxtype
+
+<span class="comment"># Auto-configures XDG RemoteDesktop portal on fresh GNOME/KDE installs</span>
+voxtype configure</code></pre>
                     </div>
-                    <p class="install-note" style="margin-top: 1rem;">See the <a href="https://github.com/peteonrails/voxtype/blob/main/docs/INSTALL.md#appimage">AppImage and Silverblue guide</a> for GPG verification, <code>restorecon</code>, and <code>driver_order = ["portal"]</code>.</p>
-                    <p class="install-note"><strong>Next:</strong> <a href="#quick-start">First-run setup</a> below.</p>
+                    <p class="install-note">See the <a href="https://github.com/peteonrails/voxtype/blob/main/docs/INSTALL.md#appimage">AppImage &amp; Silverblue guide</a> for GPG verification, SELinux <code>restorecon</code>, and Gear Lever setup.</p>
+                </div>
+
+                <div id="nixos" class="tab-content">
+                    <p class="install-note">Flake with unified <code>voxasr</code> binary and prebuilt closures cached at <code>https://voxtype.cachix.org</code> for <code>x86_64-linux</code> and <code>aarch64-linux</code>.</p>
+                    <div class="code-block">
+                        <div class="code-header">
+                            <span>NixOS / Nix Flake</span>
+                            <button class="copy-btn">Copy</button>
+                        </div>
+                        <pre><code><span class="comment"># Imperative install (uses voxtype.cachix.org when enabled)</span>
+nix profile install github:peteonrails/voxtype/v2.0.0
+
+<span class="comment"># Optional GTK4 meetings companion</span>
+nix build github:peteonrails/voxtype/v2.0.0#meetings-gtk4
+
+<span class="comment"># Or pin in flake.nix</span>
+inputs.voxtype.url = "github:peteonrails/voxtype/v2.0.0";</code></pre>
+                    </div>
+                </div>
+
+                <div id="macos" class="tab-content">
+                    <p class="install-note">Apple Silicon and Intel via Homebrew tap (also ships prebuilt Linux binaries via <code>brew install peteonrails/voxtype/voxtype</code>). macOS binaries are currently ad-hoc signed.</p>
+                    <div class="code-block">
+                        <div class="code-header">
+                            <span>macOS (Homebrew)</span>
+                            <button class="copy-btn">Copy</button>
+                        </div>
+                        <pre><code><span class="comment"># Install from the Voxtype tap</span>
+brew install --cask peteonrails/voxtype/voxtype
+
+<span class="comment"># Pick a model, set your hotkey, grant Microphone + Input Monitoring</span>
+voxtype configure</code></pre>
+                    </div>
+                    <p class="install-note">Or download <code>voxtype-2.0.0-macos-universal.dmg</code> from the <a href="https://github.com/peteonrails/voxtype/releases/tag/v2.0.0">v2.0.0 release</a>.</p>
                 </div>
 
                 <div id="source" class="tab-content">
+                    <p class="install-note">A plain <code>cargo build --release</code> includes all 13 native <code>voxasr</code> GGUF engines, CPU SIMD dispatch, and runtime Vulkan loading.</p>
                     <div class="code-block">
                         <div class="code-header">
                             <span>Build from source</span>
-                            <button class="copy-btn" data-copy="git clone https://github.com/peteonrails/voxtype && cd voxtype && cargo build --release">Copy</button>
+                            <button class="copy-btn">Copy</button>
                         </div>
-                        <pre><code><span class="comment"># Install Rust (if needed)</span>
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+                        <pre><code><span class="comment"># Arch: sudo pacman -S rustup alsa-lib clang cmake pkgconf</span>
+<span class="comment"># Fedora: sudo dnf install rust cargo alsa-lib-devel clang-devel cmake pkgconf</span>
+<span class="comment"># Debian/Ubuntu: sudo apt install cargo libasound2-dev libclang-dev cmake pkg-config</span>
 
-<span class="comment"># Install build dependencies</span>
-<span class="comment">#   Fedora:</span>
-sudo dnf install rust cargo alsa-lib-devel clang-devel cmake pkgconf
-<span class="comment">#   Arch:</span>
-sudo pacman -S rustup alsa-lib clang cmake pkgconf
-<span class="comment">#   Debian/Ubuntu:</span>
-sudo apt install cargo libasound2-dev libclang-dev cmake pkg-config
-
-<span class="comment"># Clone and build</span>
 git clone https://github.com/peteonrails/voxtype
 cd voxtype
 cargo build --release
-
-<span class="comment"># Install</span>
 sudo cp target/release/voxtype /usr/local/bin/</code></pre>
                     </div>
-                    <p class="install-note" style="margin-top: 1rem;">A plain <code>cargo build --release</code> includes all native <code>voxasr</code> GGUF engines, CPU SIMD dispatch, and runtime Vulkan loading. See <a href="https://github.com/peteonrails/voxtype/blob/main/docs/INSTALL.md">docs/INSTALL.md</a> for details.</p>
-                    <p class="install-note"><strong>Next:</strong> <a href="#quick-start">First-run setup</a> below.</p>
-                </div>
-            </div>
-
-            <div class="install-note" style="margin-top: 2rem; padding: 1rem; background: rgba(0,0,0,0.05); border-radius: 6px;">
-                <strong>GPU and NPU acceleration.</strong> Voxtype 2.0 ships one unified binary per architecture. No wrapper switching, no ONNX Runtime, and no CUDA or ROCm companion libraries. If <code>libvulkan</code> is installed (<code>vulkan-icd-loader</code> / <code>libvulkan1</code> / <code>vulkan-loader</code>), <code>voxasr</code> loads it at runtime via <code>dlopen</code> across AMD, NVIDIA, and Intel GPUs. Without Vulkan it falls back to runtime-dispatched CPU SIMD (AVX-512, AVX2, or ARM64 NEON/DotProd/I8MM), and detects Hexagon NPU on Snapdragon X.
-                <div class="code-block" style="margin-top: 0.75rem;">
-                    <pre><code><span class="comment"># Inspect detected hardware acceleration</span>
-voxtype info accel</code></pre>
                 </div>
             </div>
 
             <div id="quick-start" class="post-install">
-                <h3>First-run setup</h3>
+                <h3>First-run &amp; compositor keybindings</h3>
 
                 <div class="setup-tabs">
-                    <button class="setup-tab-btn active" data-setup="hyprland">Hyprland / Sway / River</button>
-                    <button class="setup-tab-btn" data-setup="standard">Standard Setup</button>
+                    <button class="setup-tab-btn active" data-setup="guided">Guided Setup (Recommended)</button>
+                    <button class="setup-tab-btn" data-setup="hyprland">Hyprland / Sway / River</button>
+                    <button class="setup-tab-btn" data-setup="oneshot">Zero-Daemon --oneshot</button>
                 </div>
 
-                <div id="setup-hyprland" class="setup-content active">
-                    <p class="setup-note">For Hyprland, Sway, and River users. Uses native compositor keybindings - no <code>input</code> group required!</p>
+                <div id="setup-guided" class="setup-content active">
+                    <p class="setup-note">Works on every distro and desktop. Picks a model for your language and hardware, configures systemd, and verifies your setup.</p>
                     <div class="code-block">
-                        <pre><code><span class="comment"># Download whisper model and configure</span>
-voxtype setup --download
+                        <div class="code-header">
+                            <span>First-run setup</span>
+                            <button class="copy-btn">Copy</button>
+                        </div>
+                        <pre><code><span class="comment"># Interactive TUI setup (or: voxtype setup first-run --language en)</span>
+voxtype configure
 
-<span class="comment"># Disable built-in hotkey (we'll use compositor keybindings)</span>
-cat >> ~/.config/voxtype/config.toml << 'EOF'
+<span class="comment"># Check hardware acceleration and config health</span>
+voxtype info accel
+voxtype doctor
 
-[hotkey]
-enabled = false
-EOF
-
-<span class="comment"># Enable state file (required for toggle mode)</span>
-echo 'state_file = "auto"' >> ~/.config/voxtype/config.toml
-
-<span class="comment"># Install as systemd service</span>
-voxtype setup systemd
-
-<span class="comment"># Optional: Fix modifier key interference (if using SUPER+key combos)</span>
-voxtype setup compositor hyprland  <span class="comment"># or: sway</span></code></pre>
+<span class="comment"># Upgrading from 1.x ONNX models? Migrate safely:</span>
+voxtype setup migrate</code></pre>
                     </div>
-                    <p class="setup-note" style="margin-top: 1rem;"><strong>Then add keybindings to your compositor config:</strong></p>
-                    <div class="code-block">
-                        <div class="code-header"><span>Hyprland (~/.config/hypr/hyprland.conf)</span></div>
-                        <pre><code><span class="comment"># Push-to-talk: hold Super+V to record, release to transcribe</span>
-bind = SUPER, V, exec, voxtype record start
-bindr = SUPER, V, exec, voxtype record stop
+                </div>
 
-<span class="comment"># Or use Scroll Lock</span>
-bind = , SCROLL_LOCK, exec, voxtype record start
-bindr = , SCROLL_LOCK, exec, voxtype record stop</code></pre>
+                <div id="setup-hyprland" class="setup-content">
+                    <p class="setup-note">Native compositor keybindings - no <code>input</code> group required. Add to your compositor config and disable <code>[hotkey]</code> in <code>voxtype configure</code>.</p>
+                    <div class="code-block">
+                        <div class="code-header">
+                            <span>Hyprland (~/.config/hypr/hyprland.conf)</span>
+                            <button class="copy-btn">Copy</button>
+                        </div>
+                        <pre><code>bind = SUPER, V, exec, voxtype record start
+bindr = SUPER, V, exec, voxtype record stop</code></pre>
                     </div>
                     <div class="code-block">
-                        <div class="code-header"><span>Sway (~/.config/sway/config)</span></div>
-                        <pre><code><span class="comment"># Push-to-talk: hold $mod+v to record, release to transcribe</span>
-bindsym $mod+v exec voxtype record start
+                        <div class="code-header">
+                            <span>Sway (~/.config/sway/config)</span>
+                            <button class="copy-btn">Copy</button>
+                        </div>
+                        <pre><code>bindsym --no-repeat $mod+v exec voxtype record start
 bindsym --release $mod+v exec voxtype record stop</code></pre>
                     </div>
                     <div class="code-block">
-                        <div class="code-header"><span>River (~/.config/river/init)</span></div>
-                        <pre><code><span class="comment"># Push-to-talk: hold Super+V to record, release to transcribe</span>
-riverctl map normal Super V spawn 'voxtype record start'
+                        <div class="code-header">
+                            <span>River (~/.config/river/init)</span>
+                            <button class="copy-btn">Copy</button>
+                        </div>
+                        <pre><code>riverctl map normal Super V spawn 'voxtype record start'
 riverctl map -release normal Super V spawn 'voxtype record stop'</code></pre>
                     </div>
                 </div>
 
-                <div id="setup-standard" class="setup-content">
-                    <p class="setup-note">For GNOME, KDE, and other desktops. Uses kernel-level hotkey detection.</p>
+                <div id="setup-oneshot" class="setup-content">
+                    <p class="setup-note">Zero background daemon, 0 MB idle RAM. Bind this to any desktop shortcut on GNOME, KDE, Hyprland, or Sway.</p>
                     <div class="code-block">
-                        <pre><code><span class="comment"># Add user to input group (required for hotkey detection)</span>
-sudo usermod -aG input $USER
-<span class="comment"># Log out and back in for group change to take effect</span>
+                        <div class="code-header">
+                            <span>Zero-daemon keybinding command</span>
+                            <button class="copy-btn">Copy</button>
+                        </div>
+                        <pre><code><span class="comment"># Press once to start, press again to stop, transcribe, and exit:</span>
+voxtype --oneshot record toggle
 
-<span class="comment"># Download whisper model and configure</span>
-voxtype setup --download
-
-<span class="comment"># Install as systemd service (starts on login)</span>
-voxtype setup systemd
-
-<span class="comment"># Check status</span>
-systemctl --user status voxtype</code></pre>
+<span class="comment"># Or hold-to-talk (start / stop):</span>
+voxtype --oneshot record start
+voxtype --oneshot record stop</code></pre>
                     </div>
                 </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Latest News Section (3 cards max) -->
+    <section id="news-preview" class="news-preview">
+        <div class="container">
+            <h2>Latest news</h2>
+            <p class="section-subtitle">Recent releases and what they bring</p>
+
+            <div class="news-preview-grid">
+                <a href="news/#v200" class="news-preview-card">
+                    <div class="news-preview-meta">
+                        <time datetime="2026-12-29">December 29, 2026</time>
+                        <span class="news-preview-tag">Release</span>
+                    </div>
+                    <h3>v2.0.0: One Unified Binary, Zero-Daemon Mode, Native GGUF Engines</h3>
+                    <p>One binary per architecture backed by voxasr with runtime CPU SIMD, dlopen Vulkan GPU, and zero ONNX Runtime or GPU companion libraries. Adds zero-daemon <code>--oneshot</code> dictation, pure-Rust ELECTRA disfluency cleanup, 8-speaker Nemotron-3 diarization, Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai STT, Configuration Advisor, Voice Calibration, FUSE3 AppImages, cross-distro RPMs, Cachix, and Homebrew.</p>
+                    <span class="news-preview-link">Read more &rarr;</span>
+                </a>
+
+                <a href="news/#v145" class="news-preview-card">
+                    <div class="news-preview-meta">
+                        <time datetime="2026-12-27">December 27, 2026</time>
+                        <span class="news-preview-tag">Release</span>
+                    </div>
+                    <h3>v1.4.5: Preserve Systemd Runtime Directory for GPU Crash Quarantine</h3>
+                    <p>Adds <code>RuntimeDirectoryPreserve=restart</code> to packaged systemd units so GPU crash quarantine breadcrumbs survive automatic restarts and fall back cleanly to CPU when a driver crashes.</p>
+                    <span class="news-preview-link">Read more &rarr;</span>
+                </a>
+
+                <a href="news/#v140" class="news-preview-card">
+                    <div class="news-preview-meta">
+                        <time datetime="2026-12-23">December 23, 2026</time>
+                        <span class="news-preview-tag">Release</span>
+                    </div>
+                    <h3>v1.4.0: Native Engine, Snapdragon X Acceleration, Voxtype Cloud</h3>
+                    <p>Plain-Rust speech inference (<code>voxasr</code>) enabled by default, redesigned Local and Cloud setups, Voxtype Cloud Free tier (160 min/month, no account), browser speaker names for meetings, and an OpenAI-compatible local STT API.</p>
+                    <span class="news-preview-link">Read more &rarr;</span>
+                </a>
+            </div>
+
+            <div class="news-preview-cta">
+                <a href="news/" class="btn btn-secondary">All releases &rarr;</a>
             </div>
         </div>
     </section>
@@ -1206,8 +1059,8 @@ systemctl --user status voxtype</code></pre>
     <!-- Compositors Section -->
     <section id="compositors" class="compositors">
         <div class="container">
-            <h2>Works Everywhere</h2>
-            <p class="section-subtitle">Tested on all major Linux desktops. Optimized for Wayland, works on X11 too.</p>
+            <h2>Works everywhere</h2>
+            <p class="section-subtitle">Tested across Wayland compositors, X11, Fedora Silverblue, and macOS.</p>
 
             <div class="compositor-grid">
                 <div class="compositor-card">
@@ -1238,17 +1091,16 @@ systemctl --user status voxtype</code></pre>
         </div>
     </section>
 
-    <!-- Feedback Section -->
+    <!-- Community & Comparison Section -->
     <section id="feedback" class="feedback">
         <div class="container">
-            <h2>We Want to Hear From You</h2>
-            <p class="section-subtitle">Voxtype is a young project and your feedback helps make it better</p>
+            <h2>Open source, built by 143 contributors</h2>
+            <p class="section-subtitle">MIT licensed. Compare alternatives honestly, report bugs, or follow development on GitHub.</p>
 
             <div class="feedback-grid">
                 <div class="feedback-card">
                     <div class="feedback-icon">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <!-- Bug icon -->
                             <path d="M8 2l1.88 1.88"/>
                             <path d="M14.12 3.88L16 2"/>
                             <path d="M9 7.13v-1a3.003 3.003 0 116 0v1"/>
@@ -1262,10 +1114,10 @@ systemctl --user status voxtype</code></pre>
                             <path d="M17.2 17c2.1.1 3.8 1.9 3.8 4"/>
                         </svg>
                     </div>
-                    <h3>Something Not Working?</h3>
+                    <h3>Something broke?</h3>
                     <p>
-                        If Voxtype doesn't install cleanly, doesn't work on your system, or is buggy in any way,
-                        please open an issue. I actively monitor and respond to all reports.
+                        If Voxtype does not install cleanly or misbehaves on your hardware, open an
+                        issue with <code>voxtype doctor</code> output. Every report gets read.
                     </p>
                     <a href="https://github.com/peteonrails/voxtype/issues" class="btn btn-secondary">Report an Issue</a>
                 </div>
@@ -1276,14 +1128,14 @@ systemctl --user status voxtype</code></pre>
                             <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
                         </svg>
                     </div>
-                    <h3>Like Voxtype?</h3>
+                    <h3>Evaluating options?</h3>
                     <p>
-                        A star on GitHub helps others discover the project. A vote on the AUR package
-                        increases the likelihood of inclusion in the Arch extras repository.
+                        See honest comparisons against Superwhisper, Wispr Flow, Handy, Meetily, and
+                        other Linux dictation tools - or star Voxtype on GitHub to help others find it.
                     </p>
-                    <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+                    <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; justify-content: center;">
+                        <a href="compare/" class="btn btn-secondary">Compare Tools</a>
                         <a href="https://github.com/peteonrails/voxtype" class="btn btn-secondary">Star on GitHub</a>
-                        <a href="https://aur.archlinux.org/packages/voxtype" class="btn btn-secondary">Vote on AUR</a>
                     </div>
                 </div>
             </div>
@@ -1293,10 +1145,10 @@ systemctl --user status voxtype</code></pre>
     <!-- CTA Section -->
     <section class="cta">
         <div class="container">
-            <h2>Ready to try Voxtype?</h2>
-            <p>Start dictating on your Linux desktop today.</p>
+            <h2>Hold a key. Speak. Let go.</h2>
+            <p>Local voice-to-text and bot-free meeting transcription, free under the MIT License.</p>
             <div class="cta-buttons">
-                <a href="download/" class="btn btn-primary btn-large">Download</a>
+                <a href="download/" class="btn btn-primary btn-large">Download v2.0.0</a>
                 <a href="https://github.com/peteonrails/voxtype" class="btn btn-secondary btn-large">View Source</a>
             </div>
         </div>
@@ -1316,7 +1168,7 @@ systemctl --user status voxtype</code></pre>
                         </svg>
                         <span>Voxtype</span>
                     </a>
-                    <p>Push-to-talk voice-to-text for Linux and macOS</p>
+                    <p>Private voice-to-text and local meeting transcription for Linux and macOS.</p>
                 </div>
 
                 <div class="footer-links">
@@ -1325,19 +1177,23 @@ systemctl --user status voxtype</code></pre>
                         <a href="https://github.com/peteonrails/voxtype/blob/main/docs/INSTALL.md">Installation</a>
                         <a href="https://github.com/peteonrails/voxtype/blob/main/docs/USER_MANUAL.md">User Manual</a>
                         <a href="https://github.com/peteonrails/voxtype/blob/main/docs/CONFIGURATION.md">Configuration</a>
-                        <a href="https://github.com/peteonrails/voxtype/blob/main/docs/WAYBAR.md">Waybar Integration</a>
+                        <a href="https://github.com/peteonrails/voxtype/blob/main/docs/MEETING_MODE.md">Meeting Mode</a>
                         <a href="https://github.com/peteonrails/voxtype/blob/main/docs/FAQ.md">FAQ</a>
                     </div>
 
                     <div class="footer-column">
-                        <h4>Community</h4>
-                        <a href="https://github.com/peteonrails/voxtype">GitHub</a>
-                        <a href="https://github.com/peteonrails/voxtype/issues">Issues</a>
-                        <a href="https://github.com/peteonrails/voxtype/discussions">Discussions</a>
+                        <h4>Compare</h4>
+                        <a href="compare/superwhisper.html">vs Superwhisper</a>
+                        <a href="compare/wispr-flow.html">vs Wispr Flow</a>
+                        <a href="compare/handy.html">vs Handy</a>
+                        <a href="compare/meetily.html">vs Meetily</a>
+                        <a href="compare/">All Comparisons</a>
                     </div>
 
                     <div class="footer-column">
-                        <h4>Legal</h4>
+                        <h4>Community &amp; Legal</h4>
+                        <a href="https://github.com/peteonrails/voxtype">GitHub</a>
+                        <a href="https://github.com/peteonrails/voxtype/issues">Issues</a>
                         <a href="https://github.com/peteonrails/voxtype/blob/main/LICENSE">MIT License</a>
                         <a href="privacy/">Privacy Policy</a>
                         <a href="terms/">Terms of Service</a>
@@ -1347,7 +1203,7 @@ systemctl --user status voxtype</code></pre>
 
             <div class="footer-bottom">
                 <p>&copy; 2024, 2025, 2026 Voxtype. Open source under the MIT License.</p>
-                <p>Made by <a href="https://fasteragile.com">Faster Agile</a> and <a href="https://peterjackson.dev">Peter Jackson</a> with contributions from <a href="https://github.com/krystophny">Christopher Albert</a>, <a href="https://github.com/jvantillo">jvantillo</a>, <a href="https://github.com/materemias">materemias</a>, <a href="https://github.com/danheuck">danheuck</a>, <a href="https://github.com/digunix">digunix</a>, <a href="https://github.com/reisset">reisset</a>, <a href="https://github.com/goodroot">Goodroot</a>, <a href="https://github.com/robzolkos">robzolkos</a>, <a href="https://github.com/konnsim">konnsim</a>, <a href="https://github.com/IgorWarzocha">IgorWarzocha</a>, <a href="https://github.com/mzubair481">Zubair</a>, <a href="https://github.com/radiorambo">Umesh</a></p>
+                <p>Made by <a href="https://fasteragile.com">Faster Agile</a>, <a href="https://peterjackson.dev">Peter Jackson</a>, and <a href="https://github.com/peteonrails/voxtype#contributors">143 human contributors</a>.</p>
             </div>
         </div>
     </footer>

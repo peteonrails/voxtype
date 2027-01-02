@@ -18,6 +18,34 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    // Hero showcase tabs
+    const showcaseBtns = document.querySelectorAll('.showcase-tab-btn');
+    const showcasePanels = document.querySelectorAll('.showcase-panel');
+
+    showcaseBtns.forEach(btn => {
+        btn.addEventListener('click', () => {
+            const target = btn.dataset.heroTab;
+            showcaseBtns.forEach(b => b.classList.remove('active'));
+            showcasePanels.forEach(p => p.classList.remove('active'));
+            btn.classList.add('active');
+            document.getElementById(`hero-${target}`)?.classList.add('active');
+        });
+    });
+
+    // Engine selector tabs
+    const engineBtns = document.querySelectorAll('.engine-tab-btn');
+    const enginePanels = document.querySelectorAll('.engine-panel');
+
+    engineBtns.forEach(btn => {
+        btn.addEventListener('click', () => {
+            const target = btn.dataset.engineTab;
+            engineBtns.forEach(b => b.classList.remove('active'));
+            enginePanels.forEach(p => p.classList.remove('active'));
+            btn.classList.add('active');
+            document.getElementById(`engines-${target}`)?.classList.add('active');
+        });
+    });
+
     // Installation tabs
     const tabBtns = document.querySelectorAll('.tab-btn');
     const tabContents = document.querySelectorAll('.tab-content');

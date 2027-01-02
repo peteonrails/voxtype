@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Compare Voxtype and Meetily for bot-free local meeting transcription. One native binary for push-to-talk dictation plus 8-speaker local meetings vs a Tauri meeting notebook.">
+    <title>Voxtype vs Meetily | Local Bot-Free Meeting Transcription Comparison</title>
+    <link rel="stylesheet" href="../css/style.css">
+    <link rel="stylesheet" href="../css/compare.css">
+    <link rel="icon" type="image/svg+xml" href="../images/favicon.svg">
+</head>
+<body>
+    <nav class="navbar">
+        <div class="nav-container">
+            <a href="../" class="nav-logo">
+                <svg class="logo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                    <line x1="12" y1="19" x2="12" y2="23"/>
+                    <line x1="8" y1="23" x2="16" y2="23"/>
+                </svg>
+                <span>Voxtype</span>
+            </a>
+            <div class="nav-links">
+                <a href="../#modes">Features</a>
+                <a href="../#demo">Demo</a>
+                <a href="../download/">Download</a>
+                <a href="./" class="active">Compare</a>
+                <a href="../news/">News</a>
+                <a href="https://voxtype.io/docs">Docs</a>
+                <a href="https://github.com/peteonrails/voxtype" class="nav-github">GitHub</a>
+            </div>
+        </div>
+    </nav>
+
+    <article class="compare-article container">
+        <a href="./" class="back-link">&larr; All Comparisons</a>
+
+        <h1>Voxtype vs Meetily</h1>
+        <p class="lead">Both are MIT-licensed, privacy-first, bot-free local meeting transcribers written in Rust. They solve overlapping problems from opposite starting points.</p>
+
+        <h2>Where Meetily Wins</h2>
+        <p>Meetily (<code>Zackriya-Solutions/meetily</code>) is built from day one as a dedicated desktop meeting notebook. If you run Windows or macOS and want a rich-text GUI workspace with built-in summary templates, drag-and-drop audio file import, and a visual note organizer in one Tauri app, Meetily is a strong choice.</p>
+
+        <h2>At a Glance</h2>
+        <table class="inline-table">
+            <tr>
+                <th>Aspect</th>
+                <th>Voxtype 2.0</th>
+                <th>Meetily</th>
+            </tr>
+            <tr>
+                <td>License</td>
+                <td>MIT (full feature set open)</td>
+                <td>MIT (Community) + paid Pro tier</td>
+            </tr>
+            <tr>
+                <td>Platforms</td>
+                <td>Linux (x86_64 &amp; aarch64), macOS</td>
+                <td><strong>macOS, Windows, Linux</strong></td>
+            </tr>
+            <tr>
+                <td>Push-to-Talk Dictation</td>
+                <td><strong>Core feature</strong> (cursor typing, <code>--oneshot</code>, MPRIS pause, waveform OSD)</td>
+                <td>No (meetings only)</td>
+            </tr>
+            <tr>
+                <td>Bot-Free Meeting Capture</td>
+                <td><strong>Yes</strong> (mic + PipeWire/PulseAudio loopback)</td>
+                <td>Yes (mic + system audio)</td>
+            </tr>
+            <tr>
+                <td>Local Speech Engines</td>
+                <td><strong>13 native GGUF engines</strong> (Cohere, Parakeet, Whisper, Canary, Qwen3, Voxtral, Kyutai, Moonshine...)</td>
+                <td>Whisper and Parakeet</td>
+            </tr>
+            <tr>
+                <td>Speaker Diarization</td>
+                <td><strong>Up to 8-speaker Nemotron-3 + Sortformer + ECAPA</strong> (in-process GGUF)</td>
+                <td>Local diarization</td>
+            </tr>
+            <tr>
+                <td>Noise / Echo Removal</td>
+                <td><strong>Built-in 194 KB GTCRN neural denoising</strong></td>
+                <td>Audio pipeline noise filtering</td>
+            </tr>
+            <tr>
+                <td>Meeting UI &amp; Export</td>
+                <td>CLI + optional GTK4 / Quickshell meeting views; Markdown, JSON, SRT, VTT; Ollama / OpenAI-compatible summaries</td>
+                <td><strong>Tauri + React rich-text notebook UI</strong> with built-in summary templates</td>
+            </tr>
+        </table>
+
+        <h2>Where Voxtype Fits Better</h2>
+        <ul>
+            <li><strong>One tool for both dictation and meetings:</strong> Use the same binary and models for 5-second push-to-talk prompts into your terminal all day AND 1-hour Zoom/Meet calls without installing two runtimes.</li>
+            <li><strong>Linux-native engineering:</strong> Native Wayland/PipeWire integration, zero Electron/Next.js webview overhead, 4 <code>ldd</code> dependencies, ARM64 support, and distro packages (AUR, <code>.deb</code>, <code>.rpm</code>, FUSE3 AppImage, NixOS Cachix).</li>
+            <li><strong>Broader local model lineup:</strong> 13 ASR engine families, 8-speaker Nemotron-3 neural diarization, and GTCRN denoising running on CPU SIMD or <code>dlopen</code> Vulkan.</li>
+            <li><strong>Obsidian &amp; CLI workflow friendly:</strong> Export clean Markdown straight into your vault or pipe transcripts into any local script or coding agent.</li>
+        </ul>
+
+        <div class="verdict-box">
+            <h3>The Short Version</h3>
+            <p>Choose <strong>Meetily</strong> if you want a dedicated cross-platform GUI notebook app for meetings (especially on Windows or macOS). Choose <strong>Voxtype</strong> if you are on Linux, live in Markdown/Obsidian/CLI workflows, or want daily push-to-talk dictation and bot-free local meetings in a single lightweight binary.</p>
+        </div>
+
+        <p><a href="../download/" class="btn btn-primary">Download Voxtype 2.0</a></p>
+    </article>
+
+    <footer class="footer">
+        <div class="container">
+            <div class="footer-content">
+                <p>&copy; 2024, 2025, 2026 Voxtype. MIT License. <a href="./">All Comparisons</a></p>
+            </div>
+        </div>
+    </footer>
+    <script src="../js/main.js"></script>
+</body>
+</html>

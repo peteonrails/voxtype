@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Compare Voxtype and Wispr Flow. 100% local open-source dictation with pure-Rust disfluency cleanup vs cloud-only subscription voice typing.">
+    <title>Voxtype vs Wispr Flow | Private Local Alternative to Wispr Flow</title>
+    <link rel="stylesheet" href="../css/style.css">
+    <link rel="stylesheet" href="../css/compare.css">
+    <link rel="icon" type="image/svg+xml" href="../images/favicon.svg">
+</head>
+<body>
+    <nav class="navbar">
+        <div class="nav-container">
+            <a href="../" class="nav-logo">
+                <svg class="logo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                    <line x1="12" y1="19" x2="12" y2="23"/>
+                    <line x1="8" y1="23" x2="16" y2="23"/>
+                </svg>
+                <span>Voxtype</span>
+            </a>
+            <div class="nav-links">
+                <a href="../#modes">Features</a>
+                <a href="../#demo">Demo</a>
+                <a href="../download/">Download</a>
+                <a href="./" class="active">Compare</a>
+                <a href="../news/">News</a>
+                <a href="https://voxtype.io/docs">Docs</a>
+                <a href="https://github.com/peteonrails/voxtype" class="nav-github">GitHub</a>
+            </div>
+        </div>
+    </nav>
+
+    <article class="compare-article container">
+        <a href="./" class="back-link">&larr; All Comparisons</a>
+
+        <h1>Voxtype vs Wispr Flow</h1>
+        <p class="lead">Wispr Flow made "speak naturally and get clean, formatted text" mainstream. Voxtype brings that workflow offline, open source, and natively to Linux and macOS.</p>
+
+        <h2>Where Wispr Flow Wins</h2>
+        <p>Wispr Flow is effortless out of the box on macOS, Windows, and iOS. Because it sends audio and screen context to cloud models, its automatic tone rewriting and app-aware formatting feel very slick right after you sign in.</p>
+        <p>If you want a consumer app across Mac, Windows, and iPhone and you are fine with cloud audio processing and a monthly subscription, Wispr Flow does that job well.</p>
+
+        <h2>At a Glance</h2>
+        <table class="inline-table">
+            <tr>
+                <th>Aspect</th>
+                <th>Voxtype 2.0</th>
+                <th>Wispr Flow</th>
+            </tr>
+            <tr>
+                <td>Privacy / Processing</td>
+                <td><strong>100% local by default</strong> (optional cloud only if enabled)</td>
+                <td>Cloud-required</td>
+            </tr>
+            <tr>
+                <td>Works Offline</td>
+                <td><strong>Yes</strong> (airplanes, VPNs, locked-down networks)</td>
+                <td>No</td>
+            </tr>
+            <tr>
+                <td>Pricing</td>
+                <td><strong>Free / MIT open source</strong> locally</td>
+                <td>Monthly subscription after free word cap</td>
+            </tr>
+            <tr>
+                <td>Linux Support</td>
+                <td><strong>First-class</strong> (Wayland, X11, Silverblue, NixOS, Arch, ARM64)</td>
+                <td>No</td>
+            </tr>
+            <tr>
+                <td>Windows / iOS</td>
+                <td>No</td>
+                <td><strong>Yes</strong></td>
+            </tr>
+            <tr>
+                <td>Filler &amp; False-Start Cleanup</td>
+                <td><strong>Local pure-Rust ELECTRA (~3.3 ms, 14 languages)</strong> + Cohere Clean Verbatim + optional LLM pipe</td>
+                <td>Cloud LLM rewrite</td>
+            </tr>
+            <tr>
+                <td>Custom Vocabulary</td>
+                <td><strong>Unified <code>[vocabulary]</code></strong> + phonetic matching + <code>voxtype learn</code></td>
+                <td>Cloud dictionary sync</td>
+            </tr>
+        </table>
+
+        <h2>Where Voxtype Fits Better</h2>
+        <ul>
+            <li><strong>Your voice never leaves your machine:</strong> For proprietary codebases, healthcare, legal notes, or internal company Slack messages, local inference means zero third-party cloud exposure.</li>
+            <li><strong>Clean text without a cloud round-trip:</strong> Voxtype 2.0 runs pure-Rust int8 ELECTRA disfluency cleanup in ~3.3 ms locally across 14 languages, plus Cohere Clean Verbatim and optional piping through Ollama or any script you own.</li>
+            <li><strong>Actually runs on Linux:</strong> Native Wayland typing, compositor hotkeys, floating waveform OSD, and one unified binary across x86_64 and ARM64.</li>
+            <li><strong>No word caps or subscriptions:</strong> Dictate all day into Claude Code, terminals, docs, or meetings without watching a monthly meter.</li>
+        </ul>
+
+        <div class="verdict-box">
+            <h3>The Short Version</h3>
+            <p>Choose <strong>Wispr Flow</strong> if you need Windows/iOS sync and want cloud-powered tone rewriting with zero setup. Choose <strong>Voxtype</strong> if you use Linux, refuse to send your microphone audio to a third-party cloud, or want a fast, permanent MIT tool with no word cap.</p>
+        </div>
+
+        <p><a href="../download/" class="btn btn-primary">Download Voxtype 2.0</a></p>
+    </article>
+
+    <footer class="footer">
+        <div class="container">
+            <div class="footer-content">
+                <p>&copy; 2024, 2025, 2026 Voxtype. MIT License. <a href="./">All Comparisons</a></p>
+            </div>
+        </div>
+    </footer>
+    <script src="../js/main.js"></script>
+</body>
+</html>
