@@ -827,7 +827,6 @@ mod tests {
             "{body}"
         );
         server.join().unwrap();
-
     }
 
     #[test]

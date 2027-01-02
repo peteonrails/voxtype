@@ -1127,7 +1127,6 @@ mod tests {
         let explicit = load_config(Some(&explicit_path)).unwrap();
         assert!(explicit.output.pre_type_delay_ms_explicit);
         assert_eq!(explicit.output.effective_paste_delay_ms(), 0);
-
     }
 
     #[test]

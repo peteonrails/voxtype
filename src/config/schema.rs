@@ -6333,7 +6333,8 @@ mod tests {
             // except the optional CTranslate2 Whisper compute type.
             if s.key == "whisper.ctranslate2_compute_type" {
                 assert_eq!(s.requires_feature, Some("ctranslate2"));
-            } else // Whisper and the cloud clients are always compiled in.
+            } else
+            // Whisper and the cloud clients are always compiled in.
             if matches!(
                 engine,
                 "whisper"
@@ -6882,7 +6883,6 @@ mod tests {
             resolve("whisper.flash_attention", &parsed),
             Some(json!(false))
         );
-
     }
 
     #[test]

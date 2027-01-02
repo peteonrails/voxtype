@@ -389,7 +389,6 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
         return Check::ok(ID, format!("Whisper remote mode: {}", remote.describe()));
     }
 
-
     if engine == TranscriptionEngine::Whisper
         && config.whisper.effective_mode() == WhisperMode::Ctranslate2
     {

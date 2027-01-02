@@ -468,11 +468,7 @@ fn rows_for_engine_with_mode(engine: &str, whisper_mode: &str) -> Vec<FieldId> {
     let mut rows = vec![FieldId::Engine, FieldId::RecommendLanguage];
     match engine {
         "whisper" => {
-            rows.extend_from_slice(&[
-                FieldId::ModelFamily,
-                FieldId::WModel,
-                FieldId::WMode,
-            ]);
+            rows.extend_from_slice(&[FieldId::ModelFamily, FieldId::WModel, FieldId::WMode]);
             if whisper_mode == "ctranslate2" {
                 rows.push(FieldId::WCtranslate2ComputeType);
             }

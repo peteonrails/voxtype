@@ -1596,7 +1596,6 @@ translate = false
         assert_eq!(eff.language, config::LanguageConfig::Single("ja".into()));
         assert_eq!(eff.initial_prompt.as_deref(), Some("CLI prompt"));
         assert!(eff.translate);
-
     }
 
     #[test]

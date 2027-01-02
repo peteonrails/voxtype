@@ -1743,7 +1743,6 @@ mod tests {
             verify_model_in(tmp.path(), "tinyasr", "en-ru-uk.tzf"),
             ModelVerification::Corrupt(_)
         ));
-
     }
 
     #[test]

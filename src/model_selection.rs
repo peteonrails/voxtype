@@ -614,7 +614,6 @@ mod tests {
         );
         assert!(message.contains("`voxtype models` lists them"), "{message}");
         assert!(message.ends_with("Config unchanged."), "{message}");
-
     }
 
     #[test]
