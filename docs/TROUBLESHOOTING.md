@@ -2474,16 +2474,16 @@ name explicitly must exist.
 
 ### "Unknown remote_provider"
 
-`[whisper] remote_provider` accepts `groq`, `openai`, `together` and
-`mistral`. To use any other service, unset `remote_provider` and set
-`remote_endpoint` and `remote_model` instead.
+`[whisper] remote_provider` accepts `groq`, `openai`, `together`,
+`mistral` and `aiapi_network`. To use any other service, unset
+`remote_provider` and set `remote_endpoint` and `remote_model` instead.
 
 ### "`<Provider>` has no translation endpoint"
 
-`translate = true` with the `openai` or `mistral` preset. OpenAI retires
-its translation endpoint on 2027-02-26 and `gpt-transcribe` can't
-translate; Mistral has no translation endpoint. Set `translate = false`, or
-use Groq or Together, which translate to English.
+`translate = true` with the `openai`, `mistral` or `aiapi_network` preset.
+OpenAI retires its translation endpoint on 2027-02-26 and `gpt-transcribe`
+can't translate; Mistral and AI API have no translation endpoint. Set
+`translate = false`, or use Groq or Together, which translate to English.
 
 ### "Server returned 401" or "Server returned 403" from a hosted provider
 

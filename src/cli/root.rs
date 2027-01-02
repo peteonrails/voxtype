@@ -511,7 +511,7 @@ pub struct Cli {
     #[arg(
         long,
         value_name = "PROVIDER",
-        value_parser = ["groq", "openai", "together", "mistral"],
+        value_parser = ["groq", "openai", "together", "mistral", "aiapi_network"],
         help_heading = "Whisper",
         hide_short_help = true
     )]

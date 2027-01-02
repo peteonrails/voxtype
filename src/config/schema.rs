@@ -551,7 +551,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         closed(REMOTE_PROVIDER_CHOICES),
         "Engine",
         "Remote provider",
-        "Hosted provider preset (groq, openai, together, mistral). Fills in the endpoint, model and key variable; any remote_* setting that is also set wins. Unset means no preset. Only used when mode = remote.",
+        "Hosted provider preset (groq, openai, together, mistral, aiapi_network). Fills in the endpoint, model and key variable; any remote_* setting that is also set wins. Unset means no preset. Only used when mode = remote.",
     )
     .for_engine("whisper"),
     spec(

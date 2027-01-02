@@ -262,7 +262,8 @@ translate = false
 
 # --- Remote backend settings (used when backend = "remote") ---
 #
-# Hosted provider preset: "groq", "openai", "together" or "mistral".
+# Hosted provider preset: "groq", "openai", "together", "mistral" or
+# "aiapi_network".
 # Fills in the endpoint and model. The API key is read from
 # ~/.config/voxtype/keys/<provider> or the provider's variable (GROQ_API_KEY
 # etc.), never from this file unless remote_api_key is set below.

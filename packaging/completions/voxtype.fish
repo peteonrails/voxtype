@@ -57,7 +57,8 @@ complete -c voxtype -n "__fish_voxtype_needs_command" -l remote-endpoint -d 'Rem
 complete -c voxtype -n "__fish_voxtype_needs_command" -l remote-provider -d 'Hosted provider preset for remote mode: fills in the endpoint, model and API key variable (e.g. GROQ_API_KEY). Explicit --remote-* flags win' -r -f -a "groq\t''
 openai\t''
 together\t''
-mistral\t''"
+mistral\t''
+aiapi_network\t''"
 complete -c voxtype -n "__fish_voxtype_needs_command" -l remote-path -d 'Request path appended to the remote endpoint, for servers that don\'t use the OpenAI paths (e.g. /inference for a stock whisper.cpp server)' -r
 complete -c voxtype -n "__fish_voxtype_needs_command" -l remote-model -d 'Model name to send to remote server' -r
 complete -c voxtype -n "__fish_voxtype_needs_command" -l remote-api-key -d 'API key for remote server (or use VOXTYPE_WHISPER_API_KEY env var)' -r
@@ -409,7 +410,8 @@ complete -c voxtype -n "__fish_voxtype_using_subcommand setup; and __fish_seen_s
 complete -c voxtype -n "__fish_voxtype_using_subcommand setup; and __fish_seen_subcommand_from remote" -l provider -d 'Provider preset to switch to' -r -f -a "groq\t''
 openai\t''
 together\t''
-mistral\t''"
+mistral\t''
+aiapi_network\t''"
 complete -c voxtype -n "__fish_voxtype_using_subcommand setup; and __fish_seen_subcommand_from remote" -l list -d 'List the provider presets'
 complete -c voxtype -n "__fish_voxtype_using_subcommand setup; and __fish_seen_subcommand_from remote" -l status -d 'Show the remote configuration and where the API key comes from'
 complete -c voxtype -n "__fish_voxtype_using_subcommand setup; and __fish_seen_subcommand_from remote" -l disable -d 'Switch Whisper back to local transcription (keeps the preset)'

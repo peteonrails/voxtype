@@ -1441,7 +1441,7 @@ language = ["en", "fr", "de", "es"]
 - Whisper misdetects language for short sentences
 - You want faster detection than full auto-detect
 
-**Note:** For remote backends, OpenAI's `gpt-transcribe` family sends every configured language as repeated `languages[]` hints. Other OpenAI-compatible remote endpoints (`whisper-1`, `gpt-4o-transcribe`, Groq, Together, Mistral, whisper.cpp server) only accept a single `language` field and use the first language in the array.
+**Note:** For remote backends, OpenAI's `gpt-transcribe` family sends every configured language as repeated `languages[]` hints. Other OpenAI-compatible remote endpoints (`whisper-1`, `gpt-4o-transcribe`, Groq, Together, Mistral, AI API, whisper.cpp server) only accept a single `language` field and use the first language in the array.
 
 #### Overriding the language for any engine
 
@@ -2032,7 +2032,7 @@ In meeting mode the remote backend asks for `response_format=verbose_json` to ge
 **Default:** None (no preset)
 **Required:** No
 
-Picks a hosted speech-to-text provider by name, so you don't have to look up its URL and model ids. Accepted values: `groq`, `openai`, `together`, `mistral`. A preset is only used when you set it; leaving it unset keeps remote mode exactly as it was, driven by `remote_endpoint`.
+Picks a hosted speech-to-text provider by name, so you don't have to look up its URL and model ids. Accepted values: `groq`, `openai`, `together`, `mistral`, `aiapi_network`. A preset is only used when you set it; leaving it unset keeps remote mode exactly as it was, driven by `remote_endpoint`.
 
 A preset fills in:
 
@@ -2042,6 +2042,7 @@ A preset fills in:
 | OpenAI | `openai` | `https://api.openai.com/v1` | `gpt-transcribe` | `OPENAI_API_KEY` | No |
 | Together AI | `together` | `https://api.together.ai/v1` | `openai/whisper-large-v3` | `TOGETHER_API_KEY` | Yes |
 | Mistral (Voxtral) | `mistral` | `https://api.mistral.ai/v1` | `voxtral-mini-transcribe-3` | `MISTRAL_API_KEY` | No |
+| AI API | `aiapi_network` | `https://api.aiapi.network/v1` | `whisper-large-v3` | `AIAPI_NETWORK_API_KEY` | No |
 
 `remote_endpoint` and `remote_model` override the preset's values when you set them, for example to pick `whisper-large-v3` on Groq or `voxtral-small-transcribe-3` on Mistral.
 
@@ -2050,10 +2051,11 @@ A preset also sends each request the way that provider documents it:
 - **OpenAI** `gpt-transcribe` takes a `languages[]` list instead of `language`, so a language list in `[whisper] language` is sent whole, and sends `[whisper] remote_keywords` as repeated `keywords[]` hints. It returns no segment timestamps. OpenAI shuts down `whisper-1`, `gpt-4o-transcribe` and its translation endpoint on 2027-02-26, so the preset offers no translation.
 - **Together** treats a request without `language` as English, so `language = "auto"` is sent as `language=auto`.
 - **Mistral** rejects `language=auto` and doesn't document `prompt` or `response_format`, so voxtype leaves those fields out. Your `initial_prompt` is not sent to Mistral.
+- **AI API** documents `language` as a code such as `en`, so voxtype leaves the field out for `language = "auto"`. It returns no segment timestamps for `whisper-large-v3`. Your recording goes to AI API (aiapi.network), which sends it to independent AI providers. They run the models or pass requests on to other companies. Files can be up to 25 MB.
 
 With `translate = true`, a provider without translation is a configuration error at startup rather than a silent transcription.
 
-**API key and credential scoping.** Built-in preset key IDs are `groq`, `openai`, `together`, and `mistral` (with `custom` for your own OpenAI-compatible server). A preset looks for the key in this order and uses the first it finds:
+**API key and credential scoping.** Built-in preset key IDs are `groq`, `openai`, `together`, `mistral`, and `aiapi_network` (with `custom` for your own OpenAI-compatible server). A preset looks for the key in this order and uses the first it finds:
 
 1. `VOXTYPE_<PROVIDER>_API_KEY`, for example `VOXTYPE_GROQ_API_KEY`
 2. The provider's own variable, for example `GROQ_API_KEY`
@@ -2079,7 +2081,7 @@ mode = "remote"
 remote_provider = "groq"
 ```
 
-`voxtype setup remote --provider groq` writes the same two lines. Provider documentation: [Groq](https://console.groq.com/docs/speech-to-text), [OpenAI](https://developers.openai.com/api/docs/guides/speech-to-text), [Together AI](https://docs.together.ai/docs/inference/transcription/overview), [Mistral](https://docs.mistral.ai/studio/audio/speech-to-text).
+`voxtype setup remote --provider groq` writes the same two lines. Provider documentation: [Groq](https://console.groq.com/docs/speech-to-text), [OpenAI](https://developers.openai.com/api/docs/guides/speech-to-text), [Together AI](https://docs.together.ai/docs/inference/transcription/overview), [Mistral](https://docs.mistral.ai/studio/audio/speech-to-text), [AI API](https://docs.aiapi.network/api-reference/transcriptions).
 
 **Listing presets for a settings UI.** `voxtype info presets` lists the presets and whether each has a key. `voxtype info presets --json` prints one object per preset, and `voxtype config schema --json` carries the same array as `remote_presets`, so a settings panel can show each as a cloud provider without hardcoding the list:
 
@@ -2200,7 +2202,7 @@ voxtype --remote-model whisper-large-v3-turbo daemon
 
 Keyword hints sent as repeated `keywords[]` multipart form fields when transcribing with OpenAI's `gpt-transcribe` model family (`gpt-transcribe*`, `gpt-live-transcribe*`). Useful for domain terminology, names, and product terms without rewriting your `initial_prompt`.
 
-Ignored for non-`gpt-transcribe` models (`whisper-1`, `gpt-4o-transcribe`) and third-party OpenAI-compatible endpoints (Groq, Together, Mistral, whisper.cpp server), whose request format is left unchanged.
+Ignored for non-`gpt-transcribe` models (`whisper-1`, `gpt-4o-transcribe`) and third-party OpenAI-compatible endpoints (Groq, Together, Mistral, AI API, whisper.cpp server), whose request format is left unchanged.
 
 When `language` is configured as one or more language codes (for example `language = ["en", "fr"]`), `gpt-transcribe` models also send each code as a repeated `languages[]` field instead of `language`.
 

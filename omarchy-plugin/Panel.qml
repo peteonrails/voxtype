@@ -581,7 +581,7 @@ Item {
     return name === "" ? "" : name.charAt(0).toUpperCase() + name.slice(1)
   }
 
-  readonly property var presetLabels: ({ groq: "Groq", openai: "OpenAI", together: "Together AI", mistral: "Mistral" })
+  readonly property var presetLabels: ({ groq: "Groq", openai: "OpenAI", together: "Together AI", mistral: "Mistral", aiapi_network: "AI API" })
 
   function keyStatus(name) {
     var info = root.engineInfo[name]

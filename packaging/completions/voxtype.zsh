@@ -40,7 +40,7 @@ _voxtype() {
 '--initial-prompt=[Initial prompt to provide context for transcription]:PROMPT:_default' \
 '--whisper-mode=[Whisper execution mode\: local, remote, or cli]:MODE:_default' \
 '--remote-endpoint=[Remote server endpoint URL (for remote whisper mode)]:URL:_default' \
-'--remote-provider=[Hosted provider preset for remote mode\: fills in the endpoint, model and API key variable (e.g. GROQ_API_KEY). Explicit --remote-* flags win]:PROVIDER:(groq openai together mistral)' \
+'--remote-provider=[Hosted provider preset for remote mode\: fills in the endpoint, model and API key variable (e.g. GROQ_API_KEY). Explicit --remote-* flags win]:PROVIDER:(groq openai together mistral aiapi_network)' \
 '--remote-path=[Request path appended to the remote endpoint, for servers that don'\''t use the OpenAI paths (e.g. /inference for a stock whisper.cpp server)]:PATH:_default' \
 '--remote-model=[Model name to send to remote server]:MODEL:_default' \
 '--remote-api-key=[API key for remote server (or use VOXTYPE_WHISPER_API_KEY env var)]:KEY:_default' \
@@ -468,7 +468,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (remote)
 _arguments "${_arguments_options[@]}" : \
-'--provider=[Provider preset to switch to]:PROVIDER:(groq openai together mistral)' \
+'--provider=[Provider preset to switch to]:PROVIDER:(groq openai together mistral aiapi_network)' \
 '--list[List the provider presets]' \
 '--status[Show the remote configuration and where the API key comes from]' \
 '--disable[Switch Whisper back to local transcription (keeps the preset)]' \

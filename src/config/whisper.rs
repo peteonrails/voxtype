@@ -337,7 +337,8 @@ pub struct WhisperConfig {
     #[serde(default)]
     pub remote_path: Option<String>,
 
-    /// Hosted provider preset: "groq", "openai", "together" or "mistral".
+    /// Hosted provider preset: "groq", "openai", "together", "mistral"
+    /// or "aiapi_network".
     /// Fills in remote_endpoint, remote_model, the API key lookup and the
     /// provider's request quirks; remote_endpoint and remote_model win when
     /// set. Unset (the default) means no preset, which is how remote mode
