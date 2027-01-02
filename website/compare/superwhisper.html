@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Honest comparison of Voxtype and Superwhisper for local voice-to-text on Linux and macOS. License, pricing, Wayland support, engines, and privacy.">
+    <title>Voxtype vs Superwhisper | Open-Source Local Dictation Comparison</title>
+    <link rel="stylesheet" href="../css/style.css">
+    <link rel="stylesheet" href="../css/compare.css">
+    <link rel="icon" type="image/svg+xml" href="../images/favicon.svg">
+</head>
+<body>
+    <nav class="navbar">
+        <div class="nav-container">
+            <a href="../" class="nav-logo">
+                <svg class="logo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                    <line x1="12" y1="19" x2="12" y2="23"/>
+                    <line x1="8" y1="23" x2="16" y2="23"/>
+                </svg>
+                <span>Voxtype</span>
+            </a>
+            <div class="nav-links">
+                <a href="../#modes">Features</a>
+                <a href="../#demo">Demo</a>
+                <a href="../download/">Download</a>
+                <a href="./" class="active">Compare</a>
+                <a href="../news/">News</a>
+                <a href="https://voxtype.io/docs">Docs</a>
+                <a href="https://github.com/peteonrails/voxtype" class="nav-github">GitHub</a>
+            </div>
+        </div>
+    </nav>
+
+    <article class="compare-article container">
+        <a href="./" class="back-link">&larr; All Comparisons</a>
+
+        <h1>Voxtype vs Superwhisper</h1>
+        <p class="lead">Superwhisper set the bar for local desktop dictation on macOS and now ships a Linux build too. Here is where each tool wins.</p>
+
+        <h2>Where Superwhisper Wins</h2>
+        <p>Credit where it is due: Superwhisper is a polished commercial desktop app. If you are on macOS and want a notarized GUI app with curated prompt modes, Apple Silicon Metal acceleration out of the box, and a familiar preferences window, Superwhisper is hard to beat.</p>
+        <p>If you prefer paying for a closed-source app with a dedicated native macOS UI rather than touching a CLI or config file, Superwhisper is probably the smoother experience today.</p>
+
+        <h2>At a Glance</h2>
+        <table class="inline-table">
+            <tr>
+                <th>Aspect</th>
+                <th>Voxtype 2.0</th>
+                <th>Superwhisper</th>
+            </tr>
+            <tr>
+                <td>License</td>
+                <td><strong>MIT (open source)</strong></td>
+                <td>Proprietary</td>
+            </tr>
+            <tr>
+                <td>Local Pricing</td>
+                <td><strong>$0 forever</strong> (optional cloud plans)</td>
+                <td>Free tier / paid Pro subscription or lifetime license</td>
+            </tr>
+            <tr>
+                <td>Platforms</td>
+                <td>Linux (x86_64 &amp; aarch64), macOS</td>
+                <td>macOS, Windows, Linux</td>
+            </tr>
+            <tr>
+                <td>Local Speech Engines</td>
+                <td><strong>13 native GGUF engines</strong> (Whisper, Parakeet, Cohere, Canary, Qwen3, Voxtral, Kyutai, Moonshine...)</td>
+                <td>Curated Whisper / Parakeet / proprietary modes</td>
+            </tr>
+            <tr>
+                <td>Linux / Wayland Depth</td>
+                <td><strong>Wayland-first</strong> (Hyprland, Sway, Niri, KDE <code>kwin-type</code>, GNOME <code>portal</code>, Silverblue AppImage, NixOS Cachix, AUR)</td>
+                <td>General Linux build</td>
+            </tr>
+            <tr>
+                <td>Zero-Daemon Mode</td>
+                <td><strong>Yes</strong> (<code>--oneshot</code>, 0 MB idle RAM)</td>
+                <td>Background app</td>
+            </tr>
+            <tr>
+                <td>Bot-Free Meeting Mode</td>
+                <td><strong>Built in</strong> (8-speaker Nemotron-3 diarization, GTCRN, Markdown/SRT/VTT/LLM summary)</td>
+                <td>Dictation / file transcription focused</td>
+            </tr>
+            <tr>
+                <td>Scriptability</td>
+                <td><strong>Full CLI, stdin pipe, JSON schema, local OpenAI STT API</strong></td>
+                <td>GUI-first</td>
+            </tr>
+        </table>
+
+        <h2>Where Voxtype Fits Better</h2>
+        <ul>
+            <li><strong>Open source and inspectable:</strong> Every line of Voxtype and <code>voxasr</code> is MIT licensed. You can audit the audio path, verify zero telemetry, and build from source with a single <code>cargo build --release</code>.</li>
+            <li><strong>Built for Linux desktops first:</strong> Native compositor keybindings, floating waveform OSD matching <code>swayosd</code>, automatic MPRIS music pause/duck, CJK typing over <code>wtype</code>, KDE <code>kwin-type</code>, GNOME XDG Portal, Fedora Silverblue static-FUSE3 AppImages, and NixOS Cachix.</li>
+            <li><strong>Zero idle memory when you want it:</strong> Run <code>voxtype --oneshot record toggle</code> to pay 0 MB RAM between dictations, with ~2 ms cold <code>mmap</code> CPU weight loading.</li>
+            <li><strong>Model choice without lock-in:</strong> Run Cohere Transcribe (9-11x realtime on CPU), NVIDIA Canary-1B-v2 (with live translation), Qwen3-ASR, Mistral Voxtral Mini 3B, Parakeet, or Whisper - and benchmark them on your own voice with <code>voxtype setup calibrate</code>.</li>
+            <li><strong>Local disfluency cleanup without an LLM subscription:</strong> Pure-Rust int8 ELECTRA strips "ums" and false starts in ~3.3 ms across 14 languages.</li>
+        </ul>
+
+        <div class="verdict-box">
+            <h3>The Short Version</h3>
+            <p>Choose <strong>Superwhisper</strong> if you want a polished proprietary GUI on macOS or Windows and do not mind paying for a license. Choose <strong>Voxtype</strong> if you run Linux (or want MIT open source on macOS), care about Wayland integration and scriptability, or want 13 local engines and local meeting transcription for $0.</p>
+        </div>
+
+        <p><a href="../download/" class="btn btn-primary">Download Voxtype 2.0</a></p>
+    </article>
+
+    <footer class="footer">
+        <div class="container">
+            <div class="footer-content">
+                <p>&copy; 2024, 2025, 2026 Voxtype. MIT License. <a href="./">All Comparisons</a></p>
+            </div>
+        </div>
+    </footer>
+    <script src="../js/main.js"></script>
+</body>
+</html>

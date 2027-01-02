@@ -3,76 +3,79 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="Download Voxtype - Push-to-talk voice-to-text for Linux and macOS. Free and open source.">
-    <meta name="keywords" content="voxtype download, voice to text, speech recognition, linux, macos, whisper">
+    <meta name="description" content="Download Voxtype 2.0.0 - Private, open-source voice-to-text and local meeting transcription for Linux and macOS. One unified pure-Rust binary.">
+    <meta name="keywords" content="voxtype download, voice to text, speech recognition, linux, macos, appimage, silverblue, nixos, homebrew, whisper, parakeet">
     <meta name="author" content="Peter Jackson">
 
     <!-- Open Graph -->
-    <meta property="og:title" content="Download Voxtype">
-    <meta property="og:description" content="Download Voxtype - Push-to-talk voice-to-text for Linux and macOS. Fully offline speech recognition.">
+    <meta property="og:title" content="Download Voxtype 2.0.0">
+    <meta property="og:description" content="Download Voxtype 2.0.0 - One unified pure-Rust binary for Linux (x86_64/aarch64, .deb, .rpm, FUSE3 AppImage, AUR, NixOS) and macOS (Homebrew, DMG).">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://voxtype.io/download/">
+    <meta property="og:image" content="https://voxtype.io/images/og-preview.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
 
     <title>Download Voxtype - Voice-to-Text for Linux and macOS</title>
     <link rel="stylesheet" href="../css/style.css">
     <link rel="icon" type="image/svg+xml" href="../images/favicon.svg">
     <style>
         .download-hero {
-            padding: 5rem 2rem 1.5rem;
+            padding: 7rem 2rem 2rem;
             text-align: center;
-            background: linear-gradient(135deg, var(--bg-dark) 0%, #1a1a2e 100%);
+            background: linear-gradient(180deg, rgba(88, 166, 255, 0.08) 0%, var(--color-bg) 100%);
         }
 
         .download-hero h1 {
-            font-size: 3rem;
-            margin-bottom: 1rem;
+            font-size: clamp(2rem, 5vw, 3rem);
+            margin-bottom: 0.75rem;
         }
 
         .download-hero .subtitle {
-            font-size: 1.25rem;
-            color: var(--text-muted);
-            max-width: 600px;
-            margin: 0 auto 2rem;
+            font-size: 1.15rem;
+            color: var(--color-text-secondary);
+            max-width: 680px;
+            margin: 0 auto 1.5rem;
         }
 
         .version-badge {
-            position: absolute;
-            bottom: 1rem;
-            left: 1rem;
-            background: var(--accent);
-            color: var(--bg-dark);
-            padding: 0.35rem 0.75rem;
-            border-radius: 2rem;
+            display: inline-block;
+            align-self: center;
+            margin-top: auto;
+            padding-top: 0.3rem;
+            background: rgba(63, 185, 80, 0.14);
+            border: 1px solid rgba(63, 185, 80, 0.4);
+            color: #7ee787;
+            padding: 0.3rem 0.75rem;
+            border-radius: 999px;
+            font-family: var(--font-mono);
             font-weight: 600;
-            font-size: 0.75rem;
-        }
-
-        .version-badge.coming-soon-badge {
-            background: #6b7280;
-            color: #fff;
+            font-size: 0.8rem;
         }
 
         .download-section {
-            padding: 2rem 2rem 4rem;
+            padding: 1.5rem 2rem 4rem;
         }
 
         .download-grid {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-            gap: 2.5rem;
-            max-width: 900px;
+            gap: 2rem;
+            max-width: 960px;
             margin: 0 auto;
         }
 
         .platform-card {
-            background: #1a1f2e;
-            border: 3px solid #3d4663;
+            background: var(--color-bg-secondary);
+            border: 1px solid var(--color-border);
             border-radius: 16px;
-            padding: 2.5rem 2rem;
+            padding: 2.25rem 2rem;
             text-align: center;
-            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.05);
             position: relative;
             overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            transition: border-color var(--transition-fast), transform var(--transition-fast);
         }
 
         .platform-card::before {
@@ -81,15 +84,13 @@
             top: 0;
             left: 0;
             right: 0;
-            height: 4px;
-            background: linear-gradient(90deg, #22d3ee 0%, #a855f7 100%);
+            height: 3px;
+            background: linear-gradient(90deg, var(--color-primary) 0%, var(--color-success) 100%);
         }
 
         .platform-card:hover {
-            border-color: #22d3ee;
-            box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+            border-color: var(--color-primary);
             transform: translateY(-2px);
-            transition: all 0.2s ease;
         }
 
         .platform-card h2 {
@@ -102,14 +103,14 @@
         }
 
         .platform-card .platform-icon {
-            width: 40px;
-            height: 40px;
+            width: 36px;
+            height: 36px;
         }
 
-
         .platform-card .description {
-            color: var(--text-muted);
+            color: var(--color-text-secondary);
             margin-bottom: 1.5rem;
+            font-size: 0.95rem;
         }
 
         .download-buttons {
@@ -122,163 +123,153 @@
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            gap: 0.5rem;
-            padding: 0.875rem 1.5rem;
-            background: var(--accent);
-            color: var(--bg-dark);
+            gap: 0.6rem;
+            padding: 0.85rem 1.25rem;
+            background: var(--color-primary);
+            color: var(--color-bg);
             text-decoration: none;
             border-radius: 8px;
             font-weight: 600;
-            transition: all 0.2s ease;
+            transition: all var(--transition-fast);
         }
 
         .download-btn:hover {
-            background: var(--accent-hover);
-            transform: translateY(-2px);
+            background: var(--color-primary-hover);
+            color: var(--color-bg);
+            transform: translateY(-1px);
         }
 
         .download-btn.secondary {
-            background: transparent;
-            border: 1px solid var(--border);
-            color: var(--text);
+            background: var(--color-bg);
+            border: 1px solid var(--color-border);
+            color: var(--color-text);
         }
 
         .download-btn.secondary:hover {
-            border-color: var(--accent);
-            color: var(--accent);
-            background: transparent;
-        }
-
-        .download-btn.disabled {
-            background: var(--bg-dark);
-            color: var(--text-muted);
-            cursor: not-allowed;
-            border: 1px solid var(--border);
-        }
-
-        .download-btn.disabled:hover {
-            transform: none;
+            border-color: var(--color-primary);
+            color: var(--color-primary);
+            background: var(--color-bg-tertiary);
         }
 
         .download-btn svg {
-            width: 24px;
-            height: 24px;
+            width: 22px;
+            height: 22px;
+            flex-shrink: 0;
         }
 
-        .download-btn .pkg-icon {
-            width: 64px;
-            height: 64px;
+        .platform-note {
+            margin: 1rem 0 1.25rem;
+            font-size: 0.825rem;
+            color: var(--color-text-muted);
         }
 
         /* Package manager section */
         .pkg-manager-section {
-            padding: 3rem 2rem;
-            background: var(--bg-card);
-            border-top: 1px solid var(--border);
+            padding: 3.5rem 2rem;
+            background: var(--color-bg-secondary);
+            border-top: 1px solid var(--color-border);
+            border-bottom: 1px solid var(--color-border);
         }
 
         .pkg-manager-section h2 {
             text-align: center;
+            font-size: 2rem;
             margin-bottom: 0.5rem;
         }
 
         .pkg-manager-section .section-subtitle {
             text-align: center;
-            color: var(--text-muted);
-            margin-bottom: 2rem;
+            color: var(--color-text-secondary);
+            margin-bottom: 2.25rem;
         }
 
         .pkg-manager-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
             gap: 1.5rem;
-            max-width: 1000px;
+            max-width: 1120px;
             margin: 0 auto;
         }
 
         .pkg-manager-card {
-            background: #1a1f2e;
-            border: 2px solid #3d4663;
+            background: var(--color-bg);
+            border: 1px solid var(--color-border);
             border-radius: 12px;
             padding: 1.75rem;
-            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+            display: flex;
+            flex-direction: column;
         }
 
         .pkg-manager-card:hover {
-            border-color: #22d3ee;
-            transition: border-color 0.2s ease;
+            border-color: var(--color-primary);
         }
 
         .pkg-manager-card h3 {
-            font-size: 1.25rem;
-            margin-bottom: 0.75rem;
+            font-size: 1.2rem;
+            margin-bottom: 0.6rem;
             display: flex;
             align-items: center;
-            gap: 0.75rem;
+            gap: 0.7rem;
         }
 
         .pkg-manager-card .distro-icon {
-            width: 36px;
-            height: 36px;
+            width: 30px;
+            height: 30px;
             flex-shrink: 0;
         }
 
         .pkg-manager-card p {
-            color: var(--text-muted);
+            color: var(--color-text-secondary);
             font-size: 0.9rem;
             margin-bottom: 1rem;
         }
 
-        .pkg-manager-card .code-block {
-            background: #0d1117;
-            border-radius: 6px;
-            padding: 1rem;
-            font-family: 'JetBrains Mono', 'Fira Code', monospace;
-            font-size: 0.85rem;
+        .pkg-manager-card .pkg-code {
+            margin-top: auto;
+            background: var(--color-bg-secondary);
+            border: 1px solid var(--color-border);
+            border-radius: 8px;
+            padding: 0.9rem 1rem;
+            font-family: var(--font-mono);
+            font-size: 0.82rem;
+            line-height: 1.6;
             overflow-x: auto;
+            color: var(--color-text);
         }
 
-        .pkg-manager-card .code-block code {
-            color: #e6edf3;
-        }
-
-        .pkg-manager-card .code-block .comment {
-            color: #8b949e;
-        }
-
-        .coming-soon {
-            color: var(--text-muted);
-            font-size: 0.9rem;
-            margin-top: 1rem;
+        .pkg-manager-card .pkg-code .comment {
+            color: var(--color-text-muted);
         }
 
         .requirements {
-            padding: 3rem 2rem;
-            background: var(--bg-card);
-            border-top: 1px solid var(--border);
+            padding: 3.5rem 2rem;
         }
 
         .requirements h2 {
             text-align: center;
+            font-size: 2rem;
             margin-bottom: 2rem;
         }
 
         .requirements-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
             gap: 2rem;
-            max-width: 900px;
+            max-width: 960px;
             margin: 0 auto;
         }
 
         .requirement-card {
-            padding: 1.5rem;
+            background: var(--color-bg-secondary);
+            border: 1px solid var(--color-border);
+            border-radius: 12px;
+            padding: 1.75rem;
         }
 
         .requirement-card h3 {
-            font-size: 1.1rem;
-            margin-bottom: 0.75rem;
-            color: var(--accent);
+            font-size: 1.15rem;
+            margin-bottom: 0.85rem;
+            color: var(--color-primary);
         }
 
         .requirement-card ul {
@@ -288,38 +279,48 @@
         }
 
         .requirement-card li {
-            padding: 0.25rem 0;
-            color: var(--text-muted);
+            padding: 0.3rem 0;
+            color: var(--color-text-secondary);
+            font-size: 0.9375rem;
         }
 
         .alt-downloads {
             padding: 3rem 2rem;
             text-align: center;
+            background: var(--color-bg-secondary);
+            border-top: 1px solid var(--color-border);
         }
 
         .alt-downloads h2 {
-            margin-bottom: 1rem;
+            font-size: 1.75rem;
+            margin-bottom: 0.85rem;
         }
 
         .alt-downloads p {
-            color: var(--text-muted);
-            margin-bottom: 1.5rem;
+            color: var(--color-text-secondary);
+            max-width: 860px;
+            margin: 0 auto 1.5rem;
+            font-size: 0.95rem;
+        }
+
+        .alt-downloads code {
+            background: var(--color-bg-tertiary);
+            padding: 0.12rem 0.35rem;
+            border-radius: 4px;
+            font-size: 0.85rem;
+            color: var(--color-text);
         }
 
         .alt-links {
             display: flex;
             flex-wrap: wrap;
             justify-content: center;
-            gap: 1rem;
+            gap: 1.5rem;
         }
 
         .alt-links a {
-            color: var(--accent);
-            text-decoration: none;
-        }
-
-        .alt-links a:hover {
-            text-decoration: underline;
+            color: var(--color-primary);
+            font-weight: 500;
         }
     </style>
 </head>
@@ -337,9 +338,9 @@
                 <span>Voxtype</span>
             </a>
             <div class="nav-links">
-                <a href="../#features">Features</a>
+                <a href="../#modes">Features</a>
                 <a href="../#demo">Demo</a>
-                <a href="./">Download</a>
+                <a href="./" class="active">Download</a>
                 <a href="../compare/">Compare</a>
                 <a href="../news/">News</a>
                 <a href="https://voxtype.io/docs">Docs</a>
@@ -362,8 +363,8 @@
     <section class="download-hero">
         <h1>Download <span class="highlight">Voxtype</span></h1>
         <p class="subtitle">
-            Push-to-talk voice-to-text for Linux and macOS.
-            Fully offline and open source.
+            One unified pure-Rust binary per architecture backed by <code>voxasr</code>.
+            Runtime CPU SIMD and <code>dlopen</code> Vulkan GPU. Local by default, MIT licensed.
         </p>
     </section>
 
@@ -373,81 +374,60 @@
             <!-- Linux -->
             <div class="platform-card">
                 <h2>
-                    <!-- Tux penguin icon -->
                     <svg class="platform-icon" viewBox="0 0 24 24">
-                        <!-- Body -->
                         <ellipse cx="12" cy="14" rx="7" ry="8" fill="#1a1a1a"/>
-                        <!-- Belly -->
                         <ellipse cx="12" cy="15" rx="4.5" ry="6" fill="#fff"/>
-                        <!-- Left foot -->
                         <ellipse cx="8" cy="21.5" rx="2.5" ry="1" fill="#f5a623"/>
-                        <!-- Right foot -->
                         <ellipse cx="16" cy="21.5" rx="2.5" ry="1" fill="#f5a623"/>
-                        <!-- Head -->
                         <circle cx="12" cy="6" r="4.5" fill="#1a1a1a"/>
-                        <!-- Left eye white -->
                         <ellipse cx="10.5" cy="5.5" rx="1.2" ry="1.5" fill="#fff"/>
-                        <!-- Right eye white -->
                         <ellipse cx="13.5" cy="5.5" rx="1.2" ry="1.5" fill="#fff"/>
-                        <!-- Left pupil -->
                         <circle cx="10.5" cy="5.5" r="0.6" fill="#1a1a1a"/>
-                        <!-- Right pupil -->
                         <circle cx="13.5" cy="5.5" r="0.6" fill="#1a1a1a"/>
-                        <!-- Beak -->
                         <path d="M12 7 L10.5 8.5 L13.5 8.5 Z" fill="#f5a623"/>
                     </svg>
                     Linux
                 </h2>
-                <p class="description">For Omarchy, Arch, NixOS, Ubuntu, Debian, Fedora, and more</p>
+                <p class="description">Ubuntu 22.04+, Debian 12+, Fedora 39+, Silverblue/Bazzite, openSUSE, AlmaLinux 9+, Arch, Omarchy, NixOS</p>
                 <div class="download-buttons">
                     <a href="https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype_2.0.0-1_amd64.deb" class="download-btn">
-                        <!-- Package icon with Debian red -->
-                        <svg class="pkg-icon" viewBox="0 0 24 24" fill="none">
-                            <path d="M4 8l8-4 8 4v8l-8 4-8-4V8z" fill="#A80030"/>
-                            <path d="M4 8l8 4 8-4M12 12v8" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-                            <path d="M12 4l8 4-8 4-8-4 8-4z" fill="#d4264a"/>
-                        </svg>
                         Download .deb (amd64)
                     </a>
                     <a href="https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-1.x86_64.rpm" class="download-btn secondary">
-                        <!-- Package icon with Fedora blue -->
-                        <svg class="pkg-icon" viewBox="0 0 24 24" fill="none">
-                            <path d="M4 8l8-4 8 4v8l-8 4-8-4V8z" fill="#3c6eb4"/>
-                            <path d="M4 8l8 4 8-4M12 12v8" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-                            <path d="M12 4l8 4-8 4-8-4 8-4z" fill="#51A2DA"/>
-                        </svg>
-                        Download .rpm (x86_64)
+                        Download .rpm (x86_64 &middot; Fedora / openSUSE / RHEL)
+                    </a>
+                    <a href="https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-x86_64.AppImage" class="download-btn secondary">
+                        Download FUSE3 AppImage (Silverblue / Bazzite)
                     </a>
                 </div>
+                <p class="platform-note">ARM64 / Snapdragon X? Grab <code>arm64.deb</code>, <code>aarch64.rpm</code>, or <code>aarch64.AppImage</code> below.</p>
                 <span class="version-badge">v2.0.0</span>
             </div>
 
             <!-- macOS -->
             <div class="platform-card">
                 <h2>
-                    <!-- Apple logo with gradient -->
                     <svg class="platform-icon" viewBox="0 0 24 24">
                         <defs>
                             <linearGradient id="appleGradient" x1="0%" y1="0%" x2="0%" y2="100%">
-                                <stop offset="0%" style="stop-color:#b4b4b4"/>
-                                <stop offset="100%" style="stop-color:#8a8a8a"/>
+                                <stop offset="0%" style="stop-color:#d0d7de"/>
+                                <stop offset="100%" style="stop-color:#8b949e"/>
                             </linearGradient>
                         </defs>
                         <path fill="url(#appleGradient)" d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M13 3.5c.73-.83 1.94-1.46 2.94-1.5.13 1.17-.34 2.35-1.04 3.19-.69.85-1.83 1.51-2.95 1.42-.15-1.15.41-2.35 1.05-3.11z"/>
                     </svg>
                     macOS
                 </h2>
-                <p class="description">For macOS 13 Ventura and later (Apple Silicon &amp; Intel). Install via Homebrew tap.</p>
+                <p class="description">macOS 13 Ventura and later (Apple Silicon &amp; Intel). Install via Homebrew tap or universal DMG.</p>
                 <div class="download-buttons">
                     <a href="#macos-brew" class="download-btn">
-                        <!-- Homebrew terminal icon -->
-                        <svg class="pkg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <polyline points="4 17 10 11 4 5"/>
-                            <line x1="12" y1="19" x2="20" y2="19"/>
-                        </svg>
                         Install via Homebrew
                     </a>
+                    <a href="https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-macos-universal.dmg" class="download-btn secondary">
+                        Download Universal .dmg
+                    </a>
                 </div>
+                <p class="platform-note">Note: macOS builds are currently ad-hoc signed. See the Homebrew section below for first-launch permission steps.</p>
                 <span class="version-badge">v2.0.0</span>
             </div>
         </div>
@@ -455,8 +435,8 @@
 
     <!-- Package Manager Installation -->
     <section class="pkg-manager-section">
-        <h2>Use Your Package Manager</h2>
-        <p class="section-subtitle">Install directly from your distribution's package manager</p>
+        <h2>Use your package manager</h2>
+        <p class="section-subtitle">Signed releases across Arch, Omarchy, Silverblue, NixOS, and Homebrew</p>
         <div class="pkg-manager-grid">
             <!-- Omarchy -->
             <div class="pkg-manager-card">
@@ -467,10 +447,8 @@
                     </svg>
                     Omarchy
                 </h3>
-                <p>Our primary development target. One-click install, zero configuration.</p>
-                <div class="code-block">
-                    <code>Install → AI → Dictation</code>
-                </div>
+                <p>Primary development target with built-in Quickshell OSD and Settings panel.</p>
+                <div class="pkg-code">Install &rarr; AI &rarr; Dictation</div>
             </div>
 
             <!-- Arch Linux -->
@@ -480,12 +458,24 @@
                         <circle cx="12" cy="12" r="10" fill="#1793d1"/>
                         <path d="M12 4L6 18h3l3-7 3 7h3L12 4z" fill="#fff"/>
                     </svg>
-                    Arch Linux
+                    Arch Linux (AUR)
                 </h3>
-                <p>Install from the AUR using paru or yay</p>
-                <div class="code-block">
-                    <code><span class="comment"># Using paru</span><br/>paru -S voxtype<br/><br/><span class="comment"># Using yay</span><br/>yay -S voxtype</code>
-                </div>
+                <p>Most users want <code>voxtype-bin</code> (prebuilt signed binary, installs in seconds). <code>voxtype</code> builds from source.</p>
+                <div class="pkg-code"><span class="comment"># Prebuilt binary (recommended)</span><br/>paru -S voxtype-bin<br/><span class="comment"># or: yay -S voxtype-bin</span><br/><br/><span class="comment"># From source</span><br/>paru -S voxtype</div>
+            </div>
+
+            <!-- Silverblue / Bazzite -->
+            <div class="pkg-manager-card">
+                <h3>
+                    <svg class="distro-icon" viewBox="0 0 24 24">
+                        <circle cx="12" cy="12" r="10" fill="#3c6eb4"/>
+                        <path d="M7 13l5-6 5 6H7z" fill="#fff"/>
+                        <rect x="9" y="13" width="6" height="4" fill="#7ebae4"/>
+                    </svg>
+                    Silverblue / Bazzite (AppImage)
+                </h3>
+                <p>Static-FUSE3 AppImage (no <code>fuse-libs</code> layering), Gear Lever <code>.zsync</code> updates, and auto XDG Portal typing.</p>
+                <div class="pkg-code">curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-x86_64.AppImage<br/>chmod +x voxtype-2.0.0-x86_64.AppImage<br/>mv voxtype-2.0.0-x86_64.AppImage ~/.local/bin/voxtype.AppImage</div>
             </div>
 
             <!-- NixOS -->
@@ -497,15 +487,13 @@
                         <path d="M8 9v6l4 3v-6l-4-3z" fill="#5277c3" stroke="#7ebae4" stroke-width="0.5"/>
                         <path d="M16 9v6l-4 3v-6l4-3z" fill="#7ebae4"/>
                     </svg>
-                    NixOS
+                    NixOS &amp; Cachix
                 </h3>
-                <p>Add to your configuration or use nix-shell</p>
-                <div class="code-block">
-                    <code><span class="comment"># In configuration.nix</span><br/>environment.systemPackages = [ pkgs.voxtype ];<br/><br/><span class="comment"># Or try it</span><br/>nix-shell -p voxtype</code>
-                </div>
+                <p>Official flake with prebuilt binary closures cached at <code>https://voxtype.cachix.org</code> for <code>x86_64</code> and <code>aarch64</code>.</p>
+                <div class="pkg-code"><span class="comment"># Install from flake</span><br/>nix profile install github:peteonrails/voxtype/v2.0.0<br/><br/><span class="comment"># Cachix binary cache</span><br/>cachix use voxtype</div>
             </div>
 
-            <!-- macOS -->
+            <!-- Homebrew (macOS & Linux) -->
             <div class="pkg-manager-card" id="macos-brew">
                 <h3>
                     <svg class="distro-icon" viewBox="0 0 24 24">
@@ -513,30 +501,39 @@
                         <path d="M15.5 8.5c-.8-1-2-1.5-3.2-1.5-1.5 0-2.2.7-3.3.7-1.1 0-2-.7-3.3-.7-.6 0-1.8.2-2.7 1.5-1.2 1.7-1 4.9.9 7.7.7 1 1.6 2.1 2.8 2.1 1.1 0 1.4-.7 2.9-.7s1.7.7 2.9.7c1.2 0 2.1-1.2 2.8-2.2.5-.7.7-1.1 1.1-1.9-2.9-1.1-3.4-5.3-.1-6.7z" fill="#fff"/>
                         <ellipse cx="12" cy="5" rx="2" ry="2.5" fill="#fff"/>
                     </svg>
-                    macOS
+                    Homebrew (macOS &amp; Linux)
                 </h3>
-                <p>Install via Homebrew Cask. Apple Silicon and Intel both supported. The cask installs a <code>voxtype</code> command-line tool. Run <code>voxtype configure</code> afterwards to pick a model and grant microphone and Input Monitoring permissions.</p>
-                <div class="code-block">
-                    <code><span class="comment"># Add the tap</span><br/>brew tap peteonrails/voxtype<br/><br/><span class="comment"># Install</span><br/>brew install --cask voxtype<br/><br/><span class="comment"># Pick a model, set the hotkey, grant permissions</span><br/>voxtype configure</code>
-                </div>
+                <p>macOS cask (Apple Silicon &amp; Intel) or prebuilt Linux CLI formula. Run <code>voxtype configure</code> after install to pick a model and grant macOS Microphone + Input Monitoring permissions.</p>
+                <div class="pkg-code"><span class="comment"># macOS cask</span><br/>brew install --cask peteonrails/voxtype/voxtype<br/><br/><span class="comment"># Linux prebuilt formula</span><br/>brew install peteonrails/voxtype/voxtype</div>
+            </div>
+
+            <!-- Upgrading from 1.x -->
+            <div class="pkg-manager-card">
+                <h3>
+                    <svg class="distro-icon" viewBox="0 0 24 24" fill="none" stroke="#3fb950" stroke-width="2">
+                        <polyline points="23 4 23 10 17 10"/>
+                        <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+                    </svg>
+                    Upgrading from 1.x?
+                </h3>
+                <p>Whisper 1.x ggml models keep working as-is. If you used an ONNX engine in 1.x, <code>voxtype setup migrate</code> maps old configs to 2.0 GGUF replacements without auto-deleting files.</p>
+                <div class="pkg-code">systemctl --user restart voxtype<br/>voxtype doctor<br/>voxtype setup migrate</div>
             </div>
         </div>
     </section>
 
     <!-- System Requirements -->
     <section class="requirements">
-        <h2>System Requirements</h2>
+        <h2>System requirements</h2>
         <div class="requirements-grid">
             <div class="requirement-card">
                 <h3>Linux</h3>
                 <ul>
-                    <li>Omarchy</li>
-                    <li>Arch Linux (via AUR)</li>
-                    <li>NixOS</li>
-                    <li>Ubuntu 22.04+, Debian 12+, Fedora 39+, openSUSE, AlmaLinux 9+</li>
-                    <li>glibc 2.34+ for core voxtype (2.39+ for optional GTK4 companions)</li>
-                    <li>PipeWire or PulseAudio</li>
-                    <li>Wayland or X11</li>
+                    <li>Ubuntu 22.04+, Debian 12+, Fedora 39+, openSUSE, AlmaLinux / RHEL 9+, Arch, Omarchy, NixOS</li>
+                    <li><code>GLIBC_2.34+</code> for core <code>voxtype</code> (<code>2.39+</code> for optional GTK4 companions)</li>
+                    <li><code>x86_64</code> (AVX-512 / AVX2 / portable) or <code>aarch64</code> (NEON / DotProd / I8MM)</li>
+                    <li>Optional Vulkan driver (<code>libvulkan.so.1</code> loaded via <code>dlopen</code>) for GPU acceleration</li>
+                    <li>PipeWire or PulseAudio; Wayland or X11</li>
                 </ul>
             </div>
             <div class="requirement-card">
@@ -544,9 +541,9 @@
                 <ul>
                     <li>macOS 13 Ventura or later</li>
                     <li>Apple Silicon (M1/M2/M3/M4) or Intel</li>
-                    <li>Homebrew package manager</li>
-                    <li>4GB RAM minimum</li>
-                    <li>500MB disk space</li>
+                    <li>Homebrew or direct Universal DMG</li>
+                    <li>4 GB RAM minimum (depends on chosen model)</li>
+                    <li>Ad-hoc signed; runs fast CPU SIMD today (Metal kernels in progress)</li>
                 </ul>
             </div>
         </div>
@@ -554,53 +551,65 @@
 
     <!-- Alternative Downloads -->
     <section class="alt-downloads">
-        <h2>Other Options</h2>
-        <p>Voxtype 2.0 ships one unified Linux binary per architecture backed by <code>voxasr</code>: runtime-dispatched CPU SIMD plus <code>dlopen</code> Vulkan GPU acceleration on both <code>x86_64</code> and <code>aarch64</code>, with Hexagon NPU detection on Snapdragon X and no ONNX Runtime, CUDA, or ROCm companion libraries. Grab <code>voxtype-2.0.0-linux-x86_64</code>, <code>voxtype-2.0.0-linux-aarch64</code>, <code>voxtype_2.0.0-1_arm64.deb</code>, <code>voxtype-2.0.0-1.aarch64.rpm</code>, or FUSE3 AppImages (<code>voxtype-2.0.0-x86_64.AppImage</code>, <code>voxtype-2.0.0-aarch64.AppImage</code>) from the <a href="https://github.com/peteonrails/voxtype/releases/tag/v2.0.0">v2.0.0 release assets</a>, or install on Linux via Homebrew (<code>brew install peteonrails/voxtype/voxtype</code>).</p>
+        <h2>Direct binaries, ARM64, and GPG verification</h2>
+        <p>
+            Grab standalone signed binaries (<code>voxtype-2.0.0-linux-x86_64</code>,
+            <code>voxtype-2.0.0-linux-aarch64</code>), ARM64 packages
+            (<code>voxtype_2.0.0-1_arm64.deb</code>, <code>voxtype-2.0.0-1.aarch64.rpm</code>,
+            <code>voxtype-2.0.0-aarch64.AppImage</code>), and <code>SHA256SUMS.txt.asc</code> from the
+            <a href="https://github.com/peteonrails/voxtype/releases/tag/v2.0.0">v2.0.0 GitHub Release</a>.
+        </p>
         <div class="alt-links">
-            <a href="https://github.com/peteonrails/voxtype/releases">All Releases on GitHub</a>
-            <a href="https://aur.archlinux.org/packages/voxtype-bin">Pre-built Binaries (AUR)</a>
-            <a href="https://github.com/peteonrails/voxtype#building-from-source">Build from Source</a>
+            <a href="https://github.com/peteonrails/voxtype/releases/tag/v2.0.0">v2.0.0 Release Assets</a>
+            <a href="https://aur.archlinux.org/packages/voxtype-bin">AUR (voxtype-bin)</a>
+            <a href="https://github.com/peteonrails/voxtype/blob/main/docs/INSTALL.md">Full Install Guide</a>
+            <a href="https://github.com/peteonrails/voxtype#quick-start">Build from Source</a>
         </div>
     </section>
 
     <!-- Footer -->
     <footer class="footer">
-        <div class="footer-content">
-            <div class="footer-brand">
-                <a href="../" class="footer-logo">
-                    <svg class="logo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
-                        <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-                        <line x1="12" y1="19" x2="12" y2="23"/>
-                        <line x1="8" y1="23" x2="16" y2="23"/>
-                    </svg>
-                    <span>Voxtype</span>
-                </a>
-                <p>Push-to-talk voice-to-text for Linux and macOS</p>
+        <div class="container">
+            <div class="footer-content">
+                <div class="footer-brand">
+                    <a href="../" class="footer-logo">
+                        <svg class="logo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                            <line x1="12" y1="19" x2="12" y2="23"/>
+                            <line x1="8" y1="23" x2="16" y2="23"/>
+                        </svg>
+                        <span>Voxtype</span>
+                    </a>
+                    <p>Private voice-to-text and local meeting transcription for Linux and macOS.</p>
+                </div>
+                <div class="footer-links">
+                    <div class="footer-column">
+                        <h4>Documentation</h4>
+                        <a href="https://github.com/peteonrails/voxtype/blob/main/docs/INSTALL.md">Installation</a>
+                        <a href="https://github.com/peteonrails/voxtype/blob/main/docs/USER_MANUAL.md">User Manual</a>
+                        <a href="https://github.com/peteonrails/voxtype/blob/main/docs/CONFIGURATION.md">Configuration</a>
+                    </div>
+                    <div class="footer-column">
+                        <h4>Compare</h4>
+                        <a href="../compare/superwhisper.html">vs Superwhisper</a>
+                        <a href="../compare/wispr-flow.html">vs Wispr Flow</a>
+                        <a href="../compare/handy.html">vs Handy</a>
+                        <a href="../compare/meetily.html">vs Meetily</a>
+                    </div>
+                    <div class="footer-column">
+                        <h4>Community &amp; Legal</h4>
+                        <a href="https://github.com/peteonrails/voxtype">GitHub</a>
+                        <a href="https://github.com/peteonrails/voxtype/issues">Report Issues</a>
+                        <a href="https://github.com/peteonrails/voxtype/blob/main/LICENSE">MIT License</a>
+                        <a href="../privacy/">Privacy Policy</a>
+                        <a href="../terms/">Terms of Service</a>
+                    </div>
+                </div>
             </div>
-            <div class="footer-links">
-                <div class="footer-column">
-                    <h4>Documentation</h4>
-                    <a href="https://github.com/peteonrails/voxtype/blob/main/docs/INSTALL.md">Installation</a>
-                    <a href="https://github.com/peteonrails/voxtype/blob/main/docs/USER_MANUAL.md">User Manual</a>
-                    <a href="https://github.com/peteonrails/voxtype/blob/main/docs/CONFIGURATION.md">Configuration</a>
-                </div>
-                <div class="footer-column">
-                    <h4>Community</h4>
-                    <a href="https://github.com/peteonrails/voxtype">GitHub</a>
-                    <a href="https://github.com/peteonrails/voxtype/issues">Report Issues</a>
-                    <a href="https://github.com/peteonrails/voxtype/discussions">Discussions</a>
-                </div>
-                <div class="footer-column">
-                    <h4>Legal</h4>
-                    <a href="https://github.com/peteonrails/voxtype/blob/main/LICENSE">MIT License</a>
-                    <a href="../privacy/">Privacy Policy</a>
-                    <a href="../terms/">Terms of Service</a>
-                </div>
+            <div class="footer-bottom">
+                <p>MIT License. Made by <a href="https://fasteragile.com">Faster Agile</a>, <a href="https://peterjackson.dev">Peter Jackson</a>, and 143 contributors.</p>
             </div>
-        </div>
-        <div class="footer-bottom">
-            <p>MIT License. Made by <a href="https://fasteragile.com">Faster Agile</a> and <a href="https://peterjackson.dev">Peter Jackson</a>.</p>
         </div>
     </footer>
 
