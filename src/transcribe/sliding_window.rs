@@ -94,6 +94,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{interval, MissedTickBehavior};
 
 mod pause_commit;
+mod sentence;
+
+pub use sentence::{MarkConfig, SentenceConfig};
 
 /// Whisper silence-hallucination phrases. When Whisper is fed silence or
 /// noise it frequently emits one of these; drop the result entirely.
@@ -252,7 +255,9 @@ impl Default for SlidingWindowConfig {
 pub struct SlidingWindowStreamingTranscriber {
     base: Arc<dyn Transcriber>,
     config: SlidingWindowConfig,
-    measurements: Arc<std::sync::Mutex<StreamMeasurements>>,
+    /// Set in sentence mode, which uses none of `config`.
+    sentence: Option<SentenceConfig>,
+    measurements: SharedMeasurements,
 }
 
 #[derive(Default)]
@@ -262,13 +267,39 @@ struct StreamMeasurements {
     language: Option<String>,
 }
 
+type SharedMeasurements = Arc<std::sync::Mutex<StreamMeasurements>>;
+
+/// Keep what `base` measured during a decode of stream `generation`, unless
+/// another recording has started since.
+fn record_decode(measurements: &SharedMeasurements, generation: u64, base: &dyn Transcriber) {
+    let runtime = base.runtime_metadata();
+    let language = base.last_detected_language();
+    let mut measured = measurements
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if measured.generation == generation {
+        measured.current = Some(runtime);
+        measured.language = language;
+    }
+}
+
 impl SlidingWindowStreamingTranscriber {
     /// Wrap `base` in the sliding-window streaming engine.
     pub fn new(base: Arc<dyn Transcriber>, config: SlidingWindowConfig) -> Self {
         Self {
             base,
             config,
+            sentence: None,
             measurements: Arc::default(),
+        }
+    }
+
+    /// Wrap `base` in sentence mode, which types each sentence once. See
+    /// [`sentence`].
+    pub fn sentences(base: Arc<dyn Transcriber>, config: SentenceConfig) -> Self {
+        Self {
+            sentence: Some(config),
+            ..Self::new(base, SlidingWindowConfig::default())
         }
     }
 
@@ -303,6 +334,24 @@ impl Transcriber for SlidingWindowStreamingTranscriber {
     ) -> Result<Vec<super::TimedSegment>, TranscribeError> {
         self.clear_stream_measurements();
         self.base.transcribe_timed(samples)
+    }
+
+    fn transcribe_with_hints(
+        &self,
+        samples: &[f32],
+        hints: &super::RequestHints,
+    ) -> Result<String, TranscribeError> {
+        self.clear_stream_measurements();
+        self.base.transcribe_with_hints(samples, hints)
+    }
+
+    fn transcribe_timed_with_hints(
+        &self,
+        samples: &[f32],
+        hints: &super::RequestHints,
+    ) -> Result<Vec<super::TimedSegment>, TranscribeError> {
+        self.clear_stream_measurements();
+        self.base.transcribe_timed_with_hints(samples, hints)
     }
 
     fn short_clips_are_cheap(&self) -> bool {
@@ -358,7 +407,13 @@ impl StreamingTranscriber for SlidingWindowStreamingTranscriber {
             measured.generation
         };
 
+        let sentence = self.sentence.clone();
         let task = tokio::task::spawn_blocking(move || -> Result<(), TranscribeError> {
+            if let Some(config) = sentence {
+                let measurements = (measurements, generation);
+                sentence::run(base, config, measurements, samples_rx, events_tx, cancel_rx);
+                return Ok(());
+            }
             let runtime = tokio::runtime::Handle::current();
             let mut session = Session::new(Arc::clone(&base), config);
             session.measurements = Some((measurements, generation));
@@ -486,7 +541,7 @@ impl StreamingTranscriber for SlidingWindowStreamingTranscriber {
 struct Session {
     base: Arc<dyn Transcriber>,
     config: SlidingWindowConfig,
-    measurements: Option<(Arc<std::sync::Mutex<StreamMeasurements>>, u64)>,
+    measurements: Option<(SharedMeasurements, u64)>,
 
     // Audio accumulator.
     buffer: Vec<f32>,
@@ -574,15 +629,7 @@ impl Session {
         let infer_start = std::time::Instant::now();
         let result = self.base.transcribe(&self.buffer);
         if let Some((measurements, generation)) = &self.measurements {
-            let runtime = self.base.runtime_metadata();
-            let language = self.base.last_detected_language();
-            let mut measured = measurements
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if measured.generation == *generation {
-                measured.current = Some(runtime);
-                measured.language = language;
-            }
+            record_decode(measurements, *generation, self.base.as_ref());
         }
         let text = result?;
         let infer_secs = infer_start.elapsed().as_secs_f32();

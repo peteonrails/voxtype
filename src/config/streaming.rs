@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 /// Tuning knobs for the shared sliding-window streaming engine, configured
 /// once under `[streaming]` instead of once per engine.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct StreamingConfig {
     /// Seconds between re-transcriptions of the rolling buffer. Lower =
@@ -62,6 +62,79 @@ pub struct StreamingConfig {
     /// instead of withholding it until two consecutive ticks agree. See
     /// `transcribe::sliding_window`'s "Revision mode" doc section.
     pub revision_mode: bool,
+
+    /// Type each sentence once, when it is finished, instead of typing words
+    /// while they are spoken. Works with every engine that runs a model on
+    /// this machine, needs no `streaming` flag of the engine, and shares one
+    /// loaded model with ordinary recordings. The `sentence_*` and `idle_*`
+    /// keys tune it; of the keys above it uses only `min_speech_rms`. See
+    /// `transcribe::sliding_window::sentence`.
+    pub sentence_mode: bool,
+
+    /// Sentence mode only for recordings started with this profile
+    /// (`voxtype record start --profile live`); every other recording is
+    /// transcribed when it stops. Unset: every recording is live.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+
+    /// Seconds between checks for a pause.
+    pub sentence_check_secs: f32,
+
+    /// A pause this long (seconds) ends the piece being spoken.
+    pub sentence_pause_secs: f32,
+
+    /// A pause this long ends a piece that already lasts
+    /// `sentence_short_pause_after_secs`. `0` turns this off.
+    pub sentence_short_pause_secs: f32,
+
+    /// See `sentence_short_pause_secs`.
+    pub sentence_short_pause_after_secs: f32,
+
+    /// Without any pause, a piece is cut at a quiet moment after this long.
+    pub sentence_max_secs: f32,
+
+    /// Digital silence put before and after each piece for the model.
+    pub sentence_padding_secs: f32,
+
+    /// Words of the text before a piece given to the model as context.
+    /// Whisper only; other engines ignore it.
+    pub sentence_context_words: usize,
+
+    /// How many times louder than the background speech must be to be heard.
+    pub sentence_noise_ratio: f32,
+
+    /// A full stop that ends a piece waits until the next words show whether
+    /// the sentence went on, or until it was quiet for this long (seconds).
+    /// `0` types every full stop at once.
+    pub sentence_period_hold_secs: f32,
+
+    /// Words that go on with the sentence before the pause, so its full stop
+    /// is dropped. English; applied only to English dictation.
+    pub sentence_continuation_words: Vec<String>,
+
+    /// Words that go on with the sentence only after a gap shorter than
+    /// `sentence_conjunction_gap_secs`.
+    pub sentence_conjunctions: Vec<String>,
+
+    /// See `sentence_conjunctions`.
+    pub sentence_conjunction_gap_secs: f32,
+
+    /// Stop a live dictation after this long (seconds) without a finished
+    /// sentence. `0` never stops it.
+    pub idle_stop_secs: f32,
+
+    /// Announce that stop this long before it.
+    pub idle_warning_secs: f32,
+}
+
+/// Prepositions, relative pronouns and conjunctions that rarely start a
+/// sentence. Chosen on 20 minutes of interviews and checked on 20 others.
+const CONTINUATION_WORDS: &str = "to of that which who whom whose with without because where by \
+     from for like than as at on in into onto or if while during through between about against \
+     until unless per via";
+
+fn words(list: &str) -> Vec<String> {
+    list.split_whitespace().map(str::to_string).collect()
 }
 
 impl Default for StreamingConfig {
@@ -75,6 +148,22 @@ impl Default for StreamingConfig {
             partial_min_words: 1,
             type_partials: true,
             revision_mode: false,
+            sentence_mode: false,
+            profile: None,
+            sentence_check_secs: 0.1,
+            sentence_pause_secs: 0.65,
+            sentence_short_pause_secs: 0.3,
+            sentence_short_pause_after_secs: 10.0,
+            sentence_max_secs: 18.0,
+            sentence_padding_secs: 0.3,
+            sentence_context_words: 40,
+            sentence_noise_ratio: 2.0,
+            sentence_period_hold_secs: 1.1,
+            sentence_continuation_words: words(CONTINUATION_WORDS),
+            sentence_conjunctions: words("and but so"),
+            sentence_conjunction_gap_secs: 0.6,
+            idle_stop_secs: 60.0,
+            idle_warning_secs: 10.0,
         }
     }
 }
@@ -119,7 +208,7 @@ impl StreamingConfig {
         engine: &str,
     ) -> StreamingConfig {
         if let Some(shared) = shared {
-            return *shared;
+            return shared.clone();
         }
 
         if legacy != StreamingConfig::default() {
@@ -180,7 +269,7 @@ mod tests {
             interval_secs: 5.0,
             ..StreamingConfig::default()
         };
-        let resolved = StreamingConfig::resolve(None, legacy, "whisper");
+        let resolved = StreamingConfig::resolve(None, legacy.clone(), "whisper");
         assert_eq!(resolved, legacy);
     }
 

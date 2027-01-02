@@ -197,6 +197,7 @@ async fn real_stream_fidelity(name: &str, partials: bool) {
             }
             StreamingEvent::Replace { backspace, text, .. } => { observed.push(serde_json::json!({"backspace":backspace,"replacement":text})); session.as_mut().unwrap().replace_and_commit_silent(backspace, &text); }
             StreamingEvent::RevisePartial { backspace, text, .. } => { observed.push(serde_json::json!({"backspace":backspace,"revision":text})); session.as_mut().unwrap().revise_partial_silent(backspace, &text); }
+            StreamingEvent::Idle(event) => panic!("Only sentence mode watches for idling: {event:?}"),
             StreamingEvent::Ended => break,
             StreamingEvent::Error(error) => panic!("Actual streaming backend error: {error}"),
         }

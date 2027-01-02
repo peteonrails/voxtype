@@ -34,8 +34,10 @@ pub mod window;
 pub mod worker;
 pub mod xai;
 
-pub use sliding_window::{SlidingWindowConfig, SlidingWindowStreamingTranscriber};
-pub use streaming::{SegmentId, StreamHandle, StreamingEvent, StreamingTranscriber};
+pub use sliding_window::{
+    MarkConfig, SentenceConfig, SlidingWindowConfig, SlidingWindowStreamingTranscriber,
+};
+pub use streaming::{IdleEvent, SegmentId, StreamHandle, StreamingEvent, StreamingTranscriber};
 
 pub mod guarded;
 
@@ -284,6 +286,9 @@ pub(crate) fn prompt_with_context(prompt: Option<String>, context: Option<&str>)
 ///
 /// Non-streaming engines sit behind a panic boundary ([`guarded::Guarded`])
 /// that drops and reloads the engine after a panic.
+///
+/// With `[streaming] sentence_mode` the guarded engine is wrapped once more, so
+/// that one loaded model serves both whole recordings and live dictation.
 pub fn create_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, TranscribeError> {
     if bridge::should_bridge(config) {
         let cloud_config = config.voxtype_cloud.clone().unwrap_or_default();
@@ -302,16 +307,24 @@ pub fn create_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, Trans
         return Ok(engine);
     }
     let rebuild_config = config.clone();
-    Ok(Box::new(guarded::Guarded::new(
-        format!("{:?}", config.engine),
-        engine,
-        move || create_engine_transcriber(&rebuild_config),
-    )))
+    let guarded = guarded::Guarded::new(format!("{:?}", config.engine), engine, move || {
+        create_engine_transcriber(&rebuild_config)
+    });
+    if let Some(streaming) = config.sentence_streaming() {
+        return Ok(Box::new(SlidingWindowStreamingTranscriber::sentences(
+            Arc::new(guarded),
+            sentence_config(config, streaming),
+        )));
+    }
+    Ok(Box::new(guarded))
 }
 
 /// The configured engine's own transcriber, never the bridge.
 pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, TranscribeError> {
     crate::model_selection::validate_config_backend(config).map_err(TranscribeError::InitFailed)?;
+    // Sentence mode is wrapped around the engine by create_transcriber,
+    // outside the panic boundary, and replaces the engine's own streaming.
+    let streaming = config.streaming_enabled() && config.sentence_streaming().is_none();
     match config.engine {
         TranscriptionEngine::Whisper => {
             let transcriber: Box<dyn Transcriber> = if config.whisper.effective_mode()
@@ -326,7 +339,7 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
             } else {
                 create_transcriber_with_inference(&config.whisper, None, Some(&config.inference))?
             };
-            if config.streaming_enabled() {
+            if streaming {
                 Ok(Box::new(SlidingWindowStreamingTranscriber::new(
                     Arc::from(transcriber),
                     sliding_window_config_from_whisper(config),
@@ -334,7 +347,10 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
             } else {
                 // With on-demand loading streaming is off too, but nothing is
                 // wrong with the mode, so only a non-local mode is reported.
-                if config.whisper.streaming && !config.streaming_requested() {
+                if config.whisper.streaming
+                    && !config.streaming_requested()
+                    && config.sentence_streaming().is_none()
+                {
                     tracing::warn!(
                         "[whisper] streaming requires mode = \"local\"; ignoring streaming"
                     );
@@ -351,7 +367,7 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
             if is_gguf_model(&parakeet_config.model) {
                 let transcriber =
                     native::NativeTranscriber::parakeet(parakeet_config, &config.inference)?;
-                if config.streaming_enabled() && transcriber.as_streaming().is_none() {
+                if streaming && transcriber.as_streaming().is_none() {
                     return Ok(Box::new(SlidingWindowStreamingTranscriber::new(
                         Arc::from(Box::new(transcriber) as Box<dyn Transcriber>),
                         sliding_window_config_for_engine(config, "parakeet", false),
@@ -488,7 +504,7 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
             if is_gguf_model(&cfg.model) {
                 let transcriber: Box<dyn Transcriber> =
                     Box::new(native::NativeTranscriber::cohere(cfg, &config.inference)?);
-                if config.streaming_enabled() {
+                if streaming {
                     return Ok(Box::new(SlidingWindowStreamingTranscriber::new(
                         Arc::from(transcriber),
                         sliding_window_config_for_engine(config, "cohere", false),
@@ -517,7 +533,7 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
             Ok(Box::new(tinyasr::TinyAsrTranscriber::new(
                 cfg,
                 &config.inference,
-                config.streaming_enabled(),
+                streaming,
             )?))
         }
         TranscriptionEngine::Soniox => {
@@ -541,7 +557,7 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
             let default_config = crate::config::OpenVinoConfig::default();
             let openvino_config = config.openvino.as_ref().unwrap_or(&default_config);
             let transcriber = openvino_whisper::OpenVinoTranscriber::new(openvino_config)?;
-            if openvino_config.streaming {
+            if openvino_config.streaming && config.sentence_streaming().is_none() {
                 Ok(Box::new(SlidingWindowStreamingTranscriber::new(
                     Arc::from(Box::new(transcriber) as Box<dyn Transcriber>),
                     sliding_window_config_from_openvino(config, openvino_config),
@@ -610,6 +626,50 @@ pub fn create_whisper_transcriber(
     config: &WhisperConfig,
 ) -> Result<Box<dyn Transcriber>, TranscribeError> {
     create_transcriber_with_config_path(config, None)
+}
+
+/// Sentence mode's settings from the `[streaming]` section.
+pub(crate) fn sentence_config(config: &Config, streaming: &StreamingConfig) -> SentenceConfig {
+    // No other engine uses [`RequestHints::context`]. TinyASR's own `context`
+    // is a list of words to expect, and gets the prompt and the vocabulary.
+    let takes_context = config.engine == TranscriptionEngine::Whisper;
+    SentenceConfig {
+        sample_rate: config.audio.sample_rate,
+        check_secs: streaming.sentence_check_secs,
+        pause_secs: streaming.sentence_pause_secs,
+        short_pause_secs: streaming.sentence_short_pause_secs,
+        short_pause_after_secs: streaming.sentence_short_pause_after_secs,
+        // Whisper hears 30 s at once, and a cut needs some seconds to choose from.
+        max_secs: streaming.sentence_max_secs.clamp(5.0, 28.0),
+        padding_secs: streaming.sentence_padding_secs,
+        context_words: if takes_context {
+            streaming.sentence_context_words
+        } else {
+            0
+        },
+        min_speech_rms: streaming.min_speech_rms,
+        noise_ratio: streaming.sentence_noise_ratio,
+        marks: MarkConfig {
+            hold_secs: streaming.sentence_period_hold_secs,
+            continuation_words: streaming.sentence_continuation_words.clone(),
+            conjunctions: streaming.sentence_conjunctions.clone(),
+            conjunction_gap_secs: streaming.sentence_conjunction_gap_secs,
+            english: config.text_language().is_some_and(is_english),
+        },
+        idle_stop_secs: (streaming.idle_stop_secs > 0.0).then_some(streaming.idle_stop_secs),
+        idle_warning_secs: streaming.idle_warning_secs,
+        drop_stock_phrases: matches!(
+            config.engine,
+            TranscriptionEngine::Whisper | TranscriptionEngine::OpenVino
+        ),
+    }
+}
+
+/// Whether `code` (`en`, `en-US`) names English.
+pub(crate) fn is_english(code: &str) -> bool {
+    code.split(['-', '_'])
+        .next()
+        .is_some_and(|language| language.eq_ignore_ascii_case("en"))
 }
 
 /// Build the sliding-window engine config for the active backend.
@@ -909,6 +969,30 @@ mod tests {
             prompt_with_vocabulary(Some("Keep this prompt"), &[]).as_deref(),
             Some("Keep this prompt")
         );
+    }
+
+    #[test]
+    fn sentence_mode_helps_whisper_only_where_whisper_needs_it() {
+        use TranscriptionEngine::{OpenVino, Parakeet, TinyAsr, Whisper};
+        for (engine, context_words, drop_stock_phrases) in [
+            (Whisper, 40, true),
+            (OpenVino, 0, true),
+            (Parakeet, 0, false),
+            (TinyAsr, 0, false),
+        ] {
+            let config = Config {
+                engine,
+                streaming: Some(StreamingConfig {
+                    sentence_mode: true,
+                    ..Default::default()
+                }),
+                ..Config::default()
+            };
+            let streaming = config.sentence_streaming().expect("sentence mode is on");
+            let sentences = sentence_config(&config, streaming);
+            assert_eq!(sentences.context_words, context_words, "{engine:?}");
+            assert_eq!(sentences.drop_stock_phrases, drop_stock_phrases);
+        }
     }
 
     #[test]

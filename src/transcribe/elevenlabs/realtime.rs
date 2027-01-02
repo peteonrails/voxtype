@@ -2378,6 +2378,7 @@ mod tests {
                     segment_id,
                 } => EventView::Replace(backspace, text, segment_id),
                 StreamingEvent::Error(error) => EventView::Error(error.to_string()),
+                StreamingEvent::Idle(event) => unreachable!("not sent here: {event:?}"),
                 StreamingEvent::Ended => EventView::Ended,
             })
             .collect()

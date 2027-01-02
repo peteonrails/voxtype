@@ -95,6 +95,9 @@ pub enum StreamingEvent {
         segment_id: SegmentId,
     },
 
+    /// The backend watches for a dictation that was left running.
+    Idle(IdleEvent),
+
     /// The backend has finished processing all audio sent so far and is
     /// closing the stream gracefully (e.g., the daemon dropped the
     /// samples sender and the backend has flushed).
@@ -103,6 +106,19 @@ pub enum StreamingEvent {
     /// A non-recoverable error occurred. The daemon should treat this
     /// like `Ended` for state purposes and surface the error to the user.
     Error(TranscribeError),
+}
+
+/// See [`StreamingEvent::Idle`].
+#[derive(Debug)]
+pub enum IdleEvent {
+    /// Nothing has been dictated for a while. `Stop` follows after `left`,
+    /// unless something is.
+    Warning { left: std::time::Duration },
+    /// Something was dictated after a `Warning`; the stop is off.
+    Resumed,
+    /// Nothing was dictated for too long. The daemon should stop the
+    /// recording; the backend goes on until the audio ends, as after any stop.
+    Stop,
 }
 
 /// Handle returned by [`StreamingTranscriber::start_stream`].

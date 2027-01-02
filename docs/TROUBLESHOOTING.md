@@ -2574,6 +2574,16 @@ When you stop, Voxtype closes the microphone and ElevenLabs commits the last phr
 - ElevenLabs did not answer before `[streaming_recovery] stop_timeout_secs`. The log says the backend did not finish before the stop deadline. Check the network.
 - In `mode = "partials"`, the final phrase changed words already typed before the stop. Voxtype sends no BackSpace after a stop, since focus may have moved, so nothing more is typed and history records the dictation as not fully delivered. `mode = "realtime"` types only committed phrases and avoids this.
 
+### Sentence mode is not live, or cuts sentences in the wrong place
+
+If the text arrives only when you stop, the recording did not run in sentence mode:
+
+- With `[streaming] profile` set, start it with that profile. For example, with `profile = "live"`: `voxtype record toggle --profile live`.
+- `on_demand_loading`, `gpu_isolation`, a remote or cloud engine, or `streaming = true` for Parakeet, TinyASR or another engine that streams in its own way turn sentence mode off. The `streaming` flag of `[whisper]`, `[openvino]` and `[cohere]` does not: sentence mode replaces it.
+- A `--model` or `--language` override, or a profile with a model of its own, is always transcribed at the end.
+
+If full stops appear in the middle of your sentences, you pause longer than `sentence_pause_secs`; raise it to `0.8` or more. If quiet speech is ignored, lower `min_speech_rms` or `sentence_noise_ratio`. See [Sentence mode](CONFIGURATION.md#sentence-mode).
+
 ### "Streaming output stopped" or partial revisions do not rewind
 
 ElevenLabs changed a provisional tail, but Voxtype could not send the required

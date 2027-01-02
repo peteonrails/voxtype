@@ -2314,7 +2314,9 @@ mod tests {
                 *buf = buf.chars().take(keep).collect();
                 buf.push_str(text);
             }
-            super::super::StreamingEvent::Ended | super::super::StreamingEvent::Error(_) => {}
+            super::super::StreamingEvent::Idle(_)
+            | super::super::StreamingEvent::Ended
+            | super::super::StreamingEvent::Error(_) => {}
         }
     }
 
@@ -2457,6 +2459,9 @@ mod tests {
                     final_events += 1;
                     apply_streaming_event(&mut reconstructed, &ev);
                 }
+                super::super::StreamingEvent::Idle(event) => {
+                    unreachable!("not sent here: {event:?}")
+                }
                 super::super::StreamingEvent::Ended => {
                     saw_ended = true;
                     break;
@@ -2510,7 +2515,8 @@ mod tests {
                     panic!("unexpected error during cancel: {e}");
                 }
                 super::super::StreamingEvent::Partial { .. }
-                | super::super::StreamingEvent::RevisePartial { .. } => {}
+                | super::super::StreamingEvent::RevisePartial { .. }
+                | super::super::StreamingEvent::Idle(_) => {}
             }
         }
         drop(cancel_samples_tx);

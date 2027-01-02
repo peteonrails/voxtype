@@ -1229,6 +1229,7 @@ mod tests {
                         assembled = assembled.chars().take(keep).collect();
                         assembled.push_str(&text);
                     }
+                    StreamingEvent::Idle(event) => unreachable!("not sent here: {event:?}"),
                     StreamingEvent::Ended => {
                         saw_ended = true;
                         break;
@@ -1274,6 +1275,42 @@ mod tests {
         }
         assert!(ended, "cancelled stream must terminate with Ended");
         handle.task.await.unwrap().unwrap();
+
+        // 5. Sentence mode over the offline decoder: text is only ever added.
+        let config = crate::config::Config {
+            engine: crate::config::TranscriptionEngine::TinyAsr,
+            streaming: Some(crate::config::StreamingConfig {
+                sentence_mode: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let sentences = crate::transcribe::SlidingWindowStreamingTranscriber::sentences(
+            Arc::new(transcriber),
+            crate::transcribe::sentence_config(&config, config.sentence_streaming().unwrap()),
+        );
+        let (tx, rx) = mpsc::channel(8);
+        let mut handle = sentences.start_stream(rx).unwrap();
+        let spoken = samples.clone();
+        let feeder = tokio::spawn(async move {
+            for chunk in spoken.chunks(1600) {
+                let _ = tx.send(chunk.to_vec()).await;
+            }
+        });
+        let mut dictated = String::new();
+        while let Some(event) = handle.events.recv().await {
+            match event {
+                StreamingEvent::Final { text, .. } => dictated.push_str(&text),
+                StreamingEvent::Ended => break,
+                other => panic!("sentence mode sent {other:?}"),
+            }
+        }
+        feeder.await.unwrap();
+        handle.task.await.unwrap().unwrap();
+        assert!(
+            dictated.to_ascii_lowercase().contains("recorded"),
+            "unexpected sentence-mode transcript: {dictated:?}"
+        );
 
         eprintln!(
             "TinyASR E2E [offline, {} timed lines]: {}",
