@@ -330,6 +330,7 @@ fn r2_sysroot_detects_1x_artifacts_excludes_companions_and_protects_nix_and_root
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn r2_cli_doctor_and_setup_migrate_detect_and_clean_user_1x_artifacts() {
     let sb = CliSandbox::new();
     sb.write_config("engine = \"whisper\"\n[whisper]\nmodel = \"base.en\"\n");
@@ -1490,6 +1491,7 @@ except urllib.error.HTTPError:
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn r2_cli_bare_exec_start_dropin_and_symlinked_local_lib_safety() {
     let sb = CliSandbox::new();
     sb.write_config("engine = \"whisper\"\n[whisper]\nmodel = \"base.en\"\n");

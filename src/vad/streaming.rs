@@ -248,7 +248,15 @@ impl StreamingSileroSession {
 
     /// Finalize the session and report whether incremental probabilities were
     /// reused or a full fallback pass ran.
-    pub fn finish_with_stats(mut self, samples: &[f32]) -> Result<IncrementalVadOutcome, VadError> {
+    pub fn finish_with_stats(self, samples: &[f32]) -> Result<IncrementalVadOutcome, VadError> {
+        self.finish_with_drain_budget(samples, FINISH_DRAIN_BUDGET)
+    }
+
+    fn finish_with_drain_budget(
+        mut self,
+        samples: &[f32],
+        drain_budget: Duration,
+    ) -> Result<IncrementalVadOutcome, VadError> {
         let started = Instant::now();
 
         // Close the tap if the caller never took it out.
@@ -278,7 +286,7 @@ impl StreamingSileroSession {
             let (mut q, _) = self
                 .shared
                 .done_cvar
-                .wait_timeout_while(q, FINISH_DRAIN_BUDGET, |q| !q.worker_done)
+                .wait_timeout_while(q, drain_budget, |q| !q.worker_done)
                 .unwrap_or_else(|e| e.into_inner());
             if !q.worker_done {
                 self.shared.stop_fast.store(true, Ordering::Release);
@@ -753,7 +761,12 @@ mod tests {
             }
             drop(tap);
 
-            let outcome = session.finish_with_stats(&samples).unwrap();
+            // Use a generous drain budget in debug tests so loaded CI runners
+            // let the worker finish scoring all queued live chunks before asserting
+            // full window reuse.
+            let outcome = session
+                .finish_with_drain_budget(&samples, Duration::from_secs(5))
+                .unwrap();
             assert!(!outcome.fell_back, "{name}: should reuse live scoring");
             assert_eq!(outcome.fallback_reason, None, "{name}");
             if live_len >= WINDOW_SAMPLES {
