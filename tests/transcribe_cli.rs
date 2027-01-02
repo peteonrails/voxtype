@@ -135,6 +135,8 @@ impl MockServer {
                         Err(e) => panic!("mock accept failed: {e}"),
                     }
                 };
+                // On macOS/BSD, accepted sockets inherit O_NONBLOCK from the listener.
+                let _ = stream.set_nonblocking(false);
                 if read_http_request(&mut stream).is_err() {
                     continue;
                 }

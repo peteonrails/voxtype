@@ -766,6 +766,8 @@ impl MockMirror {
             while !stop_flag.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // On macOS/BSD, accepted sockets inherit O_NONBLOCK from the listener.
+                        let _ = stream.set_nonblocking(false);
                         let mut buf = [0u8; 2048];
                         let n = stream.read(&mut buf).unwrap_or(0);
                         let req = String::from_utf8_lossy(&buf[..n]);
