@@ -1616,6 +1616,7 @@ mod tests {
                 StreamingEvent::RevisePartial {
                     backspace, text, ..
                 } => ("RevisePartial", format!("-{}+{}", backspace, text)),
+                StreamingEvent::Idle(event) => unreachable!("not sent here: {event:?}"),
                 StreamingEvent::Ended => ("Ended", String::new()),
                 StreamingEvent::Error(e) => ("Error", e.to_string()),
             })

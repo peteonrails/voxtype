@@ -1093,10 +1093,52 @@ impl Config {
         !self.on_demand_loading() && self.streaming_requested()
     }
 
+    /// The `[streaming]` section, when sentence mode will run: it is on, the
+    /// engine runs its model in this process, and the model stays loaded.
+    pub fn sentence_streaming(&self) -> Option<&StreamingConfig> {
+        self.sentence_streaming_requested()
+            .filter(|_| !self.on_demand_loading())
+    }
+
+    /// [`Self::sentence_streaming`] without the on-demand loading check. Every
+    /// sentence is a decode of its own, so an engine that loads its model or
+    /// calls a server for each one is left out, and so is one that streams in
+    /// its own way.
+    pub(crate) fn sentence_streaming_requested(&self) -> Option<&StreamingConfig> {
+        let section = self.streaming.as_ref().filter(|s| s.sentence_mode)?;
+        let usable = match self.engine {
+            TranscriptionEngine::Whisper => {
+                self.whisper.configured_mode() == super::WhisperMode::Local
+                    && !self.whisper.gpu_isolation
+            }
+            // Their `streaming` selects the sliding window, which sentence mode
+            // replaces.
+            TranscriptionEngine::OpenVino | TranscriptionEngine::Cohere => true,
+            TranscriptionEngine::Parakeet
+                if self.parakeet.as_ref().is_some_and(|parakeet| {
+                    parakeet.streaming == super::ParakeetStreamingMode::Window
+                }) =>
+            {
+                true
+            }
+            engine => {
+                engine.info().local_model
+                    && !self
+                        .active_section()
+                        .is_some_and(|engine| engine.streaming_active())
+            }
+        };
+        usable.then_some(section)
+    }
+
     /// Whether the active engine would stream with its model loaded: its
     /// section turns streaming on and, for Whisper, the mode is local.
     /// [`Config::streaming_enabled`] adds the on-demand loading check.
     pub(crate) fn streaming_requested(&self) -> bool {
+        if let Some(section) = self.sentence_streaming_requested() {
+            // With a profile set, ordinary recordings are not live.
+            return section.profile.is_none();
+        }
         match self.engine {
             TranscriptionEngine::Whisper => {
                 self.whisper.streaming
@@ -2592,5 +2634,62 @@ mod tests {
         )
         .unwrap();
         assert_eq!(explicit_disable.unload_after_idle_secs(), 0);
+    }
+
+    #[test]
+    fn sentence_mode_needs_a_loaded_local_model() {
+        let sentences = |edit: &dyn Fn(&mut Config)| {
+            let mut config = Config {
+                streaming: Some(crate::config::StreamingConfig {
+                    sentence_mode: true,
+                    ..Default::default()
+                }),
+                ..Config::default()
+            };
+            edit(&mut config);
+            config.sentence_streaming().is_some()
+        };
+        assert!(sentences(&|_| {}));
+        assert!(sentences(&|c| c.engine = TranscriptionEngine::Parakeet));
+        assert!(sentences(&|c| c.engine = TranscriptionEngine::TinyAsr));
+        assert!(!sentences(&|c| c.streaming = None));
+        assert!(!sentences(&|c| c.streaming = Some(Default::default())));
+        assert!(!sentences(&|c| c.engine = TranscriptionEngine::Soniox));
+        assert!(!sentences(&|c| c.whisper.on_demand_loading = true));
+        assert!(!sentences(&|c| c.whisper.gpu_isolation = true));
+        // It replaces the sliding window, but not an engine's own streaming.
+        assert!(sentences(&|c| {
+            c.engine = TranscriptionEngine::Cohere;
+            c.cohere.get_or_insert_with(Default::default).streaming = true;
+        }));
+        let parakeet = |mode| {
+            sentences(&|c| {
+                c.engine = TranscriptionEngine::Parakeet;
+                c.parakeet.get_or_insert_with(Default::default).streaming = mode;
+            })
+        };
+        assert!(parakeet(crate::config::ParakeetStreamingMode::Window));
+        assert!(!parakeet(crate::config::ParakeetStreamingMode::Native));
+        assert!(!sentences(&|c| {
+            c.engine = TranscriptionEngine::TinyAsr;
+            c.tinyasr.get_or_insert_with(Default::default).streaming = true;
+        }));
+        assert!(!sentences(
+            &|c| c.whisper.mode = Some(crate::config::WhisperMode::Remote)
+        ));
+    }
+
+    /// Push-to-talk becomes toggle only when every recording is live.
+    #[test]
+    fn a_live_profile_leaves_other_recordings_alone() {
+        let mut config = Config::default();
+        config.streaming = Some(crate::config::StreamingConfig {
+            sentence_mode: true,
+            ..Default::default()
+        });
+        assert!(config.streaming_active());
+        config.streaming.as_mut().unwrap().profile = Some("live".to_string());
+        assert!(!config.streaming_active());
+        assert!(config.sentence_streaming().is_some());
     }
 }

@@ -3373,6 +3373,150 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Close the sentence after a pause this long (s) so its text is not revised again. 0 = off.",
     ),
     spec(
+        "streaming.sentence_mode",
+        "streaming",
+        "sentence_mode",
+        KeyType::Bool,
+        "Advanced",
+        "Sentence mode",
+        "Type each sentence once, when it is finished, with the same loaded model as ordinary dictation.",
+    ),
+    spec(
+        "streaming.profile",
+        "streaming",
+        "profile",
+        KeyType::String,
+        "Advanced",
+        "Live profile",
+        "Sentence mode only for recordings started with this profile. Unset: every recording.",
+    ),
+    spec(
+        "streaming.sentence_check_secs",
+        "streaming",
+        "sentence_check_secs",
+        KeyType::Float { min: 0.1, max: 1.0 },
+        "Advanced",
+        "Sentence pause check",
+        "Seconds between checks for a pause.",
+    ),
+    spec(
+        "streaming.sentence_pause_secs",
+        "streaming",
+        "sentence_pause_secs",
+        KeyType::Float { min: 0.2, max: 5.0 },
+        "Advanced",
+        "Sentence pause",
+        "A pause this long (s) ends the piece being spoken.",
+    ),
+    spec(
+        "streaming.sentence_short_pause_secs",
+        "streaming",
+        "sentence_short_pause_secs",
+        KeyType::Float { min: 0.0, max: 5.0 },
+        "Advanced",
+        "Sentence short pause",
+        "A pause this long (s) ends a piece that is already long. 0 = off.",
+    ),
+    spec(
+        "streaming.sentence_short_pause_after_secs",
+        "streaming",
+        "sentence_short_pause_after_secs",
+        KeyType::Float { min: 1.0, max: 28.0 },
+        "Advanced",
+        "Sentence short pause after",
+        "How long (s) a piece must be before the short pause ends it.",
+    ),
+    spec(
+        "streaming.sentence_max_secs",
+        "streaming",
+        "sentence_max_secs",
+        KeyType::Float { min: 5.0, max: 28.0 },
+        "Advanced",
+        "Sentence longest piece",
+        "Without a pause, cut at a quiet moment after this long (s).",
+    ),
+    spec(
+        "streaming.sentence_padding_secs",
+        "streaming",
+        "sentence_padding_secs",
+        KeyType::Float { min: 0.0, max: 1.0 },
+        "Advanced",
+        "Sentence padding",
+        "Digital silence (s) put before and after each piece for the model.",
+    ),
+    spec(
+        "streaming.sentence_context_words",
+        "streaming",
+        "sentence_context_words",
+        KeyType::Int { min: 0, max: 150 },
+        "Advanced",
+        "Sentence context",
+        "Words of earlier text given to Whisper with each piece.",
+    ),
+    spec(
+        "streaming.sentence_noise_ratio",
+        "streaming",
+        "sentence_noise_ratio",
+        KeyType::Float { min: 1.0, max: 10.0 },
+        "Advanced",
+        "Sentence noise ratio",
+        "How many times louder than the background speech must be to be heard.",
+    ),
+    spec(
+        "streaming.sentence_period_hold_secs",
+        "streaming",
+        "sentence_period_hold_secs",
+        KeyType::Float { min: 0.0, max: 5.0 },
+        "Advanced",
+        "Sentence full stop delay",
+        "Hold a closing full stop until the next words, or this long a silence (s). 0 types it at once.",
+    ),
+    spec(
+        "streaming.sentence_continuation_words",
+        "streaming",
+        "sentence_continuation_words",
+        KeyType::StringList,
+        "Advanced",
+        "Continuation words",
+        "English words that go on with the sentence before a pause, so its full stop is dropped.",
+    ),
+    spec(
+        "streaming.sentence_conjunctions",
+        "streaming",
+        "sentence_conjunctions",
+        KeyType::StringList,
+        "Advanced",
+        "Continuation conjunctions",
+        "English words that go on with the sentence only after a short gap.",
+    ),
+    spec(
+        "streaming.sentence_conjunction_gap_secs",
+        "streaming",
+        "sentence_conjunction_gap_secs",
+        KeyType::Float { min: 0.0, max: 5.0 },
+        "Advanced",
+        "Conjunction gap",
+        "The longest gap (s) after which a conjunction goes on with the sentence.",
+    ),
+    spec(
+        "streaming.idle_stop_secs",
+        "streaming",
+        "idle_stop_secs",
+        KeyType::Float { min: 0.0, max: 3600.0 },
+        "Advanced",
+        "Live dictation idle stop",
+        "Stop a live dictation after this long (s) without a finished sentence. 0 = never.",
+    ),
+    spec(
+        "streaming.idle_warning_secs",
+        "streaming",
+        "idle_warning_secs",
+        KeyType::Float { min: 0.0, max: 60.0 },
+        "Advanced",
+        "Idle stop warning",
+        "Announce the idle stop this long (s) before it.",
+    ),
+    spec(
         "streaming_recovery.enabled",
         "streaming_recovery",
         "enabled",
@@ -4623,7 +4767,10 @@ pub fn validate_value(spec: &KeySpec, raw: &str) -> Result<TypedValue, ValueErro
                     super::HotkeyConfig::parse_key_list(raw)
                 };
                 Ok(TypedValue::StringList(keys))
-            } else if spec.key == "vocabulary.terms" || spec.key == "whisper.remote_keywords" {
+            } else if spec.key == "vocabulary.terms"
+                || spec.key == "whisper.remote_keywords"
+                || spec.table == "streaming"
+            {
                 let trimmed = raw.trim();
                 let terms: Vec<String> = if trimmed.starts_with('[') {
                     let parsed: Vec<String> = serde_json::from_str(trimmed).map_err(|e| {
@@ -4766,6 +4913,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
     // Per-engine tables are Option in Config. Fall back to the engine's
     // Default so `value` reflects what the daemon would actually run with.
     let pk = || cfg.parakeet.clone().unwrap_or_default();
+    let streaming = || cfg.streaming.clone().unwrap_or_default();
     let mn = || cfg.moonshine.clone().unwrap_or_default();
     let sv = || cfg.sensevoice.clone().unwrap_or_default();
     let pf = || cfg.paraformer.clone().unwrap_or_default();
@@ -5210,18 +5358,36 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "parakeet.streaming_left_context_secs" => json!(pk().streaming_left_context_secs),
         "parakeet.streaming_right_context_secs" => json!(pk().streaming_right_context_secs),
         "parakeet.streaming_max_pause_secs" => f32_json(pk().streaming_max_pause_secs),
-        "streaming.interval_secs" => json!(cfg.streaming.unwrap_or_default().interval_secs),
-        "streaming.max_buffer_secs" => json!(cfg.streaming.unwrap_or_default().max_buffer_secs),
-        "streaming.min_speech_rms" => json!(cfg.streaming.unwrap_or_default().min_speech_rms),
-        "streaming.min_audio_secs" => json!(cfg.streaming.unwrap_or_default().min_audio_secs),
+        "streaming.interval_secs" => json!(streaming().interval_secs),
+        "streaming.max_buffer_secs" => json!(streaming().max_buffer_secs),
+        "streaming.min_speech_rms" => json!(streaming().min_speech_rms),
+        "streaming.min_audio_secs" => json!(streaming().min_audio_secs),
         "streaming.partial_min_words" => {
-            json!(cfg.streaming.unwrap_or_default().partial_min_words)
+            json!(streaming().partial_min_words)
         }
-        "streaming.type_partials" => json!(cfg.streaming.unwrap_or_default().type_partials),
-        "streaming.revision_mode" => json!(cfg.streaming.unwrap_or_default().revision_mode),
-        "streaming.commit_on_pause_secs" => {
-            f32_json(cfg.streaming.unwrap_or_default().commit_on_pause_secs)
+        "streaming.type_partials" => json!(streaming().type_partials),
+        "streaming.revision_mode" => json!(streaming().revision_mode),
+        "streaming.commit_on_pause_secs" => f32_json(streaming().commit_on_pause_secs),
+        "streaming.sentence_mode" => json!(streaming().sentence_mode),
+        "streaming.profile" => opt_str(streaming().profile.as_ref()),
+        "streaming.sentence_check_secs" => f32_json(streaming().sentence_check_secs),
+        "streaming.sentence_pause_secs" => f32_json(streaming().sentence_pause_secs),
+        "streaming.sentence_short_pause_secs" => f32_json(streaming().sentence_short_pause_secs),
+        "streaming.sentence_short_pause_after_secs" => {
+            f32_json(streaming().sentence_short_pause_after_secs)
         }
+        "streaming.sentence_max_secs" => f32_json(streaming().sentence_max_secs),
+        "streaming.sentence_padding_secs" => f32_json(streaming().sentence_padding_secs),
+        "streaming.sentence_context_words" => json!(streaming().sentence_context_words),
+        "streaming.sentence_noise_ratio" => f32_json(streaming().sentence_noise_ratio),
+        "streaming.sentence_period_hold_secs" => f32_json(streaming().sentence_period_hold_secs),
+        "streaming.sentence_continuation_words" => json!(streaming().sentence_continuation_words),
+        "streaming.sentence_conjunctions" => json!(streaming().sentence_conjunctions),
+        "streaming.sentence_conjunction_gap_secs" => {
+            f32_json(streaming().sentence_conjunction_gap_secs)
+        }
+        "streaming.idle_stop_secs" => f32_json(streaming().idle_stop_secs),
+        "streaming.idle_warning_secs" => f32_json(streaming().idle_warning_secs),
         "streaming_recovery.enabled" => {
             json!(cfg.streaming_recovery.unwrap_or_default().enabled)
         }
@@ -5653,6 +5819,7 @@ mod tests {
                 "output.driver_order" => "wtype, dotool".to_string(),
                 "vocabulary.terms" | "whisper.remote_keywords" => "Voxtype, PipeWire".to_string(),
                 "hotkey.additional_keys" => "RIGHTALT, F13".to_string(),
+                key if key.starts_with("streaming.") => "to, of".to_string(),
                 _ => "en, es".to_string(),
             },
             KeyType::MapString => "test-value".to_string(),

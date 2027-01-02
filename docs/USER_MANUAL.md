@@ -1559,6 +1559,26 @@ streaming_commit = "on_stop"
 streaming_final_pass = true
 ```
 
+### Live Dictation by Sentence
+
+Sentence mode types each sentence when you pause after it, and never revises what it typed. It works with Whisper, Parakeet, TinyASR and the other engines that run on your machine and keep their model loaded, and can share that model with ordinary dictation on another key. It is off with `on_demand_loading` or `gpu_isolation`, and for an engine that streams in its own way, such as `[tinyasr] streaming = true`:
+
+```toml
+[streaming]
+sentence_mode = true
+profile = "live"
+
+[profiles.live]
+```
+
+```
+bind = SUPER, A, exec, voxtype record start
+bindr = SUPER, A, exec, voxtype record stop
+bind = SUPER SHIFT, A, exec, voxtype record toggle --profile live
+```
+
+The dictation stops by itself after a minute without a finished sentence, with a countdown before it. See [Sentence mode](CONFIGURATION.md#sentence-mode) for the pauses it listens for and the other settings.
+
 ### Streaming Recovery
 
 Voxtype retains the capture while streaming. If a backend errors before delivering the dictation, does not finish after stop, or finishes with no text although the audio holds speech, it transcribes the retained audio with the configured batch backend and sends a **Dictation Recovered** notification. The speech check is the `[vad]` detector when one is enabled, and the energy detector otherwise. The default stop deadline is 30 seconds: well above Soniox's five-second drain timeout, and long enough for a slow CPU to finish the last window of local streaming transcription.

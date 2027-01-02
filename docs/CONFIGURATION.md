@@ -2433,7 +2433,7 @@ sudo cp build/bin/whisper-cli /usr/local/bin/
 
 ## [streaming]
 
-Tuning for the sliding-window streaming engine (`transcribe::sliding_window`): a rolling audio buffer is re-transcribed on an interval and stable-prefix deltas are emitted as you speak. These values apply to `[whisper] streaming`, `[openvino] streaming`, `[cohere] streaming`, and Parakeet sliding-window streaming (`[parakeet] streaming = "window"`, or `[parakeet] streaming = true` on batch-trained Parakeet TDT / Ultra checkpoints).
+Tuning for the sliding-window streaming engine (`transcribe::sliding_window`): a rolling audio buffer is re-transcribed on an interval and stable-prefix deltas are emitted as you speak. These values apply to `[whisper] streaming`, `[openvino] streaming`, `[cohere] streaming`, and Parakeet sliding-window streaming (`[parakeet] streaming = "window"`, or `[parakeet] streaming = true` on batch-trained Parakeet TDT / Ultra checkpoints). [Sentence mode](#sentence-mode) is the other way to dictate live, for every engine that runs a model on your machine.
 
 This section is entirely optional. Omitting it falls back to each engine's own deprecated `streaming_*` tuning fields (for Whisper and OpenVINO) or built-in defaults (for Cohere and Parakeet). Whisper silence-hallucination filtering is applied only for Whisper / OpenVINO Whisper; Cohere and Parakeet keep short replies like `"okay"`, `"thanks"`, and `"you"`.
 
@@ -2461,6 +2461,50 @@ interval_secs = 0.5        # More responsive, more CPU/NPU load
 max_buffer_secs = 20.0
 partial_min_words = 2
 ```
+
+### Sentence mode
+
+With `sentence_mode = true`, each sentence is typed once, when you pause after it. Nothing that was typed is revised or erased. A sentence is normally transcribed in one pass, so a live dictation costs about as much as transcribing the finished recording. Only Whisper transcribes a sentence a second time, without the text before it, when the first result is too short or repeats that text.
+
+```toml
+[streaming]
+sentence_mode = true
+profile = "live"
+
+[profiles.live]
+```
+
+```bash
+voxtype record start                  # transcribed when it stops, as always
+voxtype record toggle --profile live  # typed sentence by sentence
+```
+
+With `profile`, only recordings started with that profile are live, and both kinds share one loaded model. Give the profile no `engine`, `model` or `language` of its own, or its recordings use another model and are not live. Without `profile`, every recording is live, and push-to-talk needs toggle mode as it does for other streaming.
+
+Sentence mode needs an engine that runs in the daemon and stays loaded: Whisper, Parakeet, Cohere, TinyASR or another local one. It is off with `on_demand_loading` or `gpu_isolation`, for remote and cloud engines, and for an engine that streams in its own way (`[tinyasr]` or `[gguf] streaming = true`, `[parakeet] streaming = true` or `"native"`). It replaces the sliding window, so it ignores the `streaming` flag of `[whisper]`, `[openvino]` and `[cohere]`, and `[parakeet] streaming = "window"`. Of the options above it reads only `min_speech_rms`, the level below which nothing counts as speech.
+
+The recording is not kept, so a session can last as long as you like. If the engine fails, the dictation ends with an error, and `[streaming_recovery]` does not transcribe it again. `voxtype record recover` can not bring back a cancelled one.
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `sentence_mode` | Boolean | `false` | Type each sentence once, when it is finished |
+| `profile` | String | unset | Only recordings started with this profile are live |
+| `sentence_check_secs` | Float | `0.1` | Seconds between checks for a pause |
+| `sentence_pause_secs` | Float | `0.65` | A pause this long ends the piece being spoken |
+| `sentence_short_pause_secs` | Float | `0.3` | A pause this long ends a piece that already lasts `sentence_short_pause_after_secs`. `0` disables it |
+| `sentence_short_pause_after_secs` | Float | `10` | See `sentence_short_pause_secs` |
+| `sentence_max_secs` | Float | `18` | Without a pause, the piece is cut at a quiet moment after this long. Range: `5`–`28` |
+| `sentence_padding_secs` | Float | `0.3` | Digital silence given to the model before and after each piece. Whisper can lose words at the edge of a clip without it |
+| `sentence_context_words` | Integer | `40` | Words of the text before a piece given to Whisper with it, after `initial_prompt` and the vocabulary. Other engines ignore it |
+| `sentence_noise_ratio` | Float | `2` | How many times louder than the background level a sound must be to count as speech |
+| `sentence_period_hold_secs` | Float | `1.1` | A full stop at a pause is typed when the next words start a new sentence, or after this long a silence. `0` types it at once |
+| `sentence_continuation_words` | Array of strings | `to`, `of`, `that`, `which`, ... | Words that go on with the sentence before the pause, so its full stop is dropped. Used for English dictation only |
+| `sentence_conjunctions` | Array of strings | `["and", "but", "so"]` | Words that do so only after a gap shorter than `sentence_conjunction_gap_secs` |
+| `sentence_conjunction_gap_secs` | Float | `0.6` | See `sentence_conjunctions` |
+| `idle_stop_secs` | Float | `60` | Stop the dictation after this long without a finished sentence. `0` never stops it |
+| `idle_warning_secs` | Float | `10` | Show a countdown this long before that stop. On macOS, and with a `notify-send` older than 0.7.9, it is a single notification |
+
+The defaults were measured with Whisper `base.en` on recorded interviews. A larger model needs less help from the context and the word lists.
 
 ### Compatibility with the old per-engine fields
 

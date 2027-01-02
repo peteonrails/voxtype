@@ -178,7 +178,7 @@ impl WhisperFlow {
         DecodeSpec {
             beam: retry,
             language: selected_language.map(str::to_string),
-            translate: self.translate && request.is_none(),
+            translate: self.translate && request.is_none_or(RequestHints::is_only_context),
             threads: self.threads,
             // Single-segment mode is faster for normal short dictation, but
             // when retrying a degenerate decode, decoding a chunk of a long
@@ -240,7 +240,10 @@ impl WhisperFlow {
         let base_prompt = request
             .and_then(|r| r.prompt.as_deref())
             .or(self.initial_prompt.as_deref());
-        let prompt = super::prompt_with_vocabulary(base_prompt, &vocabulary);
+        let prompt = super::prompt_with_context(
+            super::prompt_with_vocabulary(base_prompt, &vocabulary),
+            request.and_then(|r| r.context.as_deref()),
+        );
         let spec = self.spec_for_decode(
             selected_language,
             duration_secs,

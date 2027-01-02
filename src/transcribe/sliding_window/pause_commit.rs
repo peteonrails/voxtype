@@ -176,7 +176,7 @@ impl SentenceJoin {
 /// Uppercase the first letter, past any leading quote or bracket. Leaves the
 /// text alone when the uppercase form is not a single character, so the
 /// session's backspace counts stay right.
-fn capitalize_first_letter(text: &mut String) {
+pub(super) fn capitalize_first_letter(text: &mut String) {
     let Some((at, letter)) = text.char_indices().find(|(_, c)| c.is_alphanumeric()) else {
         return;
     };

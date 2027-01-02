@@ -605,6 +605,12 @@ mod linux {
         });
     }
 
+    /// See [`super::replaces_previous`]. True until a notification showed
+    /// otherwise.
+    pub(super) fn replaces_previous() -> bool {
+        !DELIVERY.replace_unsupported.load(Ordering::Relaxed)
+    }
+
     /// Close the notification in the slot if it was posted until closed.
     pub(super) async fn close_persistent() {
         if !DELIVERY.persistent_active.swap(false, Ordering::Relaxed) {
@@ -913,6 +919,16 @@ mod linux {
 #[cfg(target_os = "linux")]
 pub async fn send_status(title: &str, body: &str, urgency: &str, lifetime: Lifetime) {
     linux::send(title, body, lifetime, Some(urgency)).await;
+}
+
+/// Whether a new notification takes the place of the one before it. Not with
+/// a `notify-send` too old to report IDs, nor with terminal-notifier.
+pub fn replaces_previous() -> bool {
+    #[cfg(target_os = "linux")]
+    return linux::replaces_previous();
+
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 /// No-op off Linux: the macOS output drivers post their own completion

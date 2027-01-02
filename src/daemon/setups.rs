@@ -482,6 +482,7 @@ impl Daemon {
         self.setups.cold_load = Some(tokio::task::spawn_blocking(move || {
             if config.engine == crate::config::TranscriptionEngine::Whisper
                 && !config.whisper.streaming
+                && config.sentence_streaming().is_none()
             {
                 let mut manager = ModelManager::for_config(&config, config_path);
                 manager.get_transcriber(None)
@@ -509,12 +510,7 @@ impl Daemon {
             ))),
         };
         if let Ok(transcriber) = &result {
-            let whisper_batch = self.config.engine == crate::config::TranscriptionEngine::Whisper
-                && !self.config.whisper.streaming;
-            match (whisper_batch, self.model_manager.as_mut()) {
-                (true, Some(manager)) => manager.adopt_primary(transcriber.clone()),
-                _ => self.transcriber_preloaded = Some(transcriber.clone()),
-            }
+            self.install_transcriber(transcriber.clone());
         }
         Some(result)
     }
