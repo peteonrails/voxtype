@@ -2,7 +2,7 @@ use super::parse::parse_config_salvaging;
 use super::{
     AssemblyAiConfig, CohereConfig, Config, DeepgramConfig, EagerConfig, ElevenLabsConfig,
     GgufConfig, OpenVinoConfig, ParakeetConfig, RemoteAudioFormat, SonioxConfig,
-    StreamingRecoveryConfig, TinyAsrConfig, VoxtypeCloudConfig, XaiConfig,
+    StreamingRecoveryConfig, TinyAsrConfig, VoxtypeCloudConfig, WhisperMode, XaiConfig,
 };
 use crate::error::VoxtypeError;
 use std::ffi::OsString;
@@ -103,6 +103,12 @@ fn apply_env_overrides(config: &mut Config, env: &Env) {
     AssemblyAiConfig::apply_env(&mut config.assemblyai, env);
     ElevenLabsConfig::apply_env(&mut config.elevenlabs, env);
     VoxtypeCloudConfig::apply_env(&mut config.voxtype_cloud, env);
+}
+
+/// Parse `VOXTYPE_WHISPER_MODE` case-insensitively to match `--whisper-mode`.
+#[cfg(test)]
+fn parse_whisper_mode_env(raw: &str) -> Option<WhisperMode> {
+    serde_json::from_value(serde_json::Value::String(raw.trim().to_ascii_lowercase())).ok()
 }
 
 /// Top-level tables that voxtype only reads nested elsewhere, as
@@ -1121,5 +1127,15 @@ mod tests {
         let explicit = load_config(Some(&explicit_path)).unwrap();
         assert!(explicit.output.pre_type_delay_ms_explicit);
         assert_eq!(explicit.output.effective_paste_delay_ms(), 0);
+    }
+
+    #[test]
+    fn whisper_mode_env_parses_case_insensitively() {
+        assert_eq!(
+            parse_whisper_mode_env("CTRANSLATE2"),
+            Some(WhisperMode::Ctranslate2)
+        );
+        assert_eq!(parse_whisper_mode_env(" Local "), Some(WhisperMode::Local));
+        assert_eq!(parse_whisper_mode_env("invalid"), None);
     }
 }

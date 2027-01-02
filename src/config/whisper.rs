@@ -29,6 +29,8 @@ pub enum WhisperMode {
     /// CLI transcription using whisper-cli subprocess
     /// Fallback for systems where whisper-rs FFI doesn't work (e.g., glibc 2.42+)
     Cli,
+    /// Native CTranslate2 Whisper inference (requires the ctranslate2 feature).
+    Ctranslate2,
 }
 
 /// Audio format uploaded to a remote transcription endpoint.
@@ -66,7 +68,7 @@ pub struct WhisperModelOverride {
 /// Whisper speech-to-text configuration
 #[derive(Clone, Deserialize, Serialize)]
 pub struct WhisperConfig {
-    /// Execution mode: "local" or "remote" (preferred field name)
+    /// Execution mode: local, remote, cli, or ctranslate2 (preferred field name)
     #[serde(default)]
     pub mode: Option<WhisperMode>,
 
@@ -75,7 +77,7 @@ pub struct WhisperConfig {
     pub backend: Option<WhisperMode>,
 
     /// Model name: tiny, base, small, medium, large-v3, large-v3-turbo
-    /// Can also be an absolute path to a .bin file
+    /// Can also be an absolute path to a .bin file; CTranslate2 requires a model directory
     #[serde(default = "default_whisper_model")]
     pub model: String,
 
@@ -99,6 +101,10 @@ pub struct WhisperConfig {
 
     /// Number of threads for inference (None = auto-detect)
     pub threads: Option<usize>,
+
+    /// CTranslate2 CPU precision: auto (default), int8, or float32.
+    #[serde(default)]
+    pub ctranslate2_compute_type: Option<String>,
 
     /// Load model on-demand when recording starts (true) or keep loaded (false)
     #[serde(default = "default_on_demand_loading")]
@@ -395,6 +401,7 @@ impl std::fmt::Debug for WhisperConfig {
             gpu_wait_secs,
             gpu_required,
             flash_attention,
+            ctranslate2_compute_type,
             context_window_optimization,
             eager_processing,
             eager_chunk_secs,
@@ -442,6 +449,7 @@ impl std::fmt::Debug for WhisperConfig {
             .field("gpu_wait_secs", gpu_wait_secs)
             .field("gpu_required", gpu_required)
             .field("flash_attention", flash_attention)
+            .field("ctranslate2_compute_type", ctranslate2_compute_type)
             .field("context_window_optimization", context_window_optimization)
             .field("eager_processing", eager_processing)
             .field("eager_chunk_secs", eager_chunk_secs)
@@ -497,6 +505,7 @@ impl WhisperConfig {
                 WhisperMode::Local => "local",
                 WhisperMode::Remote => "remote",
                 WhisperMode::Cli => "cli",
+                WhisperMode::Ctranslate2 => "ctranslate2",
             };
             tracing::warn!("DEPRECATED: [whisper] backend is deprecated, use 'mode' instead");
             tracing::warn!(
@@ -621,6 +630,7 @@ impl Default for WhisperConfig {
             language_weights: BTreeMap::new(),
             translate: false,
             threads: None,
+            ctranslate2_compute_type: None,
             on_demand_loading: default_on_demand_loading(),
             gpu_isolation: false,
             gpu_device: None,
@@ -920,6 +930,9 @@ impl WhisperConfig {
         }
         if let Some(val) = env.var("VOXTYPE_FLASH_ATTENTION") {
             self.flash_attention = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(precision) = env.var("VOXTYPE_CTRANSLATE2_COMPUTE_TYPE") {
+            self.ctranslate2_compute_type = Some(precision);
         }
         if let Some(val) = env.var("VOXTYPE_ON_DEMAND_LOADING") {
             self.on_demand_loading = crate::config::load::parse_bool_env(&val);
@@ -1596,5 +1609,44 @@ mod tests {
             Some("以下是繁體中文的句子。")
         );
         assert!(!eff.translate);
+    }
+}
+
+#[cfg(test)]
+mod ctranslate2_tests {
+    use super::*;
+    #[test]
+    fn ctranslate2_mode_and_precision_round_trip_without_changing_defaults() {
+        assert_eq!(
+            WhisperConfig::default().effective_mode(),
+            WhisperMode::Local
+        );
+        let config = crate::config::parse::parse_config_with_defaults(
+            r#"
+            [whisper]
+            mode = "ctranslate2"
+            model = "/models/faster-whisper-base.en"
+            ctranslate2_compute_type = "int8"
+        "#,
+        )
+        .unwrap();
+        assert_eq!(config.whisper.effective_mode(), WhisperMode::Ctranslate2);
+        let roundtrip: WhisperConfig =
+            toml::from_str(&toml::to_string(&config.whisper).unwrap()).unwrap();
+        assert_eq!(roundtrip.ctranslate2_compute_type.as_deref(), Some("int8"));
+        assert_eq!(roundtrip.model, "/models/faster-whisper-base.en");
+    }
+    #[test]
+    #[cfg(not(feature = "ctranslate2"))]
+    fn selecting_uncompiled_backend_explains_how_to_recover() {
+        let config = WhisperConfig {
+            mode: Some(WhisperMode::Ctranslate2),
+            ..Default::default()
+        };
+        let error = crate::transcribe::create_whisper_transcriber(&config)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("--features ctranslate2"), "{error}");
     }
 }

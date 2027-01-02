@@ -103,6 +103,10 @@ voxasr = { git = "https://github.com/peteonrails/voxasr", rev = "c2eb3aa7ac83f23
 # form ("twenty five dollars" -> "$25"). Pure Rust port of NeMo text
 # processing; grammars are compiled in, so no runtime data files.
 text-processing-rs = { version = "0.2", optional = true }
+rustfft = { version = "6", optional = true }
+# Native CTranslate2 bindings; no Python runtime or network model loading.
+ct2rs-sys = { version = "=0.11.5", optional = true, default-features = false, features = ["ruy"] }
+tokenizers = { version = "0.20", optional = true, default-features = false, features = ["onig"] }
 
 # OpenVINO GenAI backend (Intel NPU/CPU/GPU via OpenVINO GenAI WhisperPipeline)
 # `runtime-linking` loads libopenvino_genai.so at runtime via openvino-finder.
@@ -193,6 +197,7 @@ zbus = { version = "4", default-features = false, features = ["tokio"] }
 nix = { version = "0.29", features = ["signal", "process", "user"] }
 
 [features]
+ctranslate2 = ["dep:ct2rs-sys", "dep:rustfft", "dep:tokenizers"]
 default = ["itn", "portal"]
 # Native, clipboard-free Linux keyboard output. Requires libxkbcommon.
 uinput = ["dep:xkbcommon"]

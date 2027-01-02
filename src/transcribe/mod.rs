@@ -13,6 +13,8 @@
 pub mod audio;
 pub mod bridge;
 pub mod cli;
+#[cfg(feature = "ctranslate2")]
+pub mod ctranslate2;
 pub mod deepgram;
 pub mod elevenlabs;
 pub mod lines;
@@ -772,6 +774,16 @@ fn create_transcriber_with_inference(
         WhisperMode::Remote => {
             tracing::info!("Using remote whisper transcription mode");
             Ok(Box::new(remote::RemoteTranscriber::new(config)?))
+        }
+        WhisperMode::Ctranslate2 => {
+            #[cfg(feature = "ctranslate2")]
+            {
+                Ok(Box::new(ctranslate2::Ctranslate2Transcriber::new(config)?))
+            }
+            #[cfg(not(feature = "ctranslate2"))]
+            {
+                Err(TranscribeError::InitFailed("CTranslate2 is not compiled into this binary. Build with --features ctranslate2, or set whisper.mode = \"local\".".into()))
+            }
         }
         WhisperMode::Cli => {
             tracing::info!("Using whisper-cli subprocess backend");

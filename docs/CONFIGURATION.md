@@ -8306,3 +8306,10 @@ unchanged.
   stored locally and feed measured resident vs. subprocess-isolation numbers
   into `voxtype advise`. Remove them anytime with
   `voxtype advise benchmark --clear`.
+
+## Native CTranslate2 Whisper
+
+An optional CPU backend runs CTranslate2 directly without Python. Build with
+`--features ctranslate2`, select `[whisper] mode = "ctranslate2"`, and set
+`model` to an absolute CTranslate2 model directory. Existing whisper.cpp `.bin`
+weights are incompatible. See [setup, supported settings and recovery](CTRANSLATE2.md).

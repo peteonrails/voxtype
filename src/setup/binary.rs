@@ -966,6 +966,9 @@ pub fn compiled_features() -> Vec<&'static str> {
     f.push("parakeet");
     f.push("cohere");
     f.push("gguf");
+    if cfg!(feature = "ctranslate2") {
+        f.push("ctranslate2");
+    }
     if cfg!(feature = "openvino-whisper") {
         f.push("openvino");
     }

@@ -145,6 +145,7 @@ pub fn show_status(config: &Config) {
                 WhisperMode::Local => "local",
                 WhisperMode::Remote => "remote",
                 WhisperMode::Cli => "cli",
+                WhisperMode::Ctranslate2 => "ctranslate2",
             }
         ));
     }
