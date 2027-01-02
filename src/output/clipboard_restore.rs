@@ -477,6 +477,7 @@ pub(crate) fn merge_pending(
 
 /// Wait for a scheduled restore, for tests and shutdown.
 #[cfg(test)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) async fn wait_pending() -> Option<RestoreOutcome> {
     let pending = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take()?;
     pending.task.await.ok()
